@@ -276,6 +276,17 @@ extension _RunnerPulled on FrameRunner {
         arrayKey += '$key=${value.format}:${value.texel.join(',')};';
         continue;
       }
+      // A target (a render texture's picture) is drawn in the frame, so it
+      // has no array: the key names it, every draw of the bucket samples the
+      // same one, and the bucket binds its first draw's as one layer
+      // (_pulledStage).
+      if (value is TargetTexture) {
+        arrays[key] = _texture(null, 'texture2DArray');
+        arrayKey +=
+            '$key=target:${value.target}:${value.mip}:${value.layer}:'
+            '${value.srgb};';
+        continue;
+      }
       if (value is! FileTexture) continue;
       final at = scene.scene.textureAt(value.stem);
       if (at == null) {
@@ -850,7 +861,10 @@ extension _RunnerPulled on FrameRunner {
     for (var k = 0; k < textures.length; k++) {
       final t = textures[k];
       if (p.layout.isMaterialTexture(t.name)) {
-        final tex = b.arrays[t.name];
+        final own = b.first.pixelResources.textures[t.name];
+        final tex = own is TargetTexture
+            ? _texture(own, 'texture2DArray')
+            : b.arrays[t.name];
         if (tex == null) {
           throw StateError('$id: no array for ${t.name}');
         }
