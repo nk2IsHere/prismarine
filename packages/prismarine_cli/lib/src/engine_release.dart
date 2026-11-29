@@ -108,7 +108,21 @@ Future<String> packageEngine({
         }
       }
       Directory('${to.path}/gen/dart-pkg').createSync(recursive: true);
-      for (final g in ['dart-pkg/sky_engine', 'const_finder.dart.snapshot']) {
+      // A debug app's VM starts from the engine's core snapshots and runs
+      // its kernel; a release app's AOT code needs neither.
+      if (debug) {
+        Directory(
+          '${to.path}/gen/flutter/lib/snapshot',
+        ).createSync(recursive: true);
+      }
+      for (final g in [
+        'dart-pkg/sky_engine',
+        'const_finder.dart.snapshot',
+        if (debug) ...[
+          'flutter/lib/snapshot/vm_isolate_snapshot.bin',
+          'flutter/lib/snapshot/isolate_snapshot.bin',
+        ],
+      ]) {
         for (final o in [from.path, '$src/out/${hostOut ?? out}']) {
           final p = '$o/gen/$g';
           if (FileSystemEntity.typeSync(p) == FileSystemEntityType.notFound) {
