@@ -2,8 +2,8 @@ import 'dart:typed_data';
 
 import 'ui_codec.dart';
 
-/// One item of a screen: its values by key, in the order they were first
-/// set. A value is null, a bool, a double or a String.
+/// One item of a screen with its values by key, in the order they were
+/// first set. A value is null, a bool, a double or a String.
 final class UiItem {
   /// The values. A key set to null is removed.
   final values = <String, Object?>{};
@@ -12,7 +12,7 @@ final class UiItem {
   double at = 0;
 }
 
-/// One screen of the UI: whether it is open and its items by name.
+/// One screen of the UI with its open flag and its items by name.
 final class UiScreen {
   UiScreen(this.name);
 
@@ -25,10 +25,10 @@ final class UiScreen {
   final items = <String, UiItem>{};
 }
 
-/// The UI that the simulation shows, as plain data: screens with items and
-/// their values. The simulation changes it, [takeDelta] gives the changes
-/// since the last take as bytes for a [UiReplica], and a snapshot holds it
-/// whole.
+/// The UI that the simulation shows as plain data, screens with items and
+/// their values. The simulation changes it and [takeDelta] gives the
+/// changes since the last take as bytes for a [UiReplica]. A snapshot holds
+/// it whole.
 final class UiModel {
   /// The game clock, set by the host before each tick. Changes are stamped
   /// with it.
@@ -36,7 +36,7 @@ final class UiModel {
 
   final screens = <String, UiScreen>{};
 
-  /// The host's views that the UI draws in their place, by name: the
+  /// The host's views that the UI draws in their place, by name. The
   /// renderer leaves them out of its frames while they keep running.
   final replaced = <String>{};
 
@@ -78,8 +78,8 @@ final class UiModel {
 
   bool isOpen(String screen) => screens[screen]?.open ?? false;
 
-  /// Sets [key] of [item] in [screen] to [value]: null, a bool, a double
-  /// or a String. Null removes the key. Setting the value that is already
+  /// Sets [key] of [item] in [screen] to [value], which is null, a bool, a
+  /// double or a String. Null removes the key. Setting the value that is already
   /// there changes nothing.
   void set(String screen, String item, String key, Object? value) {
     assert(
@@ -128,8 +128,8 @@ final class UiModel {
     return bytes;
   }
 
-  /// Sends the whole model with the next delta, after a replica that
-  /// starts empty: a restored snapshot, a new UI isolate.
+  /// Sends the whole model with the next delta, for a replica that
+  /// starts empty, as after a restored snapshot or for a new UI isolate.
   void sendAll() {
     _reset = true;
     _dirty

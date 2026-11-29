@@ -1,4 +1,4 @@
-/// An input that a widget of the UI made: [action] on [item] of [screen],
+/// An input that a widget of the UI made, [action] on [item] of [screen]
 /// with a [value] that is null, a bool, a double or a String. A route
 /// records it and the simulation receives it at a tick boundary.
 final class UiEvent {
@@ -7,7 +7,7 @@ final class UiEvent {
   final String screen, item, action;
   final Object? value;
 
-  /// The event in a route's frame line: `[screen, item, action]`, with the
+  /// The event in a route's frame line, `[screen, item, action]` with the
   /// value last when it is not null.
   List<Object?> toJson() => [screen, item, action, ?value];
 

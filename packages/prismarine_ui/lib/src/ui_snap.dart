@@ -3,7 +3,7 @@ import 'package:prismarine_snap/prismarine_snap.dart';
 import 'ui_model.dart';
 
 /// Registers the snapshot codec of [UiModel]. A model is a known object of
-/// the snapshot: the reader fills its own model, which then sends itself
+/// the snapshot. The reader fills its own model, which then sends itself
 /// whole with its next delta.
 void registerUiSnap(SnapRegistry reg) {
   reg.codec<UiModel>(

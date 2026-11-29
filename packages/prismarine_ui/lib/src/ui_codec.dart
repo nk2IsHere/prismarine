@@ -3,10 +3,10 @@ import 'dart:typed_data';
 
 import 'ui_model.dart';
 
-// A delta has the form: a byte with the reset flag, the count of screens,
-// then per screen its name, open byte, time and items, each item its name,
-// time and values; last a byte that says whether the replaced views follow,
-// then their count and names. Counts and lengths are unsigned LEB128.
+// A delta has the form of a byte with the reset flag, the count of screens,
+// then per screen its name, open byte, time and items, each item with its
+// name, time and values. A last byte says whether the replaced views follow
+// with their count and names. Counts and lengths are unsigned LEB128.
 
 const _null = 0, _false = 1, _true = 2, _double = 3, _string = 4;
 
@@ -66,7 +66,7 @@ Uint8List encodeUiDelta({
   return w.take();
 }
 
-/// Decodes [delta]: [onReset] with the reset flag first, then [onScreen]
+/// Decodes [delta] with [onReset] and the reset flag first, then [onScreen]
 /// with each screen, new objects the caller keeps, then [onReplaced] with
 /// the replaced views when they changed.
 // alloc: the replica's new screens, only on a frame that changed the UI.
