@@ -34,17 +34,11 @@ typedef _WarmItem = (DrawPlan, _DrawSetup, bool);
 /// The passes that each program effect draws in, learned by the runner from the
 /// frames that it records, with the draws that wait to have their states made.
 final class _Warm {
-  /// The mode of PRISMARINE_FIRST_FRAME. `off` gives listed draws no pulled
-  /// form or pipeline states ahead. `pulled` or `states` gives only the one.
-  static final _mode = envVar('FIRST_FRAME') ?? 'on';
-  static final on = _mode != 'off';
-  static final pulledOn = on && _mode != 'states';
-
   /// Pipeline states are made ahead on Metal only. Its draw of nothing reads
   /// no binding. On Vulkan the draw binds a descriptor set that the warm draw
   /// did not fill, which its rules allow only for descriptors that no stage
   /// uses.
-  static final statesOn = on && _mode != 'pulled' && Platform.isMacOS;
+  static final statesOn = Platform.isMacOS;
 
   /// The shape of the pass that is being recorded (FrameRunner._render).
   _PassShape? shape;
@@ -158,14 +152,13 @@ extension RunnerWarm on FrameRunner {
   /// dispatch. [warmSome] makes them ready ahead of the frame that
   /// dispatches one first.
   void computesAhead(List<String> ids) {
-    if (_Warm.on) _warm.computes.addAll(ids);
+    _warm.computes.addAll(ids);
   }
 
   /// Loads the shards and makes the compute pipelines of [ids] now, such as
   /// in the hold of a switch, whose first frame would make them. The
   /// pipelines made before are skipped.
   Future<void> readyComputes(Iterable<String> ids) async {
-    if (!_Warm.on) return;
     final want = [
       for (final id in ids)
         if (!_computeSetups.containsKey(id) && assets.hasShader(id)) id,
@@ -198,7 +191,7 @@ extension RunnerWarm on FrameRunner {
   Future<bool> cookedAhead(String scene) async {
     final p = pulled;
     final w = _warm;
-    if (p == null || !_Warm.pulledOn) return true;
+    if (p == null) return true;
     final name = scene.endsWith('.scene')
         ? scene.substring(0, scene.length - 6)
         : scene;
@@ -233,7 +226,7 @@ extension RunnerWarm on FrameRunner {
       }
       return;
     }
-    if (w.ready.isNotEmpty || !_Warm.pulledOn) {
+    if (w.ready.isNotEmpty) {
       _warmStates(budgetMs);
       return;
     }

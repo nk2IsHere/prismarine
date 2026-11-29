@@ -39,16 +39,12 @@ With `keepOrder` a bucket holds one run of draws with the same key, so the bucke
 
 | Variable | Effect |
 |---|---|
-| `PRISMARINE_PULLED_MAIN` | `1` draws the layout's main pass in pulled form too. |
-| `PRISMARINE_PULLED_ONLY` | A comma-separated list of label parts. Only the draws whose label holds one are pulled. |
 | `PRISMARINE_PULLED_STATS` | `1` logs the time of the pulled passes' preparation every 120 preparations. |
-| `PRISMARINE_RETAIN` | `off` records every pass, retained or not. |
-| `PRISMARINE_FIRST_FRAME` | `off` makes no pulled forms and pipeline states ahead of a draw's first frame. `pulled` or `states` makes only the one. |
 | `PRISMARINE_RENDER_TRACE` | `1` logs each draw as it is recorded. |
 | `PRISMARINE_RENDER_PASS_LOG` | A file that receives the last frame's GPU work, an encoder a line. |
 | `PRISMARINE_FRAME_LOG` | Set, logs what each run did for the first time. |
 
-Each variable also reads its `MCSM_` form, such as `MCSM_PULLED_MAIN`, when the `PRISMARINE_` form is not set.
+Each variable also reads its `MCSM_` form, such as `MCSM_PULLED_STATS`, when the `PRISMARINE_` form is not set.
 
 ## Checks
 

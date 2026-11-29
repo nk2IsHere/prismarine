@@ -150,9 +150,7 @@ final class _FixedBlend {
               destinationAlphaBlendFactor: blendFactor(blend.alpha[1]),
               alphaBlendOperation: blendOp(blend.alpha[2]),
             )
-          : _Warm.on
-          ? _unblended
-          : null;
+          : _unblended;
   final Blend blend;
   final gpu.ColorBlendEquation? equation;
 }
@@ -162,8 +160,7 @@ final class _FixedBlend {
 /// pass keeps the factors that the last draw set. Without these factors the
 /// state of a draw would follow the draws before it in its pass. The states
 /// made ahead on passes of their own (runner_warm.dart) would miss. The GPU
-/// reads no factor of a blend that is off. PRISMARINE_FIRST_FRAME=off leaves
-/// them unset.
+/// reads no factor of a blend that is off.
 final _unblended = gpu.ColorBlendEquation();
 
 extension _RunnerRecord on FrameRunner {
@@ -177,7 +174,7 @@ extension _RunnerRecord on FrameRunner {
   ) {
     final (:vs, :fs, :pipeline, :mesh, :slots, :inlineVertices) = setup;
     final cache = _cacheOf(d);
-    if (cache.fixed == null && _Warm.on) _warm.learn(d.vertex, pulled: false);
+    if (cache.fixed == null) _warm.learn(d.vertex, pulled: false);
     final newState = cache.fixed == null
         ? _uses?.draw(d, pipeline, mesh, _clock) ?? -1
         : -1;

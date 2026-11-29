@@ -4,13 +4,11 @@ part of 'frame_runner.dart';
 /// each, by pass name. A pass whose stamp is the one of its last run, on
 /// targets not made again since, is left out. Its targets hold what it would
 /// write. A plan that did not run, since a newer one took its place, leaves its
-/// stamps unrun. The passes of the next plan then run. `PRISMARINE_RETAIN=off`
-/// runs every pass.
+/// stamps unrun. The passes of the next plan then run.
 final class _Retained {
   final _ran = <String, int>{};
   int _gen = -1;
   Map<String, int> _now = const {};
-  static final _off = envVar('RETAIN') == 'off';
 
   /// The number of passes that the last run left out.
   int left = 0;
@@ -18,7 +16,7 @@ final class _Retained {
   /// Starts a run of [plan] on targets of the generation [gen]
   /// (FrameRunner._texGen). Any target made again forgets every stamp.
   void begin(FramePlan plan, int gen) {
-    _now = _off ? const {} : plan.retained;
+    _now = plan.retained;
     left = 0;
     if (_gen != gen) {
       _ran.clear();

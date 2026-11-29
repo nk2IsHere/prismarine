@@ -10,7 +10,6 @@ void main() {
     instanceRow: RowLayout('instance', const []),
     passes: const {'main', 'glow_over'},
     passPrefixes: const ['main '],
-    mainPass: 'main',
     cameraBlock: 'Camera',
     objectBlock: 'Object',
     instanceBlock: 'Instance',

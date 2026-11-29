@@ -124,7 +124,7 @@ extension RunnerPrepare on FrameRunner {
         final (_, _, setup) = _prepareOne(d, sw);
         // The first-frame work of the draw follows the warm-up (warmSome),
         // newest first. The scene listed last is the one coming.
-        if (_Warm.on) _warm.queue.addFirst((d, setup, tag ?? owner));
+        _warm.queue.addFirst((d, setup, tag ?? owner));
       } finally {
         assets
           ..tag = null

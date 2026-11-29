@@ -148,8 +148,6 @@ Object _textureKey(TextureRef ref) => switch (ref) {
     'r:${r.ref.buffer}:${r.ref.offset}:${r.ref.size}:${r.ref.format}',
 };
 
-final _pulledOnly = envVar('PULLED_ONLY')?.split(',');
-
 String _samplerKey(SamplerState s) =>
     '${s.minLinear}${s.magLinear}${s.mipLinear}${s.address.join()}'
     '${s.anisotropy}${s.compare}${s.minLod}${s.maxLod}${s.lodBias}${s.border}';
@@ -209,10 +207,6 @@ extension _RunnerPulled on FrameRunner {
       DrawMeshGeometry()
           when d.pixel != null && !p.shaders.hasShader(_pulledPixelOf(p, d)!) =>
         'no pulled pixel',
-      DrawMeshGeometry()
-          when _pulledOnly != null &&
-              !_pulledOnly!.any((t) => d.label.contains(t)) =>
-        'not chosen',
       DrawMeshGeometry() => null,
       _ => 'not a mesh',
     };
@@ -735,7 +729,7 @@ extension _RunnerPulled on FrameRunner {
     // Kept with the first draw of the bucket, since a kept draw is the same
     // object from frame to frame.
     final cache = _cacheOf(d);
-    if (cache.pulledFixed == null && _Warm.on) {
+    if (cache.pulledFixed == null) {
       _warm.learn(_pulledVertexOf(p, d), pulled: true);
     }
     final setup = cache.pulled ??= _pulledSetup(p, d);

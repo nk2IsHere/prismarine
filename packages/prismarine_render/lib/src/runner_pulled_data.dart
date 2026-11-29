@@ -17,12 +17,8 @@ class Pulled {
   /// fill.
   final PulledLayout layout;
 
-  /// The render passes drawn in pulled form, those of the layout and its
-  /// main pass with `PRISMARINE_PULLED_MAIN=1`.
-  late final Set<String> passes = {
-    ...layout.passes,
-    if (envVar('PULLED_MAIN') == '1') layout.mainPass,
-  };
+  /// The render passes drawn in pulled form, those of the layout.
+  Set<String> get passes => layout.passes;
 
   /// Whether render pass [name] is drawn in pulled form: one of [passes] or
   /// a pass the layout names by its start ([PulledLayout.pulls]).
@@ -200,7 +196,6 @@ class PulledLayout {
     required this.objectRow,
     required this.instanceRow,
     required this.passes,
-    required this.mainPass,
     required this.cameraBlock,
     required this.objectBlock,
     required this.instanceBlock,
@@ -220,10 +215,8 @@ class PulledLayout {
   /// programs read.
   final RowLayout objectRow, instanceRow;
 
-  /// The render passes drawn in pulled form. The main pass is drawn in
-  /// pulled form on request.
+  /// The render passes drawn in pulled form.
   final Set<String> passes;
-  final String mainPass;
 
   /// The blocks of a draw that hold the camera, its object, its instance
   /// and its material's two parts.
