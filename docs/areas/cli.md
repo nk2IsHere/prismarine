@@ -20,8 +20,8 @@ every tool it runs and sets `FLUTTER_ROOT` and `PUB_CACHE`. `prismarine env` pri
 `prismarine flutter` and `prismarine dart` run the tools of the SDK with them. The engine lines of `prismarine env` are
 for the release of the app: `--app`, else the app of the current folder, else the checkout of the command. They give
 `PRISMARINE_IMPELLERC`, `PRISMARINE_ENGINE_ARGS` and, for each out folder of profile or debug that exists,
-`PRISMARINE_ENGINE_PROFILE_ARGS` and `PRISMARINE_ENGINE_DEBUG_ARGS`. `flutter test` and `flutter run` in debug mode take
-the debug flags to run on the patched engine.
+`PRISMARINE_ENGINE_PROFILE_ARGS` and `PRISMARINE_ENGINE_DEBUG_ARGS`. `flutter run` and `flutter test -d <platform>` take the
+debug flags to run on the patched engine.
 The engine folder is given by its resolved path, as build caches store it.
 
 ## The app

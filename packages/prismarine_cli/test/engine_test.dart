@@ -48,10 +48,7 @@ Subject: [PATCH] =?UTF-8?q?flutter=5Fgpu=20(x):=20arrays=20?=
     );
     expect(
       ninjaTargets('macos', 'arm64', mode: 'debug'),
-      allOf(
-        contains('flutter/shell/testing'),
-        isNot(contains('flutter/lib/snapshot:create_macos_gen_snapshots')),
-      ),
+      isNot(contains('flutter/lib/snapshot:create_macos_gen_snapshots')),
     );
     expect(outName('linux', 'x64', mode: 'debug'), 'host_debug');
     expect(targetOf('linux', 'arm64'), ('linux-arm64', 'host_release'));

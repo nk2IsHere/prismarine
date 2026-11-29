@@ -56,7 +56,7 @@ Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jo
 |---|---|
 | `--cpu=x64\|arm64\|both` | The CPUs. The CPU of the computer by default. Linux and Windows cross-build arm64 |
 | `--mode=profile` | `out/host_profile_arm64` and its kin, for `flutter build --profile` with Dart flags such as `--no-inline-alloc` and `--profile_vm` of patch 0007 |
-| `--mode=debug` | `out/host_debug_arm64` and its kin, for `flutter build --debug`, `flutter run` and `flutter test`. It builds no AOT compiler |
+| `--mode=debug` | `out/host_debug_arm64` and its kin, for `flutter build --debug`, `flutter run` and `flutter test -d <platform>`. It builds no AOT compiler and no `flutter_tester` |
 | `--jobs=<n>` | The jobs of ninja, 6 on macOS, 10 on Linux and the cores on Windows by default |
 | `--trim` | Deletes the object files of the out dir afterwards, 2 to 4 GB. The next build is a full one |
 

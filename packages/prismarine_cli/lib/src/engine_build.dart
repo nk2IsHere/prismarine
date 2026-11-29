@@ -525,15 +525,15 @@ List<String> gnArgs(String os, String cpu, {String mode = 'release'}) => [
 /// The ninja targets that a `flutter build --local-engine` of [mode] reads.
 /// A cross-built arm64 engine of Linux or Windows leaves out the tools of
 /// the host. A debug engine runs the app's kernel in its VM, so it needs no
-/// snapshot generator; it adds `flutter_tester`, which `flutter test` runs.
+/// snapshot generator. It leaves out `flutter_tester`, which takes ANGLE
+/// on macOS: `flutter test` without a device runs no GPU code.
 List<String> ninjaTargets(String os, String cpu, {String mode = 'release'}) {
   final aot = mode != 'debug';
-  final tools = [
+  const tools = [
     'flutter/sky/packages',
     'flutter/tools/font_subset',
     'flutter/tools/const_finder',
     'flutter/impeller/compiler:impellerc',
-    if (!aot) 'flutter/shell/testing',
   ];
   return switch (os) {
     'macos' => [
