@@ -1,0 +1,12 @@
+name: prismarine_ui
+description: A UI model that a game's simulation owns as plain data, its change codec, its replica on the UI isolate, its snapshot codec and the input events of its widgets. Pure Dart.
+publish_to: none
+environment:
+  sdk: ^3.10.0
+resolution: workspace
+dependencies:
+  prismarine_snap:
+    path: ../prismarine_snap
+dev_dependencies:
+  lints: ^6.1.0
+  test: ^1.33.0

@@ -5,6 +5,7 @@ environment:
 workspace:
   - packages/prismarine_kept
   - packages/prismarine_snap
+  - packages/prismarine_ui
   - packages/prismarine_lua
   - packages/prismarine_lua_native
   - packages/prismarine_replay
