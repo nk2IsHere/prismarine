@@ -128,6 +128,12 @@ Future<String> packageEngine({
           if (FileSystemEntity.typeSync(p) == FileSystemEntityType.notFound) {
             continue;
           }
+          // A cross-built out folder holds a sky_engine of one file
+          // (`lib/_embedder.yaml`); the package is the host's.
+          if (g == 'dart-pkg/sky_engine' &&
+              !File('$p/pubspec.yaml').existsSync()) {
+            continue;
+          }
           if (FileSystemEntity.isDirectorySync(p)) {
             await _copyTree(p, '${to.path}/gen/$g', tools);
           } else {
