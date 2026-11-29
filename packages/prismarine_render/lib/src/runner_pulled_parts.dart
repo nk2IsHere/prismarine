@@ -284,7 +284,13 @@ extension _RunnerPulledAdd on FrameRunner {
         _pulledMaterial(f, _pulledBlock(f, d, layout.materialMainBlock, row)),
       )
       ..setUint32(at + instanceRow['materialTextures'], layerAt)
-      ..setUint32(at + instanceRow['bucket'], bucket.index);
+      ..setUint32(at + instanceRow['bucket'], bucket.index)
+      // A bucket that keeps the plan's order places each instance's
+      // clusters after the ones before it, as atomic appends would not.
+      ..setUint32(
+        at + instanceRow['clusterBase'],
+        layout.keepOrder || f.ordered ? bucket.clusters : noClusterBase,
+      );
     f.instanceCount++;
     bucket.clusters += (c.batch!.indexCount + 191) ~/ 192;
     f.indexCounts.add(c.batch!.indexCount);

@@ -55,8 +55,17 @@ const instanceRowFields = [
   RowField('indexCount', FieldType.uint),
   RowField('baseVertex', FieldType.uint),
   RowField('skinOutput', FieldType.uint),
+  // The instance's first cluster in its bucket's range where the bucket
+  // keeps the plan's order ([noClusterBase] where it appends): the culling
+  // stage places its clusters there, so they draw in the same order every
+  // frame. It sits in the padding before the sphere.
+  RowField('clusterBase', FieldType.uint),
   RowField('sphere', FieldType.vec4),
 ];
+
+/// The `clusterBase` of an instance whose bucket appends its clusters in
+/// the culling stage's order (the order does not change its picture).
+const noClusterBase = 0xffffffff;
 
 /// The flags of an instance, the `flags` field of [instanceRowOf], with the
 /// pass kinds that draw it.
