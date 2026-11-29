@@ -7,16 +7,29 @@ void main() {
   test('the pulled directory comes from the environment first', () {
     final none = Directory.systemTemp.createTempSync('pulled').path;
     addTearDown(() => Directory(none).deleteSync(recursive: true));
+    final a = Directory('$none/a')..createSync();
+    final b = Directory('$none/b')..createSync();
     expect(pulledDir(none, environment: {}), isNull);
-    expect(pulledDir(none, environment: {'PRISMARINE_PULLED': '/a'}), '/a');
-    expect(pulledDir(none, environment: {'MCSM_PULLED': '/b'}), '/b');
+    expect(pulledDir(none, environment: {'PRISMARINE_PULLED': a.path}), a.path);
+    expect(pulledDir(none, environment: {'MCSM_PULLED': b.path}), b.path);
     expect(
       pulledDir(
         none,
-        environment: {'PRISMARINE_PULLED': 'off', 'MCSM_PULLED': '/b'},
+        environment: {'PRISMARINE_PULLED': a.path, 'MCSM_PULLED': b.path},
       ),
-      isNull,
+      a.path,
     );
+  });
+
+  test('no value turns the pulled passes off', () {
+    final none = Directory.systemTemp.createTempSync('pulled').path;
+    addTearDown(() => Directory(none).deleteSync(recursive: true));
+    for (final v in ['off', '$none/missing']) {
+      expect(
+        () => pulledDir(none, environment: {'MCSM_PULLED': v}),
+        throwsStateError,
+      );
+    }
   });
 
   test('a cooked directory of the current version is found', () {
