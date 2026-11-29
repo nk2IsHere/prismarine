@@ -178,7 +178,11 @@ class EngineCommand extends BaseCommand {
             target: target,
             dest: dest,
             revision: b.revision,
-            hostOut: debug ? null : hostOut,
+            // A cross build's host tools and sky_engine come from the host
+            // out folder of the same mode.
+            hostOut: hostOut == null || !debug
+                ? hostOut
+                : outName(os, 'x64', mode: 'debug'),
             debug: debug,
           );
         }
