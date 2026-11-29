@@ -103,10 +103,12 @@ class PlanWriter {
   final _sentRows = <String, _SentRows>{};
 
   /// Writes the rows of [r] as a change to the rows of the reader. It writes
-  /// the rows whose draw is not the one sent under their id and then the
-  /// ids gone since. The first time the rows of a pass are sent, the reader
-  /// starts its table afresh. The id and plan lists sent last, sent again
-  /// (keptRowSet), change nothing.
+  /// the rows whose draw is not the one sent under their id, the ids gone
+  /// since and, when the id list changed, the ids in their order: a pass
+  /// that keeps the order of its draws draws its rows in that order. The
+  /// first time the rows of a pass are sent, the reader starts its table
+  /// afresh. The id and plan lists sent last, sent again (keptRowSet),
+  /// change nothing.
   void _rows(RenderPassPlan r) {
     final rows = r.rows;
     if (rows == null) {
@@ -117,7 +119,8 @@ class PlanWriter {
     final sent = _sentRows[r.name] ??= _SentRows();
     _int(fresh ? 2 : 1);
     final changed = _changedRows..clear();
-    if (!identical(rows.ids, sent.ids) || !identical(rows.plans, sent.plans)) {
+    final reordered = !_sameIds(rows.ids, sent.ids);
+    if (reordered || !identical(rows.plans, sent.plans)) {
       sent
         ..ids = rows.ids
         ..plans = rows.plans;
@@ -152,6 +155,12 @@ class PlanWriter {
       sent.rows.remove(gone[k]);
       _int(gone[k]);
     }
+    _int(reordered ? rows.ids.length : -1);
+    if (reordered) {
+      for (var i = 0; i < rows.ids.length; i++) {
+        _int(rows.ids[i]);
+      }
+    }
     // The bounds of a changed row go with it. The culling values go with
     // every message.
     final bounds = rows.bounds;
@@ -174,6 +183,7 @@ class PlanWriter {
   }
 
   final _changedRows = KeptList<int>(), _goneRows = KeptList<int>();
+
   int _goneStamp = 0;
 
   void _goneOne(int id, _SentRow row) {

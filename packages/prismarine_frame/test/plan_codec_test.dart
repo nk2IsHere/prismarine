@@ -494,6 +494,29 @@ void main() {
     expect(fresh.ids, [4]);
   });
 
+  test('a pass\'s rows keep the writer\'s order', () {
+    final shared = _Shared();
+    final w = PlanWriter(), r = PlanReader();
+    final base = (_plan(shared, 0).passes[1] as RenderPassPlan).draws;
+    final a = base.first, b = base.last;
+    final c = (_plan(shared, 1).passes[1] as RenderPassPlan).draws.first;
+    FramePlan plan(List<int> ids, List<DrawPlan> rows) => FramePlan(const {}, [
+      RenderPassPlan('main ui', const [], null, [])..rows = RowSet(ids, rows),
+    ]);
+    RowSet rowsOf((FramePlan?, List<DrawPlan>) m) =>
+        (m.$1!.passes.single as RenderPassPlan).rows!;
+    rowsOf(r.read(w.write(plan([1, 2], [a, b]))));
+    // A new row between two kept ones, as a menu's buttons show under its
+    // fade: it draws between them, not after them.
+    final between = rowsOf(r.read(w.write(plan([1, 3, 2], [a, c, b]))));
+    expect(between.ids, [1, 3, 2]);
+    expect(_drawsJson(between.plans), _drawsJson([a, c, b]));
+    // Kept rows sorted another way.
+    final sorted = rowsOf(r.read(w.write(plan([2, 1, 3], [b, a, c]))));
+    expect(sorted.ids, [2, 1, 3]);
+    expect(_drawsJson(sorted.plans), _drawsJson([b, a, c]));
+  });
+
   test('a pass with rows stays one object as its rows change', () {
     final shared = _Shared();
     final w = PlanWriter(), r = PlanReader();

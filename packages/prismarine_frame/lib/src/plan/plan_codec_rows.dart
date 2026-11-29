@@ -26,6 +26,16 @@ int _hash(Uint8List b) {
   return h;
 }
 
+/// Whether [a] holds the ids of [b] in the same order.
+bool _sameIds(List<int> a, List<int>? b) {
+  if (identical(a, b)) return true;
+  if (b == null || a.length != b.length) return false;
+  for (var i = 0; i < a.length; i++) {
+    if (a[i] != b[i]) return false;
+  }
+  return true;
+}
+
 /// The row of a pass as last sent, with its draw and the sending of the pass
 /// that held it.
 final class _SentRow {

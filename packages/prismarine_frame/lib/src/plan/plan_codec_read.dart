@@ -35,7 +35,7 @@ class PlanReader {
   }
 
   /// The rows of each pass as the writer sent them, by pass and row id in
-  /// the order of their arrival, with the set last made of them.
+  /// the writer's order, with the set last made of them.
   final _rowTables = <String, LinkedHashMap<int, DrawPlan>>{};
   final _rowSets = <String, RowSet>{};
 
@@ -63,6 +63,13 @@ class PlanReader {
       final id = _int();
       table.remove(id);
       bounds.remove(id);
+      changed = true;
+    }
+    // The ids in the writer's order, when its id list changed: each row
+    // moves to the end of the table in turn.
+    for (var n = _int(); n > 0; n--) {
+      final id = _int();
+      table[id] = table.remove(id)!;
       changed = true;
     }
     final hasBounds = _int() == 1;
