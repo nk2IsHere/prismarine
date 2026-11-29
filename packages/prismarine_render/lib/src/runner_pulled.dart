@@ -41,6 +41,10 @@ class _PulledFrame {
   /// With [PulledLayout.keepOrder], the key of the last draw added and the
   /// key of its run's bucket: the pulled form of the run's first draw.
   Object? lastKey, lastRun;
+
+  /// Whether the pass keeps the plan's order from here on: from its first
+  /// blended draw, in a layout without [PulledLayout.keepOrder].
+  bool ordered = false;
   bool keepable = true;
   int instanceCount = 0;
   Uint8List? camera, cameraSource;
@@ -196,12 +200,6 @@ extension _RunnerPulled on FrameRunner {
               st.values.map((e) => e.$1.buffer).toSet().length != 1 =>
         'skinned',
       DrawMeshGeometry(indirect: final i) when i != null => 'indirect',
-      // The place of a blended draw in the pass changes the picture. Without
-      // keepOrder it keeps its record after the pulled buckets (opaque draws
-      // test depth equal); with it, the buckets keep the plan's order.
-      DrawMeshGeometry()
-          when !p.layout.keepOrder && d.state.blends.any((b) => b.enabled) =>
-        'blended',
       DrawMeshGeometry() when !p.shaders.hasShader(_pulledVertexOf(p, d)) =>
         'no pulled vertex',
       DrawMeshGeometry()
@@ -470,7 +468,8 @@ extension _RunnerPulled on FrameRunner {
     final buckets = f.buckets..clear();
     f
       ..lastKey = null
-      ..lastRun = null;
+      ..lastRun = null
+      ..ordered = false;
     f.instances.reset();
     f.objects.reset();
     f.materials.reset();
@@ -657,7 +656,7 @@ extension _RunnerPulled on FrameRunner {
     }
     return _PulledPrepared(
       rest,
-      pulled!.layout.keepOrder ? restAfter : null,
+      pulled!.layout.keepOrder || f.ordered ? restAfter : null,
       ranges,
       instanceView,
       objectView,

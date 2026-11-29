@@ -172,11 +172,22 @@ extension _RunnerPulledAdd on FrameRunner {
     final layout = pulled!.layout;
     final objectRow = layout.objectRow, instanceRow = layout.instanceRow;
     final buckets = f.buckets;
+    // A blended draw's place in the pass changes the picture: from the
+    // first, the pass keeps the plan's order. The draws left to their
+    // records before it go after the buckets made so far, as a pass that
+    // groups its draws draws them.
+    if (!layout.keepOrder && !f.ordered && _blended(d.state)) {
+      f.ordered = true;
+      final after = f.restAfter;
+      for (var k = 0; k < after.length; k++) {
+        after[k] = buckets.length;
+      }
+    }
     // With keepOrder a bucket holds one run of draws with the same key, so
     // the buckets draw in the plan's order; a run's bucket is keyed by the
     // pulled form of its first draw, kept from frame to frame.
     final Object key;
-    if (layout.keepOrder) {
+    if (layout.keepOrder || f.ordered) {
       final same = f.lastRun != null && f.lastKey == c.key;
       f.lastKey = c.key;
       key = same ? f.lastRun! : c;
@@ -278,4 +289,14 @@ extension _RunnerPulledAdd on FrameRunner {
     bucket.clusters += (c.batch!.indexCount + 191) ~/ 192;
     f.indexCounts.add(c.batch!.indexCount);
   }
+}
+
+/// Whether [s] blends into any attachment, without a closure (every draw of
+/// a pulled pass asks it).
+bool _blended(DrawState s) {
+  final blends = s.blends;
+  for (var i = 0; i < blends.length; i++) {
+    if (blends[i].enabled) return true;
+  }
+  return false;
 }
