@@ -254,8 +254,8 @@ class AppSteps {
   }
 
   /// Builds the app for [platform] in [mode], `release`, `profile` or `debug`,
-  /// on [engine], or on the engine of Flutter when [engine] is null. A debug
-  /// build runs on the engine of Flutter. [extra] goes to `flutter build`.
+  /// on [engine], or on the engine of Flutter when [engine] is null. [extra]
+  /// goes to `flutter build`.
   /// Returns the path of the built app.
   Future<String> build(
     String platform,
@@ -271,7 +271,7 @@ class AppSteps {
           'build',
           platform,
           '--$mode',
-          if (mode != 'debug' && engine != null) ...engine.flutterArgs,
+          ...?engine?.flutterArgs,
           ...extra,
         ],
         dir: p.dir,

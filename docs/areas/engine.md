@@ -17,7 +17,9 @@ The engine has three parts.
 [The engine README](../../third_party/flutter_engine/README.md) describes fetching, building, using and publishing
 the engine and lists every patch. [The patch list of flutter_gpu](../../third_party/flutter_gpu/PATCHES.md) describes
 the Dart side. An app depends on the patched flutter_gpu through `dependency_overrides` and builds on the engine with
-the `--local-engine` flags of a release build.
+the `--local-engine` flags of a release build. Profile and debug builds take the out folder of their mode from
+`prismarine engine build --mode=<mode>`, so a debug build and its tests run on the patches too; `--stock` alone
+builds on the engine of Flutter.
 
 ## The engine directory
 

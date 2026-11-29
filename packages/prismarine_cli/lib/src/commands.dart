@@ -51,8 +51,8 @@ class _Runner extends CommandRunner<int> {
 
 /// Runs the steps of [c] up to the build of its app for [platform] and returns
 /// the path of the built app. [extra] goes to `flutter build`. [debug] and
-/// [stock] build on the engine of Flutter. [profile] builds in profile mode on
-/// the profile out folder of the patched engine. [universal] builds one app
+/// [profile] build in that mode on the patched engine's out folder of the
+/// mode. [stock] builds on the engine of Flutter. [universal] builds one app
 /// for both CPUs of a Mac. [assets] also runs the asset steps.
 Future<String> _buildApp(
   BaseCommand c,
@@ -74,31 +74,28 @@ Future<String> _buildApp(
   final engine = await s.engine(release);
   await s.shaders(engine);
   if (assets) await s.assets(engine: engine);
-  if (debug || stock) {
+  if (stock) {
     c.ui.line(
       'This ${debug ? 'debug' : 'release'} build runs on the engine of '
       'Flutter, without the patches.',
     );
+    if (!universal) {
+      return s.build(platform, null, extra, mode: debug ? 'debug' : 'release');
+    }
   }
-  if (profile) {
-    final p = findProfileEngine(engine, engineDir(c.toolchain.environment));
-    if (p == null) {
+  if ((profile || debug) && !stock) {
+    final mode = debug ? 'debug' : 'profile';
+    final m = findModeEngine(engine, engineDir(c.toolchain.environment), mode);
+    if (m == null) {
       throw Failure(
-        'The engine has no profile out folder beside ${engine.outPath}.',
-        fix: 'prismarine engine build --mode=profile',
+        'The engine has no $mode out folder beside ${engine.outPath}.',
+        fix: 'prismarine engine build --mode=$mode',
       );
     }
-    c.ui.line('This profile build runs on ${p.outPath}.');
-    return s.build(platform, p, extra, mode: 'profile');
+    c.ui.line('This $mode build runs on ${m.outPath}.');
+    return s.build(platform, m, extra, mode: mode);
   }
-  if (!universal) {
-    return s.build(
-      platform,
-      debug || stock ? null : engine,
-      extra,
-      mode: debug ? 'debug' : 'release',
-    );
-  }
+  if (!universal) return s.build(platform, engine, extra);
   if (platform != 'macos' || debug || stock) {
     throw UsageException(
       '--universal works only for a release build for macOS on the patched engine.',
@@ -152,8 +149,7 @@ void _addStock(ArgParser p) => p
   ..addFlag(
     'stock',
     negatable: false,
-    help:
-        'Builds in release mode on the engine of Flutter without the patches.',
+    help: 'Builds on the engine of Flutter without the patches.',
   )
   ..addFlag(
     'profile',
@@ -267,7 +263,7 @@ class _BuildCommand extends BaseCommand {
       'debug',
       negatable: false,
       help:
-          'Builds in debug mode on the engine of Flutter, without the patches.',
+          'Builds in debug mode on the debug out folder of the patched engine.',
     );
     _addStock(argParser);
     argParser.addFlag(
@@ -529,11 +525,12 @@ class _EnvCommand extends BaseCommand {
       if (e != null) {
         vars['PRISMARINE_IMPELLERC'] = e.impellerc;
         vars['PRISMARINE_ENGINE_ARGS'] = e.flutterArgs.join(' ');
-        final profile = findProfileEngine(e, engineDir(env));
-        if (profile != null) {
-          vars['PRISMARINE_ENGINE_PROFILE_ARGS'] = profile.flutterArgs.join(
-            ' ',
-          );
+        for (final mode in ['profile', 'debug']) {
+          final m = findModeEngine(e, engineDir(env), mode);
+          if (m != null) {
+            vars['PRISMARINE_ENGINE_${mode.toUpperCase()}_ARGS'] = m.flutterArgs
+                .join(' ');
+          }
         }
       }
     } on Failure catch (f) {

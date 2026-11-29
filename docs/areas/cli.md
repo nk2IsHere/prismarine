@@ -19,7 +19,9 @@ The command takes the Flutter SDK of the Dart that runs it. It puts the `bin` fo
 every tool it runs and sets `FLUTTER_ROOT` and `PUB_CACHE`. `prismarine env` prints the same settings for a shell, and
 `prismarine flutter` and `prismarine dart` run the tools of the SDK with them. The engine lines of `prismarine env` are
 for the release of the app: `--app`, else the app of the current folder, else the checkout of the command. They give
-`PRISMARINE_IMPELLERC`, `PRISMARINE_ENGINE_ARGS` and, when a profile engine exists, `PRISMARINE_ENGINE_PROFILE_ARGS`.
+`PRISMARINE_IMPELLERC`, `PRISMARINE_ENGINE_ARGS` and, for each out folder of profile or debug that exists,
+`PRISMARINE_ENGINE_PROFILE_ARGS` and `PRISMARINE_ENGINE_DEBUG_ARGS`. `flutter test` and `flutter run` in debug mode take
+the debug flags to run on the patched engine.
 The engine folder is given by its resolved path, as build caches store it.
 
 ## The app
@@ -78,13 +80,13 @@ with the tools of the private repository.
 
 | Action | Work |
 |---|---|
-| `fetch` | Downloads the archive of the target with `gh release download`, checks its SHA-256 in Dart, unpacks it with `tar -xJf` and links its `dart-sdk` |
+| `fetch` | Downloads the archive of the target with `gh release download`, and its `-debug` archive when the release has one, checks their SHA-256 in Dart, unpacks them with `tar -xJf` and links `dart-sdk` in each out folder |
 | `toolchain` | Windows: installs Git, Python, the Build Tools of Visual Studio 2022 and the Debugging Tools and turns on long paths |
 | `setup` | Clones depot_tools and Flutter at the engine revision on the branch `prismarine-engine`, a shared clone of the SDK when it is a git checkout, writes `.gclient` without Android, the JDK, esbuild and Fuchsia and runs `gclient sync` |
 | `patch` | Applies the patch files with `git am` whose commit subjects are not in `<revision>..HEAD`. The subjects are decoded from their RFC 2047 form. Then compares the tree of the Dart SDK with HEAD plus each prefix of the Dart patches and applies the rest |
-| `build` | gn and ninja of the targets that the Flutter tool reads for `--mode`, `release` by default, and the link `flutter_patched_sdk_product` |
+| `build` | gn and ninja of the targets that the Flutter tool reads for `--mode` (`release` by default, `profile`, or `debug` without the AOT compiler), and the link `flutter_patched_sdk_product` |
 | `test` | Linux: the unit tests of Flutter GPU on SwiftShader |
-| `package` | Packs an out folder without build files, object files, dot files and debug symbols, with `prismarine-engine.txt`, as `tar` and `xz -9` |
+| `package` | Packs an out folder without build files, object files, dot files and debug symbols, with `prismarine-engine.txt`, as `tar` and `xz -9`. `--mode=debug` packs the debug out folder as `prismarine-engine-<target>-debug.tar.xz`, without the info file |
 
 ## Platforms
 

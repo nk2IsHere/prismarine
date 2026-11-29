@@ -36,7 +36,9 @@ const _dirs = [
 /// `<dest>/prismarine-engine-<target>.tar.xz` with its `.sha256`. [hostOut]
 /// is the out folder that provides `sky_engine` and `const_finder` when a
 /// cross-built [out] lacks them. The archive holds `<target>/src/out/<out>/` and
-/// `<target>/prismarine-engine.txt`. Returns the path of the archive.
+/// `<target>/prismarine-engine.txt`. A [debug] out folder goes into
+/// `prismarine-engine-<target>-debug.tar.xz` without the info file, which
+/// stays the release's. Returns the path of the archive.
 Future<String> packageEngine({
   required Ui ui,
   required Tools tools,
@@ -47,8 +49,9 @@ Future<String> packageEngine({
   required String dest,
   required String revision,
   String? hostOut,
+  bool debug = false,
 }) => ui.step(
-  'package $target',
+  'package $target${debug ? ' debug' : ''}',
   () async {
     final from = Directory('$src/out/$out');
     if (!from.existsSync()) {
@@ -128,16 +131,19 @@ Future<String> packageEngine({
       final all = <int>[
         for (final n in names) ...File('$patchDir/$n').readAsBytesSync(),
       ];
-      File('${stage.path}/$target/prismarine-engine.txt').writeAsStringSync(
-        'target=$target\n'
-        'release=${release.tag}\n'
-        'out=$out\n'
-        'engine_revision=$revision\n'
-        'patches=${names.join(' ')} \n'
-        'patches_sha256=${sha256.convert(all).toString().substring(0, 12)}\n',
-      );
+      if (!debug) {
+        File('${stage.path}/$target/prismarine-engine.txt').writeAsStringSync(
+          'target=$target\n'
+          'release=${release.tag}\n'
+          'out=$out\n'
+          'engine_revision=$revision\n'
+          'patches=${names.join(' ')} \n'
+          'patches_sha256=${sha256.convert(all).toString().substring(0, 12)}\n',
+        );
+      }
       Directory(dest).createSync(recursive: true);
-      final archive = '$dest/prismarine-engine-$target.tar.xz';
+      final name = 'prismarine-engine-$target${debug ? '-debug' : ''}.tar.xz';
+      final archive = '$dest/$name';
       if (Platform.isWindows) {
         await tools.must(
           ['tar', '-C', stage.path, '-cJf', archive, target],
@@ -164,9 +170,7 @@ Future<String> packageEngine({
       }
       final sum = (await sha256.bind(File(archive).openRead()).first)
           .toString();
-      File(
-        '$archive.sha256',
-      ).writeAsStringSync('$sum  prismarine-engine-$target.tar.xz\n');
+      File('$archive.sha256').writeAsStringSync('$sum  $name\n');
       return archive;
     } finally {
       stage.deleteSync(recursive: true);

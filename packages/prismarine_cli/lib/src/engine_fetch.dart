@@ -41,10 +41,12 @@ String? releaseRepository(EngineRelease release, Map<String, String> env) {
 }
 
 /// Downloads the archive of [release] for [target], checks its SHA-256 and
-/// unpacks it into `<dir>/<target>` in place of the old engine. With
+/// unpacks it into `<dir>/<target>` in place of the old engine, then the
+/// archive of its debug out folder when the release has one. With
 /// `PRISMARINE_ENGINE_ARCHIVE` set, it unpacks the archive at that path in
-/// place of a download. That archive needs its `.sha256` file beside it.
-/// The steps run with [toolchain], [tools] and [ui].
+/// place of a download, and the `-debug` archive beside it when there is one.
+/// Each archive needs its `.sha256` file beside it. The steps run with
+/// [toolchain], [tools] and [ui].
 Future<Engine> fetchEngine(
   EngineRelease release,
   String dir,
@@ -54,68 +56,33 @@ Future<Engine> fetchEngine(
   Ui ui,
 ) async {
   final env = toolchain.environment;
-  final asset = 'prismarine-engine-$target.tar.xz';
   final tmp = Directory('$dir/.fetch-$target')..createSync(recursive: true);
   try {
-    final archive = env['PRISMARINE_ENGINE_ARCHIVE'];
-    final file = File('${tmp.path}/$asset');
-    final sum = File('${tmp.path}/$asset.sha256');
-    if (archive != null && archive.isNotEmpty) {
-      if (!File(archive).existsSync()) {
-        throw Failure(
-          'PRISMARINE_ENGINE_ARCHIVE is $archive, which does not exist.',
-          fix: 'unset PRISMARINE_ENGINE_ARCHIVE',
-        );
-      }
-      if (!File('$archive.sha256').existsSync()) {
-        throw Failure(
-          'The archive $archive has no $archive.sha256 beside it.',
-          fix: 'download the .sha256 file of the archive into the same folder',
-        );
-      }
-      File(archive).copySync(file.path);
-      File('$archive.sha256').copySync(sum.path);
-    } else {
-      final problems = [
-        for (final f in downloadChecks(release, tools.read, env))
-          if (f.problem) f,
-      ];
-      if (problems.isNotEmpty) {
-        throw Failure(
-          'The engine ${release.name} cannot be downloaded: ${problems.first.detail}.',
-          fix: problems.first.fix,
-        );
-      }
-      final repo = releaseRepository(release, env)!;
-      ui.status = 'downloading $asset';
-      await tools.must(
-        [
-          'gh', 'release', 'download', release.tag, '-R', repo, //
-          '-p', asset, '-p', '$asset.sha256', '-D', tmp.path, '--clobber',
-        ],
-        log: 'engine-download',
-        cause: 'The download of $asset of ${release.tag} from $repo failed.',
-        fix: 'gh release view ${release.tag} -R $repo',
-      );
-    }
-    ui.status = 'checking the SHA-256';
-    final want = sum.readAsStringSync().trim().split(RegExp(r'\s+')).first;
-    final have = (await sha256.bind(file.openRead()).first).toString();
-    if (want != have) {
-      throw Failure(
-        'The SHA-256 of $asset is $have, but its .sha256 file has $want.',
-        fix: 'prismarine engine --force',
-      );
-    }
+    final asset = 'prismarine-engine-$target.tar.xz';
+    final main = await _archive(release, asset, tmp, env, tools, ui);
+    final debug = await _archive(
+      release,
+      'prismarine-engine-$target-debug.tar.xz',
+      tmp,
+      env,
+      tools,
+      ui,
+      optional: true,
+    );
     ui.status = 'unpacking';
     final dest = Directory('$dir/$target');
     if (dest.existsSync()) dest.deleteSync(recursive: true);
-    await tools.must(
-      ['tar', '-C', dir, '-xJf', file.path],
-      log: 'engine-unpack',
-      cause: 'tar could not unpack $asset.',
-      fix: Platform.isLinux ? 'sudo apt install xz-utils' : null,
-    );
+    for (final file in [main!, ?debug]) {
+      await tools.must(
+        ['tar', '-C', dir, '-xJf', file.path],
+        log: 'engine-unpack',
+        cause: 'tar could not unpack ${file.path}.',
+        fix: Platform.isLinux ? 'sudo apt install xz-utils' : null,
+      );
+    }
+    if (debug == null) {
+      ui.line('The release ${release.tag} has no debug engine for $target.');
+    }
   } finally {
     tmp.deleteSync(recursive: true);
   }
@@ -131,17 +98,99 @@ Future<Engine> fetchEngine(
   return e;
 }
 
-/// Links `dart-sdk` in the out folder of the fetched engine [e] to the
+/// Puts the archive [asset] of [release] with its checked SHA-256 into [tmp]
+/// and returns it. An [optional] archive that the release lacks gives null.
+Future<File?> _archive(
+  EngineRelease release,
+  String asset,
+  Directory tmp,
+  Map<String, String> env,
+  Tools tools,
+  Ui ui, {
+  bool optional = false,
+}) async {
+  final file = File('${tmp.path}/$asset');
+  final sum = File('${tmp.path}/$asset.sha256');
+  final given = env['PRISMARINE_ENGINE_ARCHIVE'];
+  if (given != null && given.isNotEmpty) {
+    final archive = optional
+        ? given.replaceFirst(RegExp(r'\.tar\.xz$'), '-debug.tar.xz')
+        : given;
+    if (optional && (archive == given || !File(archive).existsSync())) {
+      return null;
+    }
+    if (!File(archive).existsSync()) {
+      throw Failure(
+        'PRISMARINE_ENGINE_ARCHIVE is $archive, which does not exist.',
+        fix: 'unset PRISMARINE_ENGINE_ARCHIVE',
+      );
+    }
+    if (!File('$archive.sha256').existsSync()) {
+      throw Failure(
+        'The archive $archive has no $archive.sha256 beside it.',
+        fix: 'download the .sha256 file of the archive into the same folder',
+      );
+    }
+    File(archive).copySync(file.path);
+    File('$archive.sha256').copySync(sum.path);
+  } else {
+    final problems = [
+      for (final f in downloadChecks(release, tools.read, env))
+        if (f.problem) f,
+    ];
+    if (problems.isNotEmpty) {
+      throw Failure(
+        'The engine ${release.name} cannot be downloaded: ${problems.first.detail}.',
+        fix: problems.first.fix,
+      );
+    }
+    final repo = releaseRepository(release, env)!;
+    final command = [
+      'gh', 'release', 'download', release.tag, '-R', repo, //
+      '-p', asset, '-p', '$asset.sha256', '-D', tmp.path, '--clobber',
+    ];
+    ui.status = 'downloading $asset';
+    if (optional) {
+      // gh fails when no asset matches; a release made before the debug
+      // archives has none, and the release engine works without it.
+      final r = await tools.run(command, log: 'engine-download-debug');
+      if (r.exitCode != 0 || !file.existsSync()) return null;
+    } else {
+      await tools.must(
+        command,
+        log: 'engine-download',
+        cause: 'The download of $asset of ${release.tag} from $repo failed.',
+        fix: 'gh release view ${release.tag} -R $repo',
+      );
+    }
+  }
+  ui.status = 'checking the SHA-256 of $asset';
+  final want = sum.readAsStringSync().trim().split(RegExp(r'\s+')).first;
+  final have = (await sha256.bind(file.openRead()).first).toString();
+  if (want != have) {
+    throw Failure(
+      'The SHA-256 of $asset is $have, but its .sha256 file has $want.',
+      fix: 'prismarine engine --force',
+    );
+  }
+  return file;
+}
+
+/// Links `dart-sdk` in each out folder of the fetched engine [e] to the
 /// `dart-sdk` of [toolchain]. Both hold the same Dart.
 void linkDartSdk(Engine e, Toolchain toolchain) {
   if (!e.fetched || toolchain.flutterRoot == null) return;
-  final link = Link('${e.outPath}/dart-sdk');
   final want = toolchain.dartSdk;
-  if (link.existsSync()) {
-    if (link.targetSync() == want) return;
-    link.deleteSync();
-  } else if (Directory(link.path).existsSync()) {
-    return;
+  final outs = Directory('${e.src}/out');
+  if (!outs.existsSync()) return;
+  for (final out in outs.listSync().whereType<Directory>()) {
+    final link = Link('${out.path}/dart-sdk');
+    if (link.existsSync()) {
+      if (link.targetSync() == want) continue;
+      link.deleteSync();
+    } else if (Directory(link.path).existsSync()) {
+      continue;
+    }
+    link.createSync(want);
   }
-  link.createSync(want);
 }

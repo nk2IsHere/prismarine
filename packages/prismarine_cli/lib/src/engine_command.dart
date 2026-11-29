@@ -44,9 +44,11 @@ class EngineCommand extends BaseCommand {
       )
       ..addOption(
         'mode',
-        allowed: ['release', 'profile'],
+        allowed: ['release', 'profile', 'debug'],
         defaultsTo: 'release',
-        help: 'build: the runtime mode of the engine.',
+        help:
+            'build, package: the runtime mode of the engine; debug for the '
+            'debug builds and tests of an app. package packs release or debug.',
       )
       ..addOption(
         'jobs',
@@ -161,6 +163,10 @@ class EngineCommand extends BaseCommand {
         }
         await b.test(jobs: int.tryParse(argResults!.option('jobs') ?? ''));
       case 'package':
+        final debug = argResults!.option('mode') == 'debug';
+        if (argResults!.option('mode') == 'profile') {
+          throw UsageException('package packs release or debug.', usage);
+        }
         for (final c in cpus) {
           final (target, hostOut) = targetOf(os, c);
           await packageEngine(
@@ -168,11 +174,12 @@ class EngineCommand extends BaseCommand {
             tools: tools,
             release: release,
             src: b.src,
-            out: outName(os, c),
+            out: outName(os, c, mode: debug ? 'debug' : 'release'),
             target: target,
             dest: dest,
             revision: b.revision,
-            hostOut: hostOut,
+            hostOut: debug ? null : hostOut,
+            debug: debug,
           );
         }
     }

@@ -329,21 +329,41 @@ assets:
           out: 'host_release',
           fetched: true,
         );
-        expect(findProfileEngine(fetched, '$tmp/engine'), isNull);
+        expect(findModeEngine(fetched, '$tmp/engine', 'profile'), isNull);
         write(
           'engine/flutter/engine/src/out/host_profile/libflutter_linux_gtk.so',
           'x',
         );
-        final inTree = findProfileEngine(fetched, '$tmp/engine')!;
+        final inTree = findModeEngine(fetched, '$tmp/engine', 'profile')!;
         expect(inTree.src, '$tmp/engine/flutter/engine/src');
         expect(inTree.out, 'host_profile');
         write(
           'engine/linux-x64/src/out/host_profile/libflutter_linux_gtk.so',
           'x',
         );
-        expect(findProfileEngine(fetched, '$tmp/engine')!.src, fetched.src);
+        expect(
+          findModeEngine(fetched, '$tmp/engine', 'profile')!.src,
+          fetched.src,
+        );
       },
     );
+
+    test('the debug out folder of an arm64 engine is found in the tree', () {
+      final built = Engine(
+        src: '$tmp/engine/flutter/engine/src',
+        out: 'host_release_arm64',
+        fetched: false,
+      );
+      expect(findModeEngine(built, '$tmp/engine', 'debug'), isNull);
+      write(
+        'engine/flutter/engine/src/out/host_debug_arm64/FlutterMacOS.framework/FlutterMacOS',
+        'x',
+      );
+      expect(
+        findModeEngine(built, '$tmp/engine', 'debug')!.out,
+        'host_debug_arm64',
+      );
+    });
 
     test('the search finds text across the edge of a read', () {
       final f = File('$tmp/big')

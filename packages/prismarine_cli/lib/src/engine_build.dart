@@ -317,9 +317,9 @@ class EngineBuild {
     }
   }
 
-  /// Builds the out folder of [cpu] and [mode], `release` or `profile`,
-  /// with gn and with [jobs] jobs of ninja. Builds only the targets that a
-  /// `flutter build --local-engine` of that mode reads.
+  /// Builds the out folder of [cpu] and [mode], `release`, `profile` or
+  /// `debug`, with gn and with [jobs] jobs of ninja. Builds only the targets
+  /// that a `flutter build --local-engine` of that mode reads.
   Future<String> build(String cpu, {int? jobs, String mode = 'release'}) {
     final os = hostPlatform();
     final out = outName(os, cpu, mode: mode);
@@ -348,7 +348,13 @@ class EngineBuild {
               ? 10
               : Platform.numberOfProcessors);
       await _run(
-        [_tool('ninja'), '-C', 'out/$out', '-j$j', ...ninjaTargets(os, cpu)],
+        [
+          _tool('ninja'),
+          '-C',
+          'out/$out',
+          '-j$j',
+          ...ninjaTargets(os, cpu, mode: mode),
+        ],
         dir: src,
         log: 'engine-ninja-$out',
         cause: 'ninja failed for $out.',
@@ -516,27 +522,30 @@ List<String> gnArgs(String os, String cpu, {String mode = 'release'}) => [
   '--no-enable-unittests',
 ];
 
-/// The ninja targets that a release `flutter build --local-engine` reads.
+/// The ninja targets that a `flutter build --local-engine` of [mode] reads.
 /// A cross-built arm64 engine of Linux or Windows leaves out the tools of
-/// the host.
-List<String> ninjaTargets(String os, String cpu) {
-  const tools = [
+/// the host. A debug engine runs the app's kernel in its VM, so it needs no
+/// snapshot generator; it adds `flutter_tester`, which `flutter test` runs.
+List<String> ninjaTargets(String os, String cpu, {String mode = 'release'}) {
+  final aot = mode != 'debug';
+  final tools = [
     'flutter/sky/packages',
     'flutter/tools/font_subset',
     'flutter/tools/const_finder',
     'flutter/impeller/compiler:impellerc',
+    if (!aot) 'flutter/shell/testing',
   ];
   return switch (os) {
     'macos' => [
       'flutter/shell/platform/darwin/macos:flutter_framework',
-      'flutter/lib/snapshot:create_macos_gen_snapshots',
+      if (aot) 'flutter/lib/snapshot:create_macos_gen_snapshots',
       'flutter/lib/snapshot:kernel_platform_files',
       'flutter/flutter_frontend_server:frontend_server',
       ...tools,
     ],
     'linux' => [
       'flutter/shell/platform/linux:flutter_gtk',
-      'flutter/lib/snapshot:generate_snapshot_bins',
+      if (aot) 'flutter/lib/snapshot:generate_snapshot_bins',
       'flutter/lib/snapshot:kernel_platform_files',
       if (cpu == 'x64') ...[
         'flutter/flutter_frontend_server:frontend_server',
@@ -545,7 +554,7 @@ List<String> ninjaTargets(String os, String cpu) {
     ],
     _ => [
       'windows',
-      'gen_snapshot',
+      if (aot) 'gen_snapshot',
       'flutter/build/archives:windows_flutter',
       'flutter/lib/snapshot:kernel_platform_files',
       if (cpu == 'x64') ...tools,

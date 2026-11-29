@@ -56,6 +56,7 @@ Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jo
 |---|---|
 | `--cpu=x64\|arm64\|both` | The CPUs. The CPU of the computer by default. Linux and Windows cross-build arm64 |
 | `--mode=profile` | `out/host_profile_arm64` and its kin, for `flutter build --profile` with Dart flags such as `--no-inline-alloc` and `--profile_vm` of patch 0007 |
+| `--mode=debug` | `out/host_debug_arm64` and its kin, for `flutter build --debug`, `flutter run` and `flutter test`. It builds no AOT compiler |
 | `--jobs=<n>` | The jobs of ninja, 6 on macOS, 10 on Linux and the cores on Windows by default |
 | `--trim` | Deletes the object files of the out dir afterwards, 2 to 4 GB. The next build is a full one |
 
@@ -109,7 +110,8 @@ prints the flags for a build by hand.
 - The engine source is `<engine dir>/<target>/src` for a fetched engine and `<engine dir>/flutter/engine/src` for a built
   one. A fetched engine of the release comes before a built one.
 - Arm64 Linux and Windows machines take `linux_release_arm64` and `host_release_arm64` for both flags.
-- Debug builds always run on the stock engine. Profile builds run on a self-built profile out dir.
+- Profile and debug builds run on a self-built out dir of their mode. A machine without one fails the build with the
+  fix `prismarine engine build --mode=<mode>`; `--stock` builds on the engine of Flutter instead.
 - An app built on the patched engine is for one CPU only. The Flutter tool sets `ARCHS` from the name of the engine,
   `_arm64` gives arm64 and any other name x86_64. `prismarine build macos --universal` builds once on each engine and
   merges the two apps with `lipo` into one universal app.
