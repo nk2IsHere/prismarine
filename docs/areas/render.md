@@ -20,7 +20,9 @@ counter-clockwise front faces of glTF and OpenGL in clip space are clockwise the
 
 The runner asks a `RenderAssets` of your application for everything that a plan names by string: shaders by id with
 their `ShaderRecord`, textures by stem and meshes by stem as a `RenderMesh`. Your implementation loads them on first
-use and keeps them until a `release` after a scene closed. `RunnerShaders` gives the ids of the shaders that the runner
+use and keeps them until a `release` after a scene closed. `prepare` makes the pipelines, meshes and textures of draws ready ahead of
+the frame that first records them. With `stepMs` it works in steps of about that many ms and returns to the event loop
+between them, so that another view on the isolate, such as a menu over a scene being made ready, keeps its frames. `RunnerShaders` gives the ids of the shaders that the runner
 draws with besides a plan's own: an empty pixel shader, a pixel shader that clamps depth and the pair that copies a
 stencil into a texture.
 
