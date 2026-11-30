@@ -8,8 +8,12 @@ extension RunnerPrepare on FrameRunner {
   /// libraries of their shaders, pipelines, meshes and textures. The frame
   /// that first records one, such as a cut, then does not stall on them. A
   /// draw that the assets cannot feed is left to the frame, which reports
-  /// the problem.
-  Future<void> prepare(List<DrawPlan> draws) async {
+  /// the problem. With [stepMs] the work goes in steps of about that many
+  /// ms of this isolate's time, each ended by a return to the event loop,
+  /// so that the frames of other views on this isolate, such as a menu over
+  /// a scene being made ready, are not held. [lastPrepareMs] counts the
+  /// steps' own time.
+  Future<void> prepare(List<DrawPlan> draws, {double? stepMs}) async {
     if (draws.isEmpty) {
       lastPrepareMs = lastPrepareLoadMs = lastPreparePipelineMs = 0;
       lastPrepareLayoutMs = lastPrepareFailedMs = lastPrepareTextureMs = 0;
@@ -24,16 +28,27 @@ extension RunnerPrepare on FrameRunner {
     });
     final pipelines0 = _pipelineMs;
     final layouts0 = _layoutMs, failed0 = _failedPipelineMs;
-    var textureUs = 0, errors = 0;
+    var textureUs = 0, errors = 0, waitedUs = 0;
+    final stepUs = stepMs == null ? null : (stepMs * 1000).round();
+    var stepFrom = sw.elapsedMicroseconds;
     assets.phase = 'prepare';
     for (final d in draws) {
       final (us, ok, _) = _prepareOne(d, sw);
       textureUs += us;
       if (!ok) errors++;
+      if (stepUs != null && sw.elapsedMicroseconds - stepFrom >= stepUs) {
+        // A record that runs meanwhile loads as a record.
+        assets.phase = 'record';
+        final at = sw.elapsedMicroseconds;
+        await Future<void>.delayed(Duration.zero);
+        waitedUs += sw.elapsedMicroseconds - at;
+        stepFrom = sw.elapsedMicroseconds;
+        assets.phase = 'prepare';
+      }
     }
     assets.phase = 'record';
     lastPrepareErrors = errors;
-    lastPrepareMs = sw.elapsedMicroseconds / 1000;
+    lastPrepareMs = (sw.elapsedMicroseconds - waitedUs) / 1000;
     lastPrepareLoadMs = assets.loadMs - loads0;
     lastPreparePipelineMs = _pipelineMs - pipelines0;
     lastPrepareLayoutMs = _layoutMs - layouts0;
