@@ -24,8 +24,10 @@ viewport and the resources of each stage. Formats have the form of DXGI names wi
 `PlanWriter` turns a plan into a `PlanMessage` for `SendPort.send` and `PlanReader` turns the message back into a
 plan on the receiving isolate. Byte blocks, samplers, textures and other objects that a runner keys its GPU objects on
 cross once and are then referred to by id. The plan that the reader returns therefore shares these objects from
-frame to frame, as the builder's plan does. A draw or a pass that the builder keeps for two frames in a row is kept
-on both sides. A later message sends only its changes.
+frame to frame, as the builder's plan does. Both sides keep the draws of a plan's passes from their first message, so
+a pass sent again whole, such as a light's shadow pass whose casters change or a pass at another place in the plan,
+names them by id. A pass that the builder keeps for two frames in a row is kept on both sides, and so is one of the
+extra draws of a message that the next message sends again. A later message sends only its changes.
 
 The bytes of frame roles change in most frames. Give the writer a `PlanBlockStore` to put them in memory outside the
 Dart heap, where the reader reads them in place. The store frees a block once both sides have dropped it and

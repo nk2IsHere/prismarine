@@ -20,9 +20,10 @@ part 'plan_codec_rows.dart';
 /// shares them as the plan of the builder does. A byte block that is sent
 /// again by id is compared with the copy sent. A block changed in place is
 /// sent again under a new id. A frame role (FrameRole) is sent by name once
-/// and its bytes with each plan. A draw sent in two messages in a row is
-/// kept on both sides and sent by id after that. Its resources then cross
-/// once. Everything else goes by value.
+/// and its bytes with each plan. A draw of a plan's passes is kept on both
+/// sides from its first message, and one of the extra draws of a message
+/// from its second message in a row. It is sent by id after that and its
+/// resources cross once. Everything else goes by value.
 class PlanWriter {
   /// True when each message goes through a SendPort, whose send copies the
   /// blocks at once. The builder may then change them in place in the next
@@ -99,6 +100,9 @@ class PlanWriter {
   /// one. One seen in both messages is kept.
   var _lastDraws = LinkedHashSet<Object>.identity();
   var _nowDraws = LinkedHashSet<Object>.identity();
+
+  /// Whether the draws being written are a plan's ([write]).
+  bool _inPlan = false;
 
   /// The rows of each pass as sent by [_rows].
   final _sentRows = <String, _SentRows>{};
@@ -213,7 +217,12 @@ class PlanWriter {
       _int(0);
     } else {
       _int(1);
+      // The draws of a plan's passes are kept from their first message: a
+      // kept pass holds them, and a pass sent again whole, reshaped or at
+      // another place, then names them by id.
+      _inPlan = true;
       _plan(plan);
+      _inPlan = false;
     }
     _int(draws.length);
     for (final d in draws) {
@@ -660,7 +669,7 @@ class PlanWriter {
 
   void _draw(DrawPlan d) {
     if (_known(d)) return;
-    final again = _lastDraws.contains(d);
+    final again = _inPlan || _lastDraws.contains(d);
     _nowDraws.add(d);
     _int(again ? tagDrawKept : tagDraw);
     _nameFrom();
