@@ -17,6 +17,7 @@ class MemoryReadings {
     this.commitRoomMb,
     this.pagedOutMb = 0,
     this.pressure = false,
+    this.critical = false,
   });
 
   /// The physical memory of the machine.
@@ -48,13 +49,24 @@ class MemoryReadings {
   /// notification or a memory load of 90 %.
   final bool pressure;
 
+  /// True when the OS reports that memory is critically short, the level
+  /// past [pressure] at which it starts ending processes: the critical
+  /// pressure level on macOS, the low-memory resource notification on
+  /// Windows. Linux gives no such level; [availableMb] stands for it.
+  final bool critical;
+
   @override
   String toString() =>
       'physical $physicalMb, process $processMb'
       '${availableMb == null ? '' : ', available $availableMb'}'
       '${cgroupRoomMb == null ? '' : ', cgroup room $cgroupRoomMb'}'
       '${commitRoomMb == null ? '' : ', commit room $commitRoomMb'}'
-      ', paged out $pagedOutMb${pressure ? ', pressure' : ''}';
+      ', paged out $pagedOutMb'
+      '${critical
+          ? ', critical'
+          : pressure
+          ? ', pressure'
+          : ''}';
 }
 
 /// Returns the readings of this machine now. Throws on an OS without
@@ -146,6 +158,7 @@ MemoryReadings _mac() {
     // vm.swapusage is an xsw_usage of the u64 fields total, avail and used.
     pagedOutMb: (_sysctl('vm.swapusage', at: 16, size: 32) ?? 0) >> 20,
     pressure: level != 1,
+    critical: level == 4,
   );
 }
 
@@ -258,5 +271,6 @@ MemoryReadings _windows() {
     availableMb: avail >> 20,
     commitRoomMb: commitAvail >> 20,
     pressure: lowMemory || load >= 90,
+    critical: lowMemory,
   );
 }
