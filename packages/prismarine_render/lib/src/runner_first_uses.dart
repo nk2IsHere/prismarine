@@ -12,6 +12,9 @@ final class _FirstUses {
   int _newVariants = 0, _textures = 0, _meshes = 0, _pipelines = 0;
   int _draws = 0, _texels = 0;
 
+  /// The first-recorded draws of the run by pass.
+  final _drawsIn = <String, int>{};
+
   /// The time in µs of the first-recorded draws and of their draw calls in
   /// the engine where the state was new, which made pipeline state objects.
   int drawUs = 0, stateUs = 0;
@@ -42,6 +45,7 @@ final class _FirstUses {
     Stopwatch clock,
   ) {
     _draws++;
+    _drawsIn[passName] = (_drawsIn[passName] ?? 0) + 1;
     if (mesh != null) use(mesh);
     if (_usedIn.add((pipeline, passName))) _pipelines++;
     // The engine has one pipeline state object per pipeline, pass formats
@@ -56,6 +60,19 @@ final class _FirstUses {
     if (!_variants.add(variant)) return -1;
     _newVariants++;
     return clock.elapsedMicroseconds;
+  }
+
+  // alloc-cold: PRISMARINE_FRAME_LOG runs only.
+  /// The passes with the most first-recorded draws, digits of their names
+  /// left out.
+  String _byPass() {
+    final by = <String, int>{};
+    _drawsIn.forEach((name, n) {
+      final k = name.replaceAll(RegExp(r'\d+'), '#');
+      by[k] = (by[k] ?? 0) + n;
+    });
+    final top = by.entries.toList()..sort((a, b) => b.value - a.value);
+    return top.take(6).map((e) => '${e.key} ${e.value}').join(', ');
   }
 
   // alloc-cold: PRISMARINE_FRAME_LOG runs only.
@@ -95,7 +112,7 @@ final class _FirstUses {
         'meshes, $_textures textures (${_texels >> 20} Mtexels) first used; '
         '${(drawUs / 1000).toStringAsFixed(1)} ms recording them, '
         '${(stateUs / 1000).toStringAsFixed(1)} ms in the engine draws '
-        'with new state',
+        'with new state; by pass: ${_byPass()}',
       );
     }
     if (_missed.isNotEmpty) {
@@ -116,6 +133,7 @@ final class _FirstUses {
       );
     }
     _passes.clear();
+    _drawsIn.clear();
     _draws = _pipelines = _meshes = _textures = _newVariants = 0;
     drawUs = stateUs = _texels = 0;
   }
