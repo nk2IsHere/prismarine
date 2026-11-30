@@ -29,6 +29,11 @@ early holds its parsed data that long. A machine short of memory pays for it in 
 memory readings of the OS at most once a second: the memory pressure level and swap growth on macOS, available memory
 and the cgroup limit on Linux and the commit limit on Windows. A budget for the process applies as well.
 
+`readMemory` gives those readings to any caller. Beside `pressure` (macOS's warning or critical level, Windows's
+low-memory notification or a memory load of 90 %) they carry `critical`, the level at which the OS starts ending
+processes: macOS's critical level or Windows's low-memory notification. Linux has no such level; its available memory
+stands for it. A caller whose work is worth some paging, such as a menu's live backdrop, gives way only at `critical`.
+
 `processFootprint` returns the memory that the process holds and is the figure that the budget compares. It is the
 physical footprint on macOS, which Activity Monitor shows. On Linux it is the resident anonymous memory plus the
 swapped memory of `/proc/self/status`, without the pages of mapped files. On Windows it is the private bytes. It
