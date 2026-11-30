@@ -62,7 +62,7 @@ extension _PassEdits on PlanWriter {
   bool _passEdit(int at, RenderPassPlan last, RenderPassPlan r) {
     final id = _passIds[at];
     if (id < 0 || !identical(_objects[id], _keptPass[at])) return false;
-    if (!PlanWriter._sameShape(last, r)) return false;
+    if (!_sameShape(last, r)) return false;
     final a = last.draws, b = r.draws;
     var n = 0;
     for (var i = 0; i < b.length; i++) {
@@ -90,7 +90,7 @@ extension _PassEdits on PlanWriter {
   bool _passReshape(int at, RenderPassPlan last, RenderPassPlan r) {
     final id = _passIds[at];
     if (id < 0 || !identical(_objects[id], _keptPass[at])) return false;
-    if (!PlanWriter._sameAttachments(last, r)) return false;
+    if (!_sameAttachments(last, r)) return false;
     final b = r.draws;
     _int(tagRenderReshape);
     _int(id);
@@ -112,7 +112,7 @@ extension _PassEdits on PlanWriter {
   bool _passRows(int at, RenderPassPlan last, RenderPassPlan r) {
     final id = _passIds[at];
     if (id < 0 || !identical(_objects[id], _keptPass[at])) return false;
-    if (!PlanWriter._sameAttachments(last, r)) return false;
+    if (!_sameAttachments(last, r)) return false;
     final b = r.draws;
     _int(tagRenderRows);
     _int(id);

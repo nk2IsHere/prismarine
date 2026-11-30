@@ -1,0 +1,118 @@
+part of 'plan_codec.dart';
+
+/// The render passes of a plan as kept passes by position.
+extension _PassKeep on PlanWriter {
+  /// Writes the pass [r] at [at] in the plan. A pass with the same name,
+  /// attachments and draw objects as the pass sent there last time goes by
+  /// its id. The pass of the reader is then the same object as before. A
+  /// pass seen the same twice in a row is kept on both sides after that.
+  /// Passes with rows go by value, since their rows change apart from the
+  /// pass.
+  bool _passKept(int at, RenderPassPlan r) {
+    while (_passes.length <= at) {
+      _passes.add(null);
+      _passIds.add(-1);
+      _passSeen.add(-1);
+    }
+    final last = _passSeen[at] == _message - 1 ? _passes[at] : null;
+    _passes[at] = r;
+    _passSeen[at] = _message;
+    // A pass with rows is the same while its rows are the same object too.
+    // A published row set is not written again.
+    final same =
+        last != null && identical(last.rows, r.rows) && _samePass(last, r);
+    if (!same) {
+      // The draws and rows go into the same pass object of the reader. A
+      // pass whose culling values change each frame takes this path.
+      if (last != null && r.rows != null && _passRows(at, last, r)) {
+        return true;
+      }
+      // A kept pass with a few draws changed, such as the draws of a moved
+      // object, goes as an edit. The pass of the reader stays the same
+      // object.
+      if (last != null && r.rows == null && _passEdit(at, last, r)) {
+        return true;
+      }
+      // The draws go whole into the same pass object of the reader, for a
+      // pass whose draw count changed.
+      if (last != null && r.rows == null && _passReshape(at, last, r)) {
+        return true;
+      }
+      // The pass is kept from its first frame. The frames after it send the
+      // pass as an edit or a reshape, or as a rows reshape for a pass with
+      // rows. A pass that changes every frame is kept as well.
+      return _keepNew(at, r);
+    }
+    final id = _passIds[at];
+    if (id >= 0 && identical(_objects[id], _keptPass[at])) {
+      _int(tagRef);
+      _int(id);
+      _lastUse[id] = _message;
+      // The draws stay in both tables while a message refers to the pass. A
+      // pass that changes later still refers to them by id.
+      final draws = r.draws;
+      for (var i = 0; i < draws.length; i++) {
+        if (_ids[draws[i]] case final k?) _lastUse[k] = _message;
+      }
+      return true;
+    }
+    return _keepNew(at, r);
+  }
+
+  /// Writes [r] whole as the pass kept at [at] and gives it its id once it
+  /// is written.
+  bool _keepNew(int at, RenderPassPlan r) {
+    _passIds[at] = -2;
+    while (_keptPass.length <= at) {
+      _keptPass.add(null);
+    }
+    _keptPass[at] = r;
+    _int(tagRenderKept);
+    return false;
+  }
+}
+
+bool _samePass(RenderPassPlan a, RenderPassPlan b) {
+  if (!_sameShape(a, b)) return false;
+  for (var i = 0; i < a.draws.length; i++) {
+    if (!identical(a.draws[i], b.draws[i])) return false;
+  }
+  return true;
+}
+
+/// Returns true for the same name, attachments and draw count.
+bool _sameShape(RenderPassPlan a, RenderPassPlan b) =>
+    a.draws.length == b.draws.length && _sameAttachments(a, b);
+
+/// Returns true for the same name and attachments.
+bool _sameAttachments(RenderPassPlan a, RenderPassPlan b) {
+  if (a.name != b.name ||
+      a.colors.length != b.colors.length ||
+      !_sameAttachment(a.depth, b.depth)) {
+    return false;
+  }
+  for (var i = 0; i < a.colors.length; i++) {
+    if (!_sameAttachment(a.colors[i], b.colors[i])) return false;
+  }
+  return true;
+}
+
+bool _sameAttachment(Attachment? a, Attachment? b) {
+  if (identical(a, b)) return true;
+  if (a == null || b == null) return false;
+  if (a.target != b.target ||
+      a.mip != b.mip ||
+      a.layer != b.layer ||
+      a.srgb != b.srgb ||
+      a.clearDepth != b.clearDepth ||
+      a.clearStencil != b.clearStencil) {
+    return false;
+  }
+  final x = a.clear, y = b.clear;
+  if (x == null || y == null) return x == null && y == null;
+  if (x.length != y.length) return false;
+  for (var i = 0; i < x.length; i++) {
+    if (x[i] != y[i]) return false;
+  }
+  return true;
+}
