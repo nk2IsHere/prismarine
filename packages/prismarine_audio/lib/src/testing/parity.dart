@@ -94,6 +94,7 @@ String parityLine(int at, AudioCommand c, String soundDir) {
       1,
       seek: seek,
       late: late,
+      flag: c.aside,
       name: path,
       sound: sound == null ? '-' : '$soundDir/$sound',
     ),

@@ -30,6 +30,7 @@ class EventPlayer {
   final Map<String, EventDef> _events;
   final _samples = <String, PcmSource?>{};
   int _started = 0;
+  int _asideStarted = 0;
 
   /// The most sounds played at once so far, counted after each block.
   int peakChannels = 0;
@@ -53,9 +54,16 @@ class EventPlayer {
   EventDef? event(String path) => _events[path];
 
   /// Starts [path] [seek] seconds into its timeline. [slot] is the sound that
-  /// its slot instruments play. Returns null for an unknown event, with a
-  /// problem and for a start that the polyphony limit refuses.
-  EventInstance? start(String path, {double seek = 0, PcmSource? slot}) {
+  /// its slot instruments play. An [aside] start takes its seed from a count
+  /// of its own and leaves the seeds of the other starts alone. Returns null
+  /// for an unknown event, with a problem and for a start that the polyphony
+  /// limit refuses.
+  EventInstance? start(
+    String path, {
+    double seek = 0,
+    PcmSource? slot,
+    bool aside = false,
+  }) {
     final hit = _events[path];
     if (hit == null) {
       problem('unknown event $path');
@@ -65,7 +73,7 @@ class EventPlayer {
     final i = EventInstance(
       this,
       hit,
-      Rng(seed * 0x9e3779b1 + ++_started),
+      Rng(seed * 0x9e3779b1 + (aside ? -++_asideStarted : ++_started)),
       slot: slot,
       seek: seek,
     );

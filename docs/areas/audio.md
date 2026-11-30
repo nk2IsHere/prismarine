@@ -56,6 +56,11 @@ starts an event, with the key of a sound for its slot instruments. `SetParameter
 `SetMixStateParameter` and `StopMixState` do the same for mix states. Commands are plain values that you can send to
 another isolate.
 
+The random variations of an event instance, such as a playlist's shuffle or a scatterer's spawns, come from a seed
+that counts the starts before it. A sound that you add over a game, such as a click of your own interface, is a
+`StartEvent` with `aside: true`. It takes its seed from a count of its own, and the game's later events draw the same
+variations as without it.
+
 `AudioRules` holds the settings that hold for every command. `reportLag` makes the reported position of an instance
 trail its render, `lateStartMinimum` and `wholeMsLengths` shape a late start. The defaults are 0 and false.
 
@@ -83,6 +88,7 @@ its data. `WavWriter` streams 48 kHz stereo float32 frames into a WAV file and w
 
 - `dart test` in `packages/prismarine_audio` runs the DSPs, the panners, the source reader and the synthetic project,
   whose render checksum is stored.
-- `dart run tool/synthetic_parity.dart <dir>` writes the parity session of the synthetic project. The `parity` example
-  of prismarine_audio_out replays it on the native engine and compares the bits. The tests workflow runs both.
+- `dart run tool/synthetic_parity.dart <dir>` writes the parity session of the synthetic project, with a silent aside
+  start. The `parity` example of prismarine_audio_out replays it on the native engine and compares the bits, then
+  replays it without the aside start for the same bits. The tests workflow runs both.
 - `package:prismarine_audio/testing.dart` writes a parity session for any project and script.

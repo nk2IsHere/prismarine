@@ -1,6 +1,7 @@
 /// Writes the parity session of the synthetic project into a directory, with
-/// its samples as raw float32 files. The `parity` example of
-/// prismarine_audio_out replays it on the native engine and compares the
+/// its samples as raw float32 files and a silent aside start. The `parity`
+/// example of prismarine_audio_out replays it on the native engine and
+/// compares the bits, then replays it without the aside start for the same
 /// bits.
 ///
 /// Run it with `dart run tool/synthetic_parity.dart <dir>`, then
@@ -51,7 +52,7 @@ void main(List<String> args) {
       mixer: p.mixer(),
     ),
     engine: p.engine(),
-    script: SyntheticProject.script(),
+    script: SyntheticProject.scriptWithExtra(),
     total: SyntheticProject.frames,
     seed: 3,
     soundDir: dir.path,

@@ -60,6 +60,8 @@ pub struct Cmd {
     /// The tolerance of a late START, or the cone angle of SET_SPATIAL.
     pub late: f64,
     pub has_late: bool,
+    /// An aside START, a stop at once for STOP and the paused state of
+    /// SET_PAUSED.
     pub flag: bool,
     /// The tail that a one-shot keeps for SET_VOLUME and STOP, below 0 for
     /// none.

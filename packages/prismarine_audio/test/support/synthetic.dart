@@ -311,6 +311,21 @@ class SyntheticProject {
     (80000, const StopEvent(3, fade: false)),
   ];
 
+  /// The [script] with a silent start of the scatterer at frame 2400, an
+  /// [aside] start or a plain one. It comes before the starts of the
+  /// shuffled playlist and of the scatterer, whose picks depend on their
+  /// seeds.
+  static List<(int, AudioCommand)> scriptWithExtra({bool aside = true}) {
+    final s = script();
+    return s..insertAll(s.indexWhere((c) => c.$1 > 2400), [
+      (2400, StartEvent(extraId, 'event:scatter', aside: aside)),
+      (2400, const SetVolume(extraId, 0)),
+    ]);
+  }
+
+  /// The id of the extra start of [scriptWithExtra].
+  static const extraId = 20;
+
   /// Frames that the script renders.
   static const frames = 120000;
 }

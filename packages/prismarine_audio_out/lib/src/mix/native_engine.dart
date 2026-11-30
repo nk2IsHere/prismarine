@@ -32,6 +32,7 @@ class NativeMixerPort {
         seek: seek,
         late: late ?? 0,
         hasLate: late != null,
+        flag: c.aside,
         name: _text(0, path, null, false),
         sound: sound == null ? ffi.nullptr : _text(1, soundDir, sound, false),
       ),

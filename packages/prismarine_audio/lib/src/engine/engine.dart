@@ -24,12 +24,24 @@ sealed class AudioCommand {
 /// past the tolerance and [AudioRules.lateStartMinimum] and the event is
 /// longer than the tolerance. A position past the event's end does not
 /// play. The length of an event with a sound is the length of the sound.
+///
+/// An [aside] start, such as a sound of the interface over a game, draws its
+/// random variations from a sequence of its own. The other starts get the
+/// same seeds as without it.
 class StartEvent extends AudioCommand {
-  const StartEvent(super.id, this.path, {this.seek = 0, this.sound, this.late});
+  const StartEvent(
+    super.id,
+    this.path, {
+    this.seek = 0,
+    this.sound,
+    this.late,
+    this.aside = false,
+  });
   final String path;
   final double seek;
   final String? sound;
   final double? late;
+  final bool aside;
 }
 
 class SetParameter extends AudioCommand {
@@ -234,7 +246,7 @@ class AudioEngine implements AudioRenderer {
         }
         // The offset seeks the timeline. A slot instrument on a parameter
         // sheet still plays from its start.
-        final i = player.start(path, seek: seek, slot: prog);
+        final i = player.start(path, seek: seek, slot: prog, aside: c.aside);
         if (i != null) {
           _events[id] = i;
         } else if (player.has(path)) {

@@ -55,7 +55,8 @@ mix states, 64 sounds per instance and 2 instances per nested instrument and a f
 The maths of the engine come from the `libm` crate in `mix/dmath.rs`, mirrored bit for bit by `libm.dart` of
 `prismarine_math` and the two change together. The render gives the same bits as the Dart render on macOS, Linux and
 Windows, arm64 and x86-64. The `parity` example replays a session that `package:prismarine_audio/testing.dart` wrote
-and compares the bits.
+and compares the bits. A session with silent aside starts is replayed a second time without them and must give the
+same bits.
 
 | Variable | Effect |
 |---|---|

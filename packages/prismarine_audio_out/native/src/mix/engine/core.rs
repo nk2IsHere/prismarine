@@ -12,6 +12,9 @@ pub struct Core {
     pub(crate) m: &'static Model,
     seed: i64,
     started: i64,
+    /// The aside starts so far. Their seeds count these and not
+    /// [Core::started].
+    aside_started: i64,
     pub(crate) snap_started: i64,
     snap_key: i64,
     pub(crate) insts: Vec<Owned<Inst>>,
@@ -152,6 +155,7 @@ impl Core {
             m: sh.m,
             seed,
             started: 0,
+            aside_started: 0,
             snap_started: 0,
             snap_key: 0,
             insts: Vec::with_capacity(MAX_INSTANCES),
@@ -261,12 +265,14 @@ impl Core {
             self.ended_add(c.id);
             return;
         }
-        self.started += 1;
-        let rng = Rng::new(
-            self.seed
-                .wrapping_mul(0x9e3779b1)
-                .wrapping_add(self.started),
-        );
+        let count = if c.flag {
+            self.aside_started += 1;
+            -self.aside_started
+        } else {
+            self.started += 1;
+            self.started
+        };
+        let rng = Rng::new(self.seed.wrapping_mul(0x9e3779b1).wrapping_add(count));
         if self.insts.len() == self.insts.capacity() {
             problem!(
                 cx,
@@ -277,7 +283,7 @@ impl Core {
             return;
         }
         e.init(cx, rng, prog, seek);
-        let serial = self.started;
+        let serial = self.started + self.aside_started;
         e.serial = serial;
         self.insts.push(e);
         if let Some(l) = self.live.iter_mut().find(|l| l.0 == c.id) {

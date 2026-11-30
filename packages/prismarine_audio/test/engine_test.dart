@@ -17,14 +17,21 @@ String _checksum(List<Float32List> blocks) {
   return hex32(sum >>> 32) + hex32(sum & 0xffffffff);
 }
 
-List<Float32List> _render(AudioEngine e) {
-  for (final (at, c) in SyntheticProject.script()) {
+/// Renders [script], by default the synthetic project's, and calls [after]
+/// after each block.
+List<Float32List> _render(
+  AudioEngine e, {
+  List<(int, AudioCommand)>? script,
+  void Function()? after,
+}) {
+  for (final (at, c) in script ?? SyntheticProject.script()) {
     e.schedule(c, at: at);
   }
   final out = <Float32List>[];
   while (e.position < SyntheticProject.frames) {
     final n = SyntheticProject.frames - e.position;
     out.add(e.render(n < 1024 ? n : 1024));
+    after?.call();
   }
   return out;
 }
@@ -54,6 +61,32 @@ void main() {
       _checksum(_render(SyntheticProject().engine(seed: 9))),
       _checksum(_render(SyntheticProject().engine(seed: 9))),
     );
+  });
+
+  test('an aside start plays and the other starts keep their seeds', () {
+    final base = _checksum(_render(SyntheticProject().engine()));
+    final e = SyntheticProject().engine();
+    var played = 0;
+    final aside = _checksum(
+      _render(
+        e,
+        script: SyntheticProject.scriptWithExtra(),
+        after: () {
+          final i = e.instance(SyntheticProject.extraId);
+          if (i != null && i.hasPlayed && i.cursor > played) played = i.cursor;
+        },
+      ),
+    );
+    expect(aside, base);
+    expect(played, greaterThan(48000));
+    // The same start as a plain one moves the seeds of the later starts.
+    final plain = _checksum(
+      _render(
+        SyntheticProject().engine(),
+        script: SyntheticProject.scriptWithExtra(aside: false),
+      ),
+    );
+    expect(plain, isNot(base));
   });
 
   test('the project writes a blob for the native engine', () {

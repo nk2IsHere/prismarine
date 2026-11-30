@@ -610,8 +610,9 @@ pub unsafe extern "C" fn prismarine_mix_destroy(e: *mut Engine) {
     }
 }
 
-/// Posts a command from any thread. For START [name] is the event path and
-/// [sound] the sound file or null. For SET_PARAM and SET_SNAP_PARAM [name] is
+/// Posts a command from any thread. For START [name] is the event path,
+/// [sound] the sound file or null and [flag] makes it an aside start, as
+/// `StartEvent.aside`. For SET_PARAM and SET_SNAP_PARAM [name] is
 /// the lower-cased parameter name and for START_SNAPSHOT the path. For
 /// SET_VOLUME and STOP [keep_tail] is the tail that a one-shot keeps, below
 /// 0 for none. For STOP [flag] stops at once and [via] is the lower-cased
