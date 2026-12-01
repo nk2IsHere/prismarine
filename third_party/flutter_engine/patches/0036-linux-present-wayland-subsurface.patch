@@ -15,16 +15,21 @@ frame through its swapchain from the raster thread, in SDR (a copy into BGRA8) o
 for such a frame and paints no background under the subsurface. PRISMARINE_LINUX_PRESENT=gtk keeps the GL path in SDR.
 Elsewhere, on X11 or without subsurfaces, GL takes the frame into an opaque RGB8 texture, which GDK draws without the
 upload and the blend, and the draw runs after the frame mutex is released.
+
+The present on the raster thread can wait for the compositor's events, which the GTK thread reads from the display.
+It therefore holds no lock that the GTK thread takes: the subsurface lives until the compositor goes, and a switch
+of HDR is a request that the raster thread applies before its next frame. With the locks held across the present a
+GTK draw or the app's HDR call blocked the GTK thread, and the present waited up to 16 s.
 ---
- .../platform/linux/fl_compositor_vulkan.cc    | 93 ++++++++++++++-----
- .../platform/linux/fl_compositor_vulkan.h     | 11 +++
- .../shell/platform/linux/fl_hdr_wayland.cc    | 17 +++-
- .../shell/platform/linux/fl_hdr_wayland.h     | 19 ++--
- .../shell/platform/linux/fl_view_renderer.cc  | 17 +++-
- 5 files changed, 124 insertions(+), 33 deletions(-)
+ .../platform/linux/fl_compositor_vulkan.cc    | 112 +++++++++++++-----
+ .../platform/linux/fl_compositor_vulkan.h     |  11 ++
+ .../shell/platform/linux/fl_hdr_wayland.cc    |  74 ++++++++++--
+ .../shell/platform/linux/fl_hdr_wayland.h     |  33 ++++--
+ .../shell/platform/linux/fl_view_renderer.cc  |  17 ++-
+ 5 files changed, 204 insertions(+), 43 deletions(-)
 
 diff --git a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc
-index c43c1a8450..8908c03afc 100644
+index c43c1a8450..8ae0f6270d 100644
 --- a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc
 +++ b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc
 @@ -31,6 +31,12 @@
@@ -40,7 +45,7 @@ index c43c1a8450..8908c03afc 100644
  namespace {
  
  constexpr int kSlots = flutter::McsmVulkanExportRing::kSlots;
-@@ -89,10 +95,16 @@ struct _FlCompositorVulkan {
+@@ -89,10 +95,18 @@ struct _FlCompositorVulkan {
  
    GMutex frame_mutex;
  
@@ -53,30 +58,47 @@ index c43c1a8450..8908c03afc 100644
    GMutex hdr_mutex;
 +  // The subsurface was tried, in SDR. GTK thread.
 +  gboolean subsurface_tried;
++  // HDR output was asked for and the surface can show it. GTK thread.
++  gboolean hdr_on;
 +  // The newest frame went to the subsurface. Set on the raster thread with
 +  // g_atomic_int_set, read on the GTK thread.
 +  gint direct;
  };
  
  G_DEFINE_TYPE(FlCompositorVulkan, fl_compositor_vulkan, fl_compositor_get_type())
-@@ -202,10 +214,15 @@ static gboolean fl_compositor_vulkan_present_layers(FlCompositor* compositor,
-         layers[0]->backing_store->type == kFlutterBackingStoreTypeVulkan) {
-       auto* image = static_cast<flutter::McsmVulkanDevice::Image*>(
-           layers[0]->backing_store->vulkan.user_data);
+@@ -195,17 +209,23 @@ static gboolean fl_compositor_vulkan_present_layers(FlCompositor* compositor,
+     return TRUE;
+   }
+   gboolean by_hdr = FALSE;
++  flutter::FlHdrWayland* subsurface = nullptr;
+   {
+-    // Taken alone, since render() takes frame_mutex before hdr_mutex.
++    // Taken alone, since render() takes frame_mutex before hdr_mutex. The
++    // subsurface lives until the compositor goes, and the present runs after
++    // the mutex is released: it can wait for the compositor, which needs the
++    // GTK thread's reads of the display, and the GTK thread takes hdr_mutex.
+     g_autoptr(GMutexLocker) hdr_locker = g_mutex_locker_new(&self->hdr_mutex);
+-    if (*self->hdr && layers[0]->type == kFlutterLayerContentTypeBackingStore &&
+-        layers[0]->backing_store->type == kFlutterBackingStoreTypeVulkan) {
+-      auto* image = static_cast<flutter::McsmVulkanDevice::Image*>(
+-          layers[0]->backing_store->vulkan.user_data);
 -      (*self->hdr)->Present(image);
-+      // A frame rendered before a switch of HDR has the other format. The
-+      // SDR swapchain copies and cannot take it.
-+      if ((*self->hdr)->hdr() || image->format == VK_FORMAT_B8G8R8A8_UNORM) {
-+        (*self->hdr)->Present(image);
-+      }
-       by_hdr = TRUE;
-     }
+-      by_hdr = TRUE;
+-    }
++    subsurface = self->hdr->get();
++  }
++  if (subsurface != nullptr &&
++      layers[0]->type == kFlutterLayerContentTypeBackingStore &&
++      layers[0]->backing_store->type == kFlutterBackingStoreTypeVulkan) {
++    subsurface->Present(static_cast<flutter::McsmVulkanDevice::Image*>(
++        layers[0]->backing_store->vulkan.user_data));
++    by_hdr = TRUE;
    }
 +  g_atomic_int_set(&self->direct, by_hdr ? 1 : 0);
    if (by_hdr) {
      {
        g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&self->frame_mutex);
-@@ -321,7 +338,9 @@ static void ensure_gl_target(FlCompositorVulkan* self, size_t w, size_t h) {
+@@ -321,7 +341,9 @@ static void ensure_gl_target(FlCompositorVulkan* self, size_t w, size_t h) {
    }
    glGenTextures(1, &self->gl_texture);
    glBindTexture(GL_TEXTURE_2D, self->gl_texture);
@@ -87,7 +109,7 @@ index c43c1a8450..8908c03afc 100644
                 nullptr);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-@@ -416,12 +435,25 @@ static gboolean fl_compositor_vulkan_render(FlCompositor* compositor,
+@@ -416,12 +438,25 @@ static gboolean fl_compositor_vulkan_render(FlCompositor* compositor,
    }
  
    {
@@ -116,7 +138,7 @@ index c43c1a8450..8908c03afc 100644
        return TRUE;
      }
    }
-@@ -461,9 +493,14 @@ static gboolean fl_compositor_vulkan_render(FlCompositor* compositor,
+@@ -461,9 +496,14 @@ static gboolean fl_compositor_vulkan_render(FlCompositor* compositor,
      }
      if (ring.imported) {
        take_ring_frame(self, ring);
@@ -134,11 +156,12 @@ index c43c1a8450..8908c03afc 100644
        glFlush();
        return TRUE;
      }
-@@ -514,6 +551,12 @@ static void fl_compositor_vulkan_init(FlCompositorVulkan* self) {
+@@ -514,6 +554,13 @@ static void fl_compositor_vulkan_init(FlCompositorVulkan* self) {
    self->zero_copy = ZeroCopy::kUnknown;
    self->hdr = new std::unique_ptr<flutter::FlHdrWayland>();
    g_mutex_init(&self->hdr_mutex);
 +  self->subsurface_tried = FALSE;
++  self->hdr_on = FALSE;
 +}
 +
 +gboolean fl_compositor_vulkan_presents_directly(FlCompositorVulkan* self) {
@@ -147,20 +170,20 @@ index c43c1a8450..8908c03afc 100644
  }
  
  gboolean fl_compositor_vulkan_set_hdr(FlCompositorVulkan* self,
-@@ -524,23 +567,31 @@ gboolean fl_compositor_vulkan_set_hdr(FlCompositorVulkan* self,
+@@ -524,24 +571,33 @@ gboolean fl_compositor_vulkan_set_hdr(FlCompositorVulkan* self,
    g_return_val_if_fail(FL_IS_COMPOSITOR_VULKAN(self), FALSE);
    g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&self->hdr_mutex);
    if (!hdr) {
 -    if (*self->hdr) {
 -      self->hdr->reset();
-+    if (*self->hdr && (*self->hdr)->hdr()) {
++    if (self->hdr_on) {
 +      (*self->hdr)->SetHdr(false, 0, 0);
++      self->hdr_on = FALSE;
        self->device->SetBackingFormat(VK_FORMAT_B8G8R8A8_UNORM);
        FML_LOG(IMPORTANT) << "HDR output off";
      }
      return TRUE;
    }
-+  const gboolean was_hdr = *self->hdr && (*self->hdr)->hdr();
    if (*self->hdr) {
 -    (*self->hdr)->SetLuminance(paper_white_nits, peak_nits);
 -    return TRUE;
@@ -173,10 +196,10 @@ index c43c1a8450..8908c03afc 100644
 -    return FALSE;
 +    if (!(*self->hdr)->SetHdr(true, paper_white_nits, peak_nits)) {
 +      FML_LOG(IMPORTANT)
-+          << "HDR output stays off: the swapchain lists no HDR colour space";
++          << "HDR output stays off: the surface lists no HDR colour space";
 +      return FALSE;
 +    }
-+    if (was_hdr) {
++    if (self->hdr_on) {
 +      return TRUE;
 +    }
 +  } else {
@@ -188,8 +211,10 @@ index c43c1a8450..8908c03afc 100644
 +      return FALSE;
 +    }
    }
++  self->hdr_on = TRUE;
    self->device->SetBackingFormat(VK_FORMAT_R16G16B16A16_SFLOAT);
    FML_LOG(IMPORTANT) << "HDR output on, paper white " << paper_white_nits
+                      << " nits, peak " << peak_nits << " nits";
 diff --git a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h
 index 2a38ddef09..855ad06f43 100644
 --- a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h
@@ -213,10 +238,48 @@ index 2a38ddef09..855ad06f43 100644
  
  #endif  // FLUTTER_SHELL_PLATFORM_LINUX_FL_COMPOSITOR_VULKAN_H_
 diff --git a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
-index 60b64c8b0d..cccadba088 100644
+index 60b64c8b0d..7f83771928 100644
 --- a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
 +++ b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
-@@ -45,6 +45,7 @@ const wl_registry_listener kRegistryListener = {OnGlobal, OnGlobalRemove};
+@@ -8,6 +8,7 @@
+ #include <wayland-client.h>
+ 
+ #include <cstring>
++#include <vector>
+ 
+ #include <vulkan/vulkan_wayland.h>
+ 
+@@ -41,10 +42,37 @@ void OnGlobalRemove(void*, wl_registry*, uint32_t) {}
+ 
+ const wl_registry_listener kRegistryListener = {OnGlobal, OnGlobalRemove};
+ 
++// Whether [surface] lists one of the HDR formats of McsmVulkanSwapchain.
++bool HasHdrFormat(McsmVulkanDevice* device, VkSurfaceKHR surface) {
++  if (!device->swapchain_colorspace()) {
++    return false;
++  }
++  auto get_formats =
++      reinterpret_cast<PFN_vkGetPhysicalDeviceSurfaceFormatsKHR>(
++          device->InstanceProc("vkGetPhysicalDeviceSurfaceFormatsKHR"));
++  if (get_formats == nullptr) {
++    return false;
++  }
++  uint32_t count = 0;
++  get_formats(device->physical_device(), surface, &count, nullptr);
++  std::vector<VkSurfaceFormatKHR> formats(count);
++  get_formats(device->physical_device(), surface, &count, formats.data());
++  for (const auto& f : formats) {
++    if ((f.format == VK_FORMAT_R16G16B16A16_SFLOAT &&
++         f.colorSpace == VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT) ||
++        (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 &&
++         f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT)) {
++      return true;
++    }
++  }
++  return false;
++}
++
+ }  // namespace
  
  std::unique_ptr<FlHdrWayland> FlHdrWayland::Create(McsmVulkanDevice* device,
                                                     GdkWindow* window,
@@ -224,7 +287,7 @@ index 60b64c8b0d..cccadba088 100644
                                                     float paper_white_nits,
                                                     float peak_nits,
                                                     std::string* why) {
-@@ -52,7 +53,7 @@ std::unique_ptr<FlHdrWayland> FlHdrWayland::Create(McsmVulkanDevice* device,
+@@ -52,7 +80,7 @@ std::unique_ptr<FlHdrWayland> FlHdrWayland::Create(McsmVulkanDevice* device,
      *why = "the window is not on Wayland";
      return nullptr;
    }
@@ -233,38 +296,72 @@ index 60b64c8b0d..cccadba088 100644
      *why = "the Vulkan loader has no VK_EXT_swapchain_colorspace";
      return nullptr;
    }
-@@ -114,7 +115,7 @@ std::unique_ptr<FlHdrWayland> FlHdrWayland::Create(McsmVulkanDevice* device,
+@@ -114,7 +142,8 @@ std::unique_ptr<FlHdrWayland> FlHdrWayland::Create(McsmVulkanDevice* device,
      *why = "the Vulkan swapchain could not be made";
      return nullptr;
    }
 -  if (!self->swapchain_->SetHdr(true, paper_white_nits, peak_nits)) {
++  self->hdr_formats_ = HasHdrFormat(device, vk_surface);
 +  if (hdr && !self->swapchain_->SetHdr(true, paper_white_nits, peak_nits)) {
      *why = "the swapchain lists no HDR colour space";
      return nullptr;
    }
-@@ -171,11 +172,17 @@ bool FlHdrWayland::Present(const McsmVulkanDevice::Image* image) {
+@@ -165,17 +194,48 @@ void FlHdrWayland::Place(GdkWindow* window) {
+ 
+ bool FlHdrWayland::Present(const McsmVulkanDevice::Image* image) {
+   std::scoped_lock lock(mutex_);
+-  if (!swapchain_ || !swapchain_->Resize(image->width, image->height)) {
++  if (!swapchain_) {
++    return false;
++  }
++  bool pending = false;
++  bool want_hdr = false;
++  float paper_white_nits = 0;
++  float peak_nits = 0;
++  {
++    std::scoped_lock request(request_mutex_);
++    std::swap(pending, request_pending_);
++    want_hdr = want_hdr_;
++    paper_white_nits = paper_white_nits_;
++    peak_nits = peak_nits_;
++  }
++  if (pending) {
++    swapchain_->SetHdr(want_hdr, paper_white_nits, peak_nits);
++  }
++  // A frame rendered before a switch of HDR has the other format. The SDR
++  // swapchain copies and cannot take it.
++  if (!swapchain_->hdr() && image->format != VK_FORMAT_B8G8R8A8_UNORM) {
++    return true;
++  }
++  if (!swapchain_->Resize(image->width, image->height)) {
+     return false;
+   }
    return swapchain_->Present(image);
  }
  
 -void FlHdrWayland::SetLuminance(float paper_white_nits, float peak_nits) {
-+bool FlHdrWayland::SetHdr(bool hdr, float paper_white_nits, float peak_nits) {
-   std::scoped_lock lock(mutex_);
+-  std::scoped_lock lock(mutex_);
 -  if (swapchain_) {
 -    swapchain_->SetHdr(true, paper_white_nits, peak_nits);
-+  if (!swapchain_) {
++bool FlHdrWayland::SetHdr(bool hdr, float paper_white_nits, float peak_nits) {
++  if (hdr && !hdr_formats_) {
 +    return false;
    }
-+  return swapchain_->SetHdr(hdr, paper_white_nits, peak_nits) == hdr;
++  std::scoped_lock request(request_mutex_);
++  request_pending_ = true;
++  want_hdr_ = hdr;
++  paper_white_nits_ = paper_white_nits;
++  peak_nits_ = peak_nits;
++  return true;
 +}
 +
-+bool FlHdrWayland::hdr() {
-+  std::scoped_lock lock(mutex_);
-+  return swapchain_ && swapchain_->hdr();
++bool FlHdrWayland::hdr() const {
++  return swapchain_ && swapchain_->hdr_kind() != 0;
  }
  
  }  // namespace flutter
 diff --git a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h
-index 5e05288826..ec2a7b588c 100644
+index 5e05288826..b6a7cd7d62 100644
 --- a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h
 +++ b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h
 @@ -2,10 +2,11 @@
@@ -296,20 +393,41 @@ index 5e05288826..ec2a7b588c 100644
                                                float paper_white_nits,
                                                float peak_nits,
                                                std::string* why);
-@@ -46,7 +48,12 @@ class FlHdrWayland {
-   // Draws [image] into the swapchain at the image's size. Raster thread.
+@@ -43,15 +45,32 @@ class FlHdrWayland {
+   // Places the subsurface over [window] in its toplevel. GTK thread.
+   void Place(GdkWindow* window);
+ 
+-  // Draws [image] into the swapchain at the image's size. Raster thread.
++  // Draws [image] into the swapchain at the image's size. A switch of HDR
++  // asked for since the last frame applies first. Raster thread.
    bool Present(const McsmVulkanDevice::Image* image);
  
 -  void SetLuminance(float paper_white_nits, float peak_nits);
-+  // Switches HDR on or off, or sets its luminance. Returns false when HDR is
-+  // asked for and the swapchain lists no HDR colour space. The swapchain is
-+  // then SDR.
++  // Asks for HDR on or off, or for its luminance, from the next frame on.
++  // Returns false when HDR is asked for and the surface lists no HDR colour
++  // space. Does not wait for the raster thread, whose present can wait for
++  // the compositor and so for the GTK thread's reads of the display.
 +  bool SetHdr(bool hdr, float paper_white_nits, float peak_nits);
 +
-+  bool hdr();
++  // Whether the frames go out in an HDR colour space. Any thread.
++  bool hdr() const;
  
   private:
    FlHdrWayland() = default;
+ 
++  // The swapchain, used on the raster thread.
+   std::mutex mutex_;
++  // The switch of HDR asked for and not yet applied.
++  std::mutex request_mutex_;
++  bool request_pending_ = false;
++  bool want_hdr_ = false;
++  float paper_white_nits_ = 0;
++  float peak_nits_ = 0;
++  // The surface lists an HDR colour space.
++  bool hdr_formats_ = false;
+   wl_event_queue* queue_ = nullptr;
+   wl_registry* registry_ = nullptr;
+   wl_compositor* compositor_ = nullptr;
 diff --git a/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc b/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc
 index 211c190f11..c1357398c3 100644
 --- a/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc

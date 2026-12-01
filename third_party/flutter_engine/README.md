@@ -127,10 +127,11 @@ Impeller Vulkan path, used by default where the machine has a working Vulkan dev
 - Windows uses its own instance and device through `vulkan-1.dll` and a swapchain per view on its window. ANGLE is the
   fallback when no device works. `PRISMARINE_RENDERER=gles` forces ANGLE.
 - Linux with GTK uses its own instance and device through `libvulkan.so.1`. On Wayland each frame goes from the raster
-  thread to a swapchain on a subsurface over the view, and GTK draws nothing for it. Elsewhere each frame reaches the GL
-  context of GTK without a copy through the CPU, through `VK_KHR_external_memory_fd` and `GL_EXT_memory_object_fd` with
-  semaphores, or else through a read-back. `PRISMARINE_LINUX_PRESENT=gtk` takes the GL path on Wayland too. `PRISMARINE_RENDERER=gles` or `FLUTTER_LINUX_RENDERER=opengl` forces GL and `software` gives the
-  software renderer of Flutter.
+  thread to a swapchain on a subsurface over the view, and GTK draws nothing for it. The view renders at the
+  compositor's scale, fractional ones such as 1.25 included. Elsewhere each frame reaches the GL context of GTK without
+  a copy through the CPU, through `VK_KHR_external_memory_fd` and `GL_EXT_memory_object_fd` with semaphores, or else
+  through a read-back. `PRISMARINE_LINUX_PRESENT=gtk` takes the GL path on Wayland too. `PRISMARINE_RENDERER=gles` or
+  `FLUTTER_LINUX_RENDERER=opengl` forces GL and `software` gives the software renderer of Flutter.
 - The engine logs its choice once, as `renderer: Vulkan <device> (api …, driver …, multiViewport, vertex viewport
   index)` or `renderer: ANGLE/GLES (…)`.
 - Impeller keeps its Vulkan pipeline cache in `%LOCALAPPDATA%\<exe>\flutter_vk_cache` or
@@ -391,6 +392,17 @@ first release with the patch.
   7 5800X: a new 33 MB cairo surface, two fills of it and its upload under the frame, since GL's texture had alpha.
   Without a subsurface GL's texture is RGB8, which GDK draws without that upload, and the draw runs after the frame
   mutex is released.
+  The present holds no lock that the GTK thread takes, since it can wait for the compositor's events, which the GTK
+  thread reads. A switch of HDR is a request that the raster thread applies before its next frame.
+- `0037-linux-fractional-scale-subsurface.patch` renders the view at the Wayland compositor's fractional scale where
+  the frames go to the subsurface. GTK 3 knows only integer scales, so on a monitor at 1.25 a full-screen view
+  rendered 6144 × 3456 pixels for a 3840 × 2160 monitor. The subsurface takes a `wp_viewport` over the view's logical
+  size and a `wp_fractional_scale_v1`, both written out for the wayland-client 1.18 of the sysroot. Once the scale is
+  known the view sends its metrics and its pointer, scroll and touch positions at that scale.
+- `0038-linux-subsurface-mailbox.patch` presents the subsurface's swapchain in MAILBOX mode. A FIFO present waits
+  for the compositor to show the last frame, and mutter on a headless virtual monitor shows a subsurface's frames only
+  when something else redraws the screen: the raster thread waited up to 21 s there. The engine paces its frames by
+  its own timer at the monitor's refresh rate, so the subsurface still gets at most one frame a refresh.
 
 ## Checks of the current release
 

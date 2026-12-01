@@ -1,0 +1,560 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Wed, 2 Dec 2026 00:00:00 +0100
+Subject: [PATCH] linux (prismarine): the view renders at the Wayland
+ compositor's fractional scale on the subsurface
+
+GTK 3 knows only integer scales. On a monitor at 1.25 the compositor gives it 2 and scales its buffers down, so a
+view over a 3840 x 2160 monitor rendered 6144 x 3456 pixels, 2.56 times the monitor's, for one picture on the screen.
+
+The subsurface of fl_hdr_wayland takes a wp_viewport, which maps a buffer of any size onto the view's logical size,
+and a wp_fractional_scale_v1, which gives the compositor's scale for it. The two protocols are written out as
+wayland-scanner would, for the wayland-client 1.18 of the sysroot. Once the scale is known the view sends its
+metrics and its pointer, scroll and touch positions at that scale in place of GTK's, so the frames have the
+monitor's own pixels. The scale's events are taken on the GTK thread at each presented frame.
+---
+ .../platform/linux/fl_compositor_vulkan.cc    |  12 ++
+ .../platform/linux/fl_compositor_vulkan.h     |  22 ++++
+ .../shell/platform/linux/fl_hdr_wayland.cc    | 104 +++++++++++++++++-
+ .../shell/platform/linux/fl_hdr_wayland.h     |  28 ++++-
+ .../platform/linux/fl_scrolling_manager.cc    |   2 +-
+ .../platform/linux/fl_scrolling_manager.h     |   4 +-
+ .../shell/platform/linux/fl_touch_manager.cc  |   2 +-
+ .../shell/platform/linux/fl_touch_manager.h   |   4 +-
+ .../flutter/shell/platform/linux/fl_view.cc   |  29 +++--
+ .../shell/platform/linux/fl_view_renderer.cc  |  19 +++-
+ .../shell/platform/linux/fl_view_renderer.h   |  12 ++
+ 11 files changed, 217 insertions(+), 21 deletions(-)
+
+diff --git a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc
+index 8ae0f6270d..56b46b9b48 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc
+@@ -558,6 +558,18 @@ static void fl_compositor_vulkan_init(FlCompositorVulkan* self) {
+   self->hdr_on = FALSE;
+ }
+ 
++gdouble fl_compositor_vulkan_get_scale(FlCompositorVulkan* self) {
++  g_return_val_if_fail(FL_IS_COMPOSITOR_VULKAN(self), 0);
++  g_autoptr(GMutexLocker) hdr_locker = g_mutex_locker_new(&self->hdr_mutex);
++  return *self->hdr ? (*self->hdr)->scale() : 0;
++}
++
++gboolean fl_compositor_vulkan_dispatch(FlCompositorVulkan* self) {
++  g_return_val_if_fail(FL_IS_COMPOSITOR_VULKAN(self), FALSE);
++  g_autoptr(GMutexLocker) hdr_locker = g_mutex_locker_new(&self->hdr_mutex);
++  return *self->hdr && (*self->hdr)->Dispatch();
++}
++
+ gboolean fl_compositor_vulkan_presents_directly(FlCompositorVulkan* self) {
+   g_return_val_if_fail(FL_IS_COMPOSITOR_VULKAN(self), FALSE);
+   return g_atomic_int_get(&self->direct) != 0;
+diff --git a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h
+index 855ad06f43..2344f53778 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h
++++ b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h
+@@ -63,6 +63,28 @@ gboolean fl_compositor_vulkan_set_hdr(FlCompositorVulkan* compositor,
+  */
+ gboolean fl_compositor_vulkan_presents_directly(FlCompositorVulkan* compositor);
+ 
++/**
++ * fl_compositor_vulkan_get_scale:
++ * @compositor: an #FlCompositorVulkan.
++ *
++ * prismarine: the Wayland compositor's scale for the subsurface, such as
++ * 1.25, which the view renders at in place of GTK's integer scale.
++ *
++ * Returns: the scale, or 0 while it is not known.
++ */
++gdouble fl_compositor_vulkan_get_scale(FlCompositorVulkan* compositor);
++
++/**
++ * fl_compositor_vulkan_dispatch:
++ * @compositor: an #FlCompositorVulkan.
++ *
++ * prismarine: takes the Wayland compositor's events for the subsurface.
++ * Call it on the GTK thread.
++ *
++ * Returns: %TRUE when the subsurface's scale changed.
++ */
++gboolean fl_compositor_vulkan_dispatch(FlCompositorVulkan* compositor);
++
+ G_END_DECLS
+ 
+ #endif  // FLUTTER_SHELL_PLATFORM_LINUX_FL_COMPOSITOR_VULKAN_H_
+diff --git a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
+index 7f83771928..e3ea26e701 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
+@@ -18,9 +18,53 @@ namespace flutter {
+ 
+ namespace {
+ 
++// wp_viewporter and wp_fractional_scale_v1 of wayland-protocols, written
++// out as wayland-scanner would, for the wayland-client of the sysroot.
++const wl_interface* kNoTypes[] = {nullptr, nullptr, nullptr, nullptr};
++
++extern const wl_interface kViewportInterface;
++extern const wl_interface kFractionInterface;
++const wl_interface* kGetViewportTypes[] = {&kViewportInterface,
++                                                 &wl_surface_interface};
++const wl_interface* kGetFractionTypes[] = {&kFractionInterface,
++                                                 &wl_surface_interface};
++const wl_message kViewporterRequests[] = {
++    {"destroy", "", kNoTypes},
++    {"get_viewport", "no", kGetViewportTypes},
++};
++const wl_interface kViewporterInterface = {
++    "wp_viewporter", 1, 2, kViewporterRequests, 0, nullptr};
++const wl_message kViewportRequests[] = {
++    {"destroy", "", kNoTypes},
++    {"set_source", "ffff", kNoTypes},
++    {"set_destination", "ii", kNoTypes},
++};
++const wl_interface kViewportInterface = {
++    "wp_viewport", 1, 3, kViewportRequests, 0, nullptr};
++const wl_message kFractionManagerRequests[] = {
++    {"destroy", "", kNoTypes},
++    {"get_fractional_scale", "no", kGetFractionTypes},
++};
++const wl_interface kFractionManagerInterface = {
++    "wp_fractional_scale_manager_v1", 1, 2, kFractionManagerRequests, 0,
++    nullptr};
++const wl_message kFractionRequests[] = {{"destroy", "", kNoTypes}};
++const wl_message kFractionEvents[] = {{"preferred_scale", "u", kNoTypes}};
++const wl_interface kFractionInterface = {
++    "wp_fractional_scale_v1", 1, 1, kFractionRequests, 1, kFractionEvents};
++
++void DestroyProxy(wl_proxy* proxy) {
++  if (proxy != nullptr) {
++    wl_proxy_marshal(proxy, 0);
++    wl_proxy_destroy(proxy);
++  }
++}
++
+ struct Globals {
+   wl_compositor* compositor = nullptr;
+   wl_subcompositor* subcompositor = nullptr;
++  wl_proxy* viewporter = nullptr;
++  wl_proxy* fraction_manager = nullptr;
+ };
+ 
+ void OnGlobal(void* data,
+@@ -35,6 +79,12 @@ void OnGlobal(void* data,
+   } else if (strcmp(interface, wl_subcompositor_interface.name) == 0) {
+     globals->subcompositor = static_cast<wl_subcompositor*>(
+         wl_registry_bind(registry, name, &wl_subcompositor_interface, 1));
++  } else if (strcmp(interface, kViewporterInterface.name) == 0) {
++    globals->viewporter = static_cast<wl_proxy*>(
++        wl_registry_bind(registry, name, &kViewporterInterface, 1));
++  } else if (strcmp(interface, kFractionManagerInterface.name) == 0) {
++    globals->fraction_manager = static_cast<wl_proxy*>(
++        wl_registry_bind(registry, name, &kFractionManagerInterface, 1));
+   }
+ }
+ 
+@@ -42,6 +92,16 @@ void OnGlobalRemove(void*, wl_registry*, uint32_t) {}
+ 
+ const wl_registry_listener kRegistryListener = {OnGlobal, OnGlobalRemove};
+ 
++void OnPreferredScale(void* data, wl_proxy* fraction, uint32_t scale) {
++  auto* scale120 = static_cast<std::atomic<int>*>(data);
++  scale120->store(static_cast<int>(scale));
++}
++
++struct FractionListener {
++  void (*preferred_scale)(void*, wl_proxy*, uint32_t);
++};
++const FractionListener kFractionListener = {OnPreferredScale};
++
+ // Whether [surface] lists one of the HDR formats of McsmVulkanSwapchain.
+ bool HasHdrFormat(McsmVulkanDevice* device, VkSurfaceKHR surface) {
+   if (!device->swapchain_colorspace()) {
+@@ -107,6 +167,9 @@ std::unique_ptr<FlHdrWayland> FlHdrWayland::Create(McsmVulkanDevice* device,
+   wl_display_roundtrip_queue(display, self->queue_);
+   self->compositor_ = globals.compositor;
+   self->subcompositor_ = globals.subcompositor;
++  self->viewporter_ = globals.viewporter;
++  self->fraction_manager_ = globals.fraction_manager;
++  self->display_ = display;
+   if (self->compositor_ == nullptr || self->subcompositor_ == nullptr ||
+       parent == nullptr) {
+     *why = "the compositor has no subsurfaces";
+@@ -117,7 +180,24 @@ std::unique_ptr<FlHdrWayland> FlHdrWayland::Create(McsmVulkanDevice* device,
+   wl_surface_set_input_region(self->surface_, empty);
+   wl_region_destroy(empty);
+   const int scale = gdk_window_get_scale_factor(window);
+-  wl_surface_set_buffer_scale(self->surface_, scale);
++  if (self->viewporter_ != nullptr) {
++    // The viewport maps a buffer of any size onto the view's logical size.
++    self->viewport_ = wl_proxy_marshal_constructor(
++        self->viewporter_, 1, &kViewportInterface, nullptr,
++        reinterpret_cast<wl_proxy*>(self->surface_));
++    if (self->fraction_manager_ != nullptr) {
++      self->fraction_ = wl_proxy_marshal_constructor(
++          self->fraction_manager_, 1, &kFractionInterface, nullptr,
++          reinterpret_cast<wl_proxy*>(self->surface_));
++      wl_proxy_add_listener(
++          self->fraction_,
++          reinterpret_cast<void (**)(void)>(
++              const_cast<FractionListener*>(&kFractionListener)),
++          &self->scale120_);
++    }
++  } else {
++    wl_surface_set_buffer_scale(self->surface_, scale);
++  }
+   self->subsurface_ = wl_subcompositor_get_subsurface(
+       self->subcompositor_, self->surface_, parent);
+   wl_subsurface_set_desync(self->subsurface_);
+@@ -154,6 +234,10 @@ FlHdrWayland::~FlHdrWayland() {
+   std::scoped_lock lock(mutex_);
+   // The swapchain destroys its VkSurfaceKHR before the wl_surface goes.
+   swapchain_.reset();
++  DestroyProxy(fraction_);
++  DestroyProxy(viewport_);
++  DestroyProxy(fraction_manager_);
++  DestroyProxy(viewporter_);
+   if (subsurface_ != nullptr) {
+     wl_subsurface_destroy(subsurface_);
+   }
+@@ -182,6 +266,15 @@ void FlHdrWayland::Place(GdkWindow* window) {
+        w = gdk_window_get_parent(w)) {
+     gdk_window_coords_to_parent(w, x, y, &x, &y);
+   }
++  const int width = gdk_window_get_width(window);
++  const int height = gdk_window_get_height(window);
++  if (viewport_ != nullptr && (width != width_ || height != height_) &&
++      width > 0 && height > 0) {
++    width_ = width;
++    height_ = height;
++    // Applies with the subsurface's next commit, the next frame's.
++    wl_proxy_marshal(viewport_, 2, width, height);
++  }
+   if (static_cast<int>(x) == x_ && static_cast<int>(y) == y_) {
+     return;
+   }
+@@ -192,6 +285,15 @@ void FlHdrWayland::Place(GdkWindow* window) {
+   gdk_window_invalidate_rect(toplevel, nullptr, FALSE);
+ }
+ 
++bool FlHdrWayland::Dispatch() {
++  if (fraction_ == nullptr) {
++    return false;
++  }
++  const int before = scale120_.load();
++  wl_display_dispatch_queue_pending(display_, queue_);
++  return scale120_.load() != before;
++}
++
+ bool FlHdrWayland::Present(const McsmVulkanDevice::Image* image) {
+   std::scoped_lock lock(mutex_);
+   if (!swapchain_) {
+diff --git a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h
+index b6a7cd7d62..9240a53780 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h
++++ b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h
+@@ -7,12 +7,18 @@
+ // through a Vulkan swapchain, in SDR or in an HDR colour space. The frames
+ // reach the compositor from the raster thread without a draw of GTK. GTK
+ // keeps the input and does not draw the view under the subsurface.
++//
++// With wp_viewporter the subsurface takes a buffer of any size over the
++// view's logical size. With wp_fractional_scale_v1 the compositor's scale
++// for it, such as 1.25, is known. The view then renders at that scale and
++// not at GTK's integer scale, which the compositor would scale down.
+ 
+ #ifndef FLUTTER_SHELL_PLATFORM_LINUX_FL_HDR_WAYLAND_H_
+ #define FLUTTER_SHELL_PLATFORM_LINUX_FL_HDR_WAYLAND_H_
+ 
+ #include <gdk/gdk.h>
+ 
++#include <atomic>
+ #include <memory>
+ #include <mutex>
+ #include <string>
+@@ -21,9 +27,11 @@
+ #include "flutter/shell/platform/common/mcsm_vulkan_swapchain.h"
+ 
+ struct wl_compositor;
++struct wl_display;
+ struct wl_event_queue;
+ struct wl_registry;
+ struct wl_subcompositor;
++struct wl_proxy;
+ struct wl_subsurface;
+ struct wl_surface;
+ 
+@@ -42,9 +50,18 @@ class FlHdrWayland {
+                                               std::string* why);
+   ~FlHdrWayland();
+ 
+-  // Places the subsurface over [window] in its toplevel. GTK thread.
++  // Places the subsurface over [window] in its toplevel and gives it the
++  // window's logical size. GTK thread.
+   void Place(GdkWindow* window);
+ 
++  // Takes the compositor's events for the subsurface that GTK read from the
++  // display. Returns true when its scale changed. GTK thread.
++  bool Dispatch();
++
++  // The compositor's scale for the subsurface, 0 while unknown or without a
++  // viewport. Any thread.
++  double scale() const { return scale120_.load() / 120.0; }
++
+   // Draws [image] into the swapchain at the image's size. A switch of HDR
+   // asked for since the last frame applies first. Raster thread.
+   bool Present(const McsmVulkanDevice::Image* image);
+@@ -77,6 +94,15 @@ class FlHdrWayland {
+   wl_subcompositor* subcompositor_ = nullptr;
+   wl_surface* surface_ = nullptr;
+   wl_subsurface* subsurface_ = nullptr;
++  wl_display* display_ = nullptr;
++  wl_proxy* viewporter_ = nullptr;
++  wl_proxy* viewport_ = nullptr;
++  wl_proxy* fraction_manager_ = nullptr;
++  wl_proxy* fraction_ = nullptr;
++  // The compositor's scale in 120ths, 0 while unknown.
++  std::atomic<int> scale120_{0};
++  int width_ = -1;
++  int height_ = -1;
+   std::unique_ptr<McsmVulkanSwapchain> swapchain_;
+   int x_ = -1;
+   int y_ = -1;
+diff --git a/engine/src/flutter/shell/platform/linux/fl_scrolling_manager.cc b/engine/src/flutter/shell/platform/linux/fl_scrolling_manager.cc
+index 5d20b885de..97d544fe9b 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_scrolling_manager.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_scrolling_manager.cc
+@@ -70,7 +70,7 @@ void fl_scrolling_manager_set_last_mouse_position(FlScrollingManager* self,
+ 
+ void fl_scrolling_manager_handle_scroll_event(FlScrollingManager* self,
+                                               GdkEventScroll* scroll_event,
+-                                              gint scale_factor) {
++                                              gdouble scale_factor) {
+   g_return_if_fail(FL_IS_SCROLLING_MANAGER(self));
+ 
+   g_autoptr(FlEngine) engine = FL_ENGINE(g_weak_ref_get(&self->engine));
+diff --git a/engine/src/flutter/shell/platform/linux/fl_scrolling_manager.h b/engine/src/flutter/shell/platform/linux/fl_scrolling_manager.h
+index 551a38e899..1912d5ed05 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_scrolling_manager.h
++++ b/engine/src/flutter/shell/platform/linux/fl_scrolling_manager.h
+@@ -47,13 +47,13 @@ void fl_scrolling_manager_set_last_mouse_position(FlScrollingManager* manager,
+  * fl_scrolling_manager_handle_scroll_event:
+  * @manager: an #FlScrollingManager.
+  * @event: the scroll event.
+- * @scale_factor: the GTK scaling factor of the window.
++ * @scale_factor: the pixels per logical pixel of the view.
+  *
+  * Inform the scrolling manager of a scroll event.
+  */
+ void fl_scrolling_manager_handle_scroll_event(FlScrollingManager* manager,
+                                               GdkEventScroll* event,
+-                                              gint scale_factor);
++                                              gdouble scale_factor);
+ 
+ /**
+  * fl_scrolling_manager_handle_rotation_begin:
+diff --git a/engine/src/flutter/shell/platform/linux/fl_touch_manager.cc b/engine/src/flutter/shell/platform/linux/fl_touch_manager.cc
+index 31918575cd..cc118a9375 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_touch_manager.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_touch_manager.cc
+@@ -130,7 +130,7 @@ static void release_number(_FlTouchManager* self, uint32_t number) {
+ 
+ void fl_touch_manager_handle_touch_event(FlTouchManager* self,
+                                          GdkEventTouch* touch_event,
+-                                         gint scale_factor) {
++                                         gdouble scale_factor) {
+   g_return_if_fail(FL_IS_TOUCH_MANAGER(self));
+ 
+   g_autoptr(FlEngine) engine = FL_ENGINE(g_weak_ref_get(&self->engine));
+diff --git a/engine/src/flutter/shell/platform/linux/fl_touch_manager.h b/engine/src/flutter/shell/platform/linux/fl_touch_manager.h
+index d79e177267..bc53b1fbfb 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_touch_manager.h
++++ b/engine/src/flutter/shell/platform/linux/fl_touch_manager.h
+@@ -33,11 +33,11 @@ FlTouchManager* fl_touch_manager_new(FlEngine* engine, FlutterViewId view_id);
+  * fl_touch_manager_handle_touch_event:
+  * @manager: an #FlTouchManager.
+  * @event: the touch event.
+- * @scale_factor: the GTK scaling factor of the window.
++ * @scale_factor: the pixels per logical pixel of the view.
+  */
+ void fl_touch_manager_handle_touch_event(FlTouchManager* manager,
+                                          GdkEventTouch* event,
+-                                         gint scale_factor);
++                                         gdouble scale_factor);
+ 
+ G_END_DECLS
+ 
+diff --git a/engine/src/flutter/shell/platform/linux/fl_view.cc b/engine/src/flutter/shell/platform/linux/fl_view.cc
+index 55fe21c87a..eda6fedae7 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_view.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_view.cc
+@@ -8,6 +8,7 @@
+ #include <gdk/gdkwayland.h>
+ #include <gtk/gtk-a11y.h>
+ 
++#include <cmath>
+ #include <cstring>
+ 
+ #include "flutter/common/constants.h"
+@@ -183,7 +184,7 @@ static void handle_geometry_changed(FlView* self) {
+ 
+   GtkAllocation allocation;
+   gtk_widget_get_allocation(GTK_WIDGET(self), &allocation);
+-  gint scale_factor = gtk_widget_get_scale_factor(GTK_WIDGET(self));
++  gdouble scale_factor = fl_view_renderer_get_scale(self->renderer);
+ 
+   // Note we can't detect if a window is moved between monitors - this
+   // information is provided by Wayland but GTK only notifies us if the scale
+@@ -209,10 +210,14 @@ static void handle_geometry_changed(FlView* self) {
+   size_t width = allocation.width, height = allocation.height;
+   size_t min_width = width, min_height = height;
+   size_t max_width = width, max_height = height;
++  // prismarine: the scale can be fractional (fl_view_renderer_get_scale).
++  auto pixels = [scale_factor](size_t logical) {
++    return static_cast<size_t>(std::round(logical * scale_factor));
++  };
+   fl_engine_send_window_metrics_event(
+-      self->engine, display_id, self->view_id, min_width * scale_factor,
+-      min_height * scale_factor, max_width * scale_factor,
+-      max_height * scale_factor, scale_factor);
++      self->engine, display_id, self->view_id, pixels(min_width),
++      pixels(min_height), pixels(max_width), pixels(max_height),
++      scale_factor);
+ }
+ 
+ static void view_added_cb(GObject* object,
+@@ -289,7 +294,7 @@ static void sync_modifier_if_needed(FlView* self, GdkEvent* event) {
+ }
+ 
+ static void set_scrolling_position(FlView* self, gdouble x, gdouble y) {
+-  gint scale_factor = gtk_widget_get_scale_factor(GTK_WIDGET(self));
++  gdouble scale_factor = fl_view_renderer_get_scale(self->renderer);
+   fl_scrolling_manager_set_last_mouse_position(
+       self->scrolling_manager, x * scale_factor, y * scale_factor);
+ }
+@@ -315,7 +320,7 @@ static gboolean button_press_event_cb(FlView* self,
+   set_scrolling_position(self, x, y);
+   sync_modifier_if_needed(self, event);
+ 
+-  gint scale_factor = gtk_widget_get_scale_factor(GTK_WIDGET(self));
++  gdouble scale_factor = fl_view_renderer_get_scale(self->renderer);
+   gdouble rotation = 0.0;
+   gdouble pressure = 0.0;
+   get_pointer_device_state(event, &rotation, &pressure);
+@@ -339,7 +344,7 @@ static gboolean button_release_event_cb(FlView* self,
+   set_scrolling_position(self, x, y);
+   sync_modifier_if_needed(self, event);
+ 
+-  gint scale_factor = gtk_widget_get_scale_factor(GTK_WIDGET(self));
++  gdouble scale_factor = fl_view_renderer_get_scale(self->renderer);
+   gdouble rotation = 0.0;
+   gdouble pressure = 0.0;
+   get_pointer_device_state(event, &rotation, &pressure);
+@@ -356,14 +361,14 @@ static gboolean scroll_event_cb(FlView* self, GdkEventScroll* event) {
+ 
+   fl_scrolling_manager_handle_scroll_event(
+       self->scrolling_manager, event,
+-      gtk_widget_get_scale_factor(GTK_WIDGET(self)));
++      fl_view_renderer_get_scale(self->renderer));
+   return TRUE;
+ }
+ 
+ static gboolean touch_event_cb(FlView* self, GdkEventTouch* event) {
+   fl_touch_manager_handle_touch_event(
+       self->touch_manager, event,
+-      gtk_widget_get_scale_factor(GTK_WIDGET(self)));
++      fl_view_renderer_get_scale(self->renderer));
+   return TRUE;
+ }
+ 
+@@ -382,7 +387,7 @@ static gboolean motion_notify_event_cb(FlView* self,
+ 
+   gdouble x = 0.0, y = 0.0;
+   gdk_event_get_coords(event, &x, &y);
+-  gint scale_factor = gtk_widget_get_scale_factor(GTK_WIDGET(self));
++  gdouble scale_factor = fl_view_renderer_get_scale(self->renderer);
+   gdouble rotation = 0.0;
+   gdouble pressure = 0.0;
+   get_pointer_device_state(event, &rotation, &pressure);
+@@ -398,7 +403,7 @@ static gboolean enter_notify_event_cb(FlView* self,
+   GdkEvent* event = reinterpret_cast<GdkEvent*>(crossing_event);
+   gdouble x = 0.0, y = 0.0;
+   gdk_event_get_coords(event, &x, &y);
+-  gint scale_factor = gtk_widget_get_scale_factor(GTK_WIDGET(self));
++  gdouble scale_factor = fl_view_renderer_get_scale(self->renderer);
+   gdouble rotation = 0.0;
+   gdouble pressure = 0.0;
+   get_pointer_device_state(event, &rotation, &pressure);
+@@ -418,7 +423,7 @@ static gboolean leave_notify_event_cb(FlView* self,
+   GdkEvent* event = reinterpret_cast<GdkEvent*>(crossing_event);
+   gdouble x = 0.0, y = 0.0;
+   gdk_event_get_coords(event, &x, &y);
+-  gint scale_factor = gtk_widget_get_scale_factor(GTK_WIDGET(self));
++  gdouble scale_factor = fl_view_renderer_get_scale(self->renderer);
+   gdouble rotation = 0.0;
+   gdouble pressure = 0.0;
+   get_pointer_device_state(event, &rotation, &pressure);
+diff --git a/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc b/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc
+index c1357398c3..03fb0f65db 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc
+@@ -84,8 +84,13 @@ static gboolean redraw_cb(gpointer user_data) {
+     return G_SOURCE_REMOVE;
+   }
+ 
+-  // prismarine: a frame on the Wayland subsurface needs no draw of GTK.
++  // prismarine: a frame on the Wayland subsurface needs no draw of GTK. A
++  // new scale of the subsurface reaches the view's metrics through a new
++  // allocation.
+   if (presents_directly(self)) {
++    if (fl_compositor_vulkan_dispatch(FL_COMPOSITOR_VULKAN(self->compositor))) {
++      gtk_widget_queue_resize(render_widget);
++    }
+     return G_SOURCE_REMOVE;
+   }
+ 
+@@ -282,6 +287,18 @@ void fl_view_renderer_present_layers(FlViewRenderer* self,
+   g_idle_add(redraw_cb, g_object_ref(self));
+ }
+ 
++gdouble fl_view_renderer_get_scale(FlViewRenderer* self) {
++  g_return_val_if_fail(FL_IS_VIEW_RENDERER(self), 1);
++  if (self->compositor != nullptr && FL_IS_COMPOSITOR_VULKAN(self->compositor)) {
++    const gdouble scale = fl_compositor_vulkan_get_scale(
++        FL_COMPOSITOR_VULKAN(self->compositor));
++    if (scale > 0) {
++      return scale;
++    }
++  }
++  return gtk_widget_get_scale_factor(GTK_WIDGET(self));
++}
++
+ gboolean fl_view_renderer_set_prismarine_hdr(FlViewRenderer* self,
+                                              gboolean hdr,
+                                              gdouble paper_white_nits,
+diff --git a/engine/src/flutter/shell/platform/linux/fl_view_renderer.h b/engine/src/flutter/shell/platform/linux/fl_view_renderer.h
+index e9faf0f24d..07a7102fac 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_view_renderer.h
++++ b/engine/src/flutter/shell/platform/linux/fl_view_renderer.h
+@@ -62,6 +62,18 @@ void fl_view_renderer_present_layers(FlViewRenderer* renderer,
+                                      const FlutterLayer** layers,
+                                      size_t layers_count);
+ 
++/**
++ * fl_view_renderer_get_scale:
++ * @renderer: an #FlViewRenderer.
++ *
++ * The pixels per logical pixel that the view renders at: the Wayland
++ * compositor's fractional scale where the frames go to a subsurface, else
++ * GTK's scale factor.
++ *
++ * Returns: the scale.
++ */
++gdouble fl_view_renderer_get_scale(FlViewRenderer* renderer);
++
+ /**
+  * fl_view_renderer_set_prismarine_hdr:
+  * @renderer: an #FlViewRenderer.
+-- 
+2.53.0
+

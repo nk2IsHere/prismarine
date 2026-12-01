@@ -1,0 +1,34 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Wed, 2 Dec 2026 00:30:00 +0100
+Subject: [PATCH] linux (prismarine): the subsurface presents in MAILBOX mode
+
+A FIFO present waits for the compositor to show the last frame. mutter on a headless virtual monitor shows a
+subsurface's frames only when something else redraws the screen, and the raster thread then waited up to 21 s in the
+present. On a real HDMI output FIFO did not stall in a 90 s run. The Linux embedder has no vsync of the compositor:
+the engine paces its frames by its own timer at the monitor's refresh rate, so MAILBOX does not render more frames,
+and the subsurface committed at most 60 frames a second at 60 Hz. The frames are no longer locked to the refresh.
+---
+ engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
+index e3ea26e701..45a3d771a1 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
+@@ -217,7 +217,11 @@ std::unique_ptr<FlHdrWayland> FlHdrWayland::Create(McsmVulkanDevice* device,
+       device, vk_surface,
+       static_cast<uint32_t>(gdk_window_get_width(window) * scale),
+       static_cast<uint32_t>(gdk_window_get_height(window) * scale),
+-      /*vsync=*/true);
++      // MAILBOX: a FIFO present waits for the compositor to show the last
++      // frame, and mutter on a headless monitor shows a subsurface's frames
++      // only when something else redraws the screen. The engine paces its
++      // frames by its own vsync.
++      /*vsync=*/false);
+   if (!self->swapchain_) {
+     *why = "the Vulkan swapchain could not be made";
+     return nullptr;
+-- 
+2.53.0
+
