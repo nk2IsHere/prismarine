@@ -1,19 +1,27 @@
 #include "flutter_window.h"
 
+#include <windows.h>
+
 #include <cstdio>
-#include <cstdlib>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
 
+// Whether the environment variable [name] is set.
+static bool HasEnv(const char* name) {
+  return GetEnvironmentVariableA(name, nullptr, 0) > 0;
+}
+
 // Appends [line] to the file of GPU_SMOKE_OUT.
 static void SmokeLine(const char* line) {
-  const char* out = getenv("GPU_SMOKE_OUT");
-  FILE* f = out != nullptr ? fopen(out, "a") : nullptr;
-  if (f != nullptr) {
-    fputs(line, f);
-    fclose(f);
+  char out[MAX_PATH];
+  const DWORD n = GetEnvironmentVariableA("GPU_SMOKE_OUT", out, MAX_PATH);
+  FILE* f = nullptr;
+  if (n == 0 || n >= MAX_PATH || fopen_s(&f, out, "a") != 0 || f == nullptr) {
+    return;
   }
+  fputs(line, f);
+  fclose(f);
 }
 
 // With GPU_SMOKE_HDR set, asks the engine for HDR output and, a frame later,
@@ -21,7 +29,7 @@ static void SmokeLine(const char* line) {
 // also runs on engines without them.
 static void TryHdr(flutter::FlutterViewController* controller) {
   flutter::FlutterEngine* engine = controller->engine();
-  if (getenv("GPU_SMOKE_HDR") == nullptr) {
+  if (!HasEnv("GPU_SMOKE_HDR")) {
     return;
   }
   HMODULE dll = GetModuleHandleW(L"flutter_windows.dll");
