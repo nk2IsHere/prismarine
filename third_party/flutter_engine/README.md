@@ -382,6 +382,8 @@ first release with the patch.
   of 0033 with an HDR colour space where the compositor offers one through its colour management. The view under it
   is painted black. X11, a compositor without subsurfaces or a swapchain without an HDR colour space stay SDR, with a
   log line that gives the reason. The build links `wayland-client`.
+- `0035-vulkan-float-backing-stores.patch` lets the embedder take a Vulkan backing store in R16G16B16A16_SFLOAT, the
+  format of the HDR modes of 0033 and 0034, by mapping it in `VkFormatToImpellerFormat`.
 
 ## Checks of the current release
 
