@@ -209,6 +209,7 @@ class GcPacing {
       if (heap(5) <= from) return;
       _roundFrom = null;
       final freed = heap(7);
+      // alloc: a finished round's report, a few a minute.
       onRound?.call(heap(6), freed, ms);
       if (freed <= 0) {
         _compacted = heap(1);
