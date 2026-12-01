@@ -24,6 +24,12 @@ static void SmokeLine(const char* line) {
   fclose(f);
 }
 
+// The message that runs TryHdr once the first frame's callback has returned.
+// The client wrapper's FlutterEngine clears its next-frame callback after
+// running it, so a callback set from inside one is lost and the engine's
+// next frame then calls an empty std::function, which aborts the app.
+static constexpr UINT kTryHdrMessage = WM_APP + 1;
+
 // With GPU_SMOKE_HDR set, asks the engine for HDR output and, a frame later,
 // reports the swapchain's colour space. The calls are looked up, so the app
 // also runs on engines without them.
@@ -83,7 +89,7 @@ bool FlutterWindow::OnCreate() {
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
-    TryHdr(flutter_controller_.get());
+    PostMessage(GetHandle(), kTryHdrMessage, 0, 0);
   });
 
   // Flutter can complete the first frame before the "show window" callback is
@@ -106,6 +112,12 @@ LRESULT
 FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
                               WPARAM const wparam,
                               LPARAM const lparam) noexcept {
+  if (message == kTryHdrMessage) {
+    if (flutter_controller_) {
+      TryHdr(flutter_controller_.get());
+    }
+    return 0;
+  }
   // Give Flutter, including plugins, an opportunity to handle window messages.
   if (flutter_controller_) {
     std::optional<LRESULT> result =
