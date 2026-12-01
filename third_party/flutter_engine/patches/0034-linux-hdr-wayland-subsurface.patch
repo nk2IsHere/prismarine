@@ -1,0 +1,596 @@
+From 98e1678137edad138ebcc6945f91d53534dd84c3 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Tue, 1 Dec 2026 10:03:17 +0100
+Subject: [PATCH] linux (prismarine): fl_view_set_prismarine_hdr shows the view
+ through an HDR Vulkan swapchain on a Wayland subsurface over it, with
+ R16G16B16A16_SFLOAT backing stores
+
+GTK 3 paints the frames through a GL context in SDR. On Wayland a desynchronized subsurface of the toplevel's surface, with an empty input region so GTK keeps the input, takes a Vulkan swapchain whose surface format has an HDR colour space where the compositor offers one through its colour management. The swapchain draws the backing stores as on Windows, and the view under the subsurface is painted black. The Linux compositor asks for a backing store every frame as Windows does. X11, a compositor without subsurfaces or a swapchain without an HDR colour space keep the SDR path, with a log line that gives the reason.
+---
+ .../src/flutter/shell/platform/linux/BUILD.gn |   6 +-
+ .../shell/platform/linux/config/BUILD.gn      |   4 +
+ .../platform/linux/fl_compositor_vulkan.cc    |  75 ++++++++
+ .../platform/linux/fl_compositor_vulkan.h     |  20 ++
+ .../flutter/shell/platform/linux/fl_engine.cc |   4 +
+ .../shell/platform/linux/fl_hdr_wayland.cc    | 181 ++++++++++++++++++
+ .../shell/platform/linux/fl_hdr_wayland.h     |  68 +++++++
+ .../flutter/shell/platform/linux/fl_view.cc   |   9 +
+ .../shell/platform/linux/fl_view_renderer.cc  |  14 ++
+ .../shell/platform/linux/fl_view_renderer.h   |  17 ++
+ .../linux/public/flutter_linux/fl_view.h      |  20 ++
+ 11 files changed, 417 insertions(+), 1 deletion(-)
+ create mode 100644 engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
+ create mode 100644 engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h
+
+diff --git a/engine/src/flutter/shell/platform/linux/BUILD.gn b/engine/src/flutter/shell/platform/linux/BUILD.gn
+index 24312ca9c0a..faf7f669f95 100644
+--- a/engine/src/flutter/shell/platform/linux/BUILD.gn
++++ b/engine/src/flutter/shell/platform/linux/BUILD.gn
+@@ -103,7 +103,10 @@ source_set("flutter_linux_sources") {
+              "fl_window_state_monitor.h",
+            ]
+ 
+-  configs += [ "//flutter/shell/platform/linux/config:gtk" ]
++  configs += [
++    "//flutter/shell/platform/linux/config:gtk",
++    "//flutter/shell/platform/linux/config:wayland_client",
++  ]
+ 
+   public_configs = [ ":disable_warnings" ]
+ 
+@@ -122,6 +125,7 @@ source_set("flutter_linux_sources") {
+     "fl_compositor_software.cc",
+     "fl_compositor_vulkan.cc",
+     "fl_dart_project.cc",
++    "fl_hdr_wayland.cc",
+     "fl_display_monitor.cc",
+     "fl_egl_image.cc",
+     "fl_engine.cc",
+diff --git a/engine/src/flutter/shell/platform/linux/config/BUILD.gn b/engine/src/flutter/shell/platform/linux/config/BUILD.gn
+index e6f5abbea33..8381bee41bf 100644
+--- a/engine/src/flutter/shell/platform/linux/config/BUILD.gn
++++ b/engine/src/flutter/shell/platform/linux/config/BUILD.gn
+@@ -22,6 +22,10 @@ _pkg_configs = [
+     name = "epoxy"
+     package = "epoxy"
+   },
++  {
++    name = "wayland_client"
++    package = "wayland-client"
++  },
+ ]
+ 
+ foreach(pkg, _pkg_configs) {
+diff --git a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc
+index 7f8e7650fe7..c43c1a8450a 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.cc
+@@ -16,6 +16,7 @@
+ 
+ #include "flutter/fml/logging.h"
+ #include "flutter/shell/platform/common/mcsm_vulkan_export_ring.h"
++#include "flutter/shell/platform/linux/fl_hdr_wayland.h"
+ 
+ // mcsm8: presents the layers Impeller rendered with Vulkan in GTK.
+ //
+@@ -87,6 +88,11 @@ struct _FlCompositorVulkan {
+   size_t gl_height;
+ 
+   GMutex frame_mutex;
++
++  // prismarine: HDR output on Wayland, null while off. Set and cleared on
++  // the GTK thread, used on the raster thread under hdr_mutex.
++  std::unique_ptr<flutter::FlHdrWayland>* hdr;
++  GMutex hdr_mutex;
+ };
+ 
+ G_DEFINE_TYPE(FlCompositorVulkan, fl_compositor_vulkan, fl_compositor_get_type())
+@@ -188,6 +194,27 @@ static gboolean fl_compositor_vulkan_present_layers(FlCompositor* compositor,
+   if (layers_count == 0) {
+     return TRUE;
+   }
++  gboolean by_hdr = FALSE;
++  {
++    // Taken alone, since render() takes frame_mutex before hdr_mutex.
++    g_autoptr(GMutexLocker) hdr_locker = g_mutex_locker_new(&self->hdr_mutex);
++    if (*self->hdr && layers[0]->type == kFlutterLayerContentTypeBackingStore &&
++        layers[0]->backing_store->type == kFlutterBackingStoreTypeVulkan) {
++      auto* image = static_cast<flutter::McsmVulkanDevice::Image*>(
++          layers[0]->backing_store->vulkan.user_data);
++      (*self->hdr)->Present(image);
++      by_hdr = TRUE;
++    }
++  }
++  if (by_hdr) {
++    {
++      g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&self->frame_mutex);
++      self->width = layers[0]->size.width;
++      self->height = layers[0]->size.height;
++    }
++    fl_task_runner_stop_wait(self->task_runner);
++    return TRUE;
++  }
+   gboolean done = FALSE;
+   if (layers_count == 1 && self->zero_copy == ZeroCopy::kOn) {
+     done = present_by_ring(self, layers[0]);
+@@ -388,6 +415,17 @@ static gboolean fl_compositor_vulkan_render(FlCompositor* compositor,
+     self->retired->clear();
+   }
+ 
++  {
++    // The HDR subsurface covers the view. Under it the view shows black.
++    g_autoptr(GMutexLocker) hdr_locker = g_mutex_locker_new(&self->hdr_mutex);
++    if (*self->hdr) {
++      (*self->hdr)->Place(window);
++      cairo_set_source_rgb(cr, 0, 0, 0);
++      cairo_paint(cr);
++      return TRUE;
++    }
++  }
++
+   if (self->surface == nullptr && !self->latest_in_ring) {
+     return FALSE;
+   }
+@@ -451,7 +489,10 @@ static void fl_compositor_vulkan_dispose(GObject* object) {
+   self->ring = nullptr;
+   delete self->retired;
+   self->retired = nullptr;
++  delete self->hdr;
++  self->hdr = nullptr;
+   g_mutex_clear(&self->frame_mutex);
++  g_mutex_clear(&self->hdr_mutex);
+ 
+   G_OBJECT_CLASS(fl_compositor_vulkan_parent_class)->dispose(object);
+ }
+@@ -471,6 +512,40 @@ static void fl_compositor_vulkan_init(FlCompositorVulkan* self) {
+   self->ring = new std::unique_ptr<Ring>();
+   self->retired = new std::vector<std::unique_ptr<Ring>>();
+   self->zero_copy = ZeroCopy::kUnknown;
++  self->hdr = new std::unique_ptr<flutter::FlHdrWayland>();
++  g_mutex_init(&self->hdr_mutex);
++}
++
++gboolean fl_compositor_vulkan_set_hdr(FlCompositorVulkan* self,
++                                      GdkWindow* window,
++                                      gboolean hdr,
++                                      gdouble paper_white_nits,
++                                      gdouble peak_nits) {
++  g_return_val_if_fail(FL_IS_COMPOSITOR_VULKAN(self), FALSE);
++  g_autoptr(GMutexLocker) locker = g_mutex_locker_new(&self->hdr_mutex);
++  if (!hdr) {
++    if (*self->hdr) {
++      self->hdr->reset();
++      self->device->SetBackingFormat(VK_FORMAT_B8G8R8A8_UNORM);
++      FML_LOG(IMPORTANT) << "HDR output off";
++    }
++    return TRUE;
++  }
++  if (*self->hdr) {
++    (*self->hdr)->SetLuminance(paper_white_nits, peak_nits);
++    return TRUE;
++  }
++  std::string why;
++  *self->hdr = flutter::FlHdrWayland::Create(self->device, window,
++                                             paper_white_nits, peak_nits, &why);
++  if (!*self->hdr) {
++    FML_LOG(IMPORTANT) << "HDR output stays off: " << why;
++    return FALSE;
++  }
++  self->device->SetBackingFormat(VK_FORMAT_R16G16B16A16_SFLOAT);
++  FML_LOG(IMPORTANT) << "HDR output on, paper white " << paper_white_nits
++                     << " nits, peak " << peak_nits << " nits";
++  return TRUE;
+ }
+ 
+ FlCompositorVulkan* fl_compositor_vulkan_new(
+diff --git a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h
+index 44e72c91f42..2a38ddef097 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h
++++ b/engine/src/flutter/shell/platform/linux/fl_compositor_vulkan.h
+@@ -32,6 +32,26 @@ G_DECLARE_FINAL_TYPE(FlCompositorVulkan,
+ FlCompositorVulkan* fl_compositor_vulkan_new(FlTaskRunner* task_runner,
+                                              flutter::McsmVulkanDevice* device);
+ 
++/**
++ * fl_compositor_vulkan_set_hdr:
++ * @compositor: an #FlCompositorVulkan.
++ * @window: the view's window.
++ * @hdr: %TRUE for HDR output.
++ * @paper_white_nits: the luminance of 1.0 in the frames.
++ * @peak_nits: the display's peak for its HDR metadata.
++ *
++ * prismarine: HDR output on Wayland through a subsurface over @window with an
++ * HDR swapchain. Call it on the GTK thread.
++ *
++ * Returns: %FALSE when HDR was asked for and the window, the compositor or
++ * the swapchain cannot show it. The log line gives the reason.
++ */
++gboolean fl_compositor_vulkan_set_hdr(FlCompositorVulkan* compositor,
++                                      GdkWindow* window,
++                                      gboolean hdr,
++                                      gdouble paper_white_nits,
++                                      gdouble peak_nits);
++
+ G_END_DECLS
+ 
+ #endif  // FLUTTER_SHELL_PLATFORM_LINUX_FL_COMPOSITOR_VULKAN_H_
+diff --git a/engine/src/flutter/shell/platform/linux/fl_engine.cc b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+index 3512e02b32d..ffa62ccebd1 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_engine.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+@@ -938,6 +938,10 @@ gboolean fl_engine_start(FlEngine* self, GError** error) {
+   compositor.collect_backing_store_callback =
+       compositor_collect_backing_store_callback;
+   compositor.present_view_callback = compositor_present_view_callback;
++  // prismarine: a backing store is asked for every frame, so a change of the
++  // backing format (HDR) reaches the next frame. The Vulkan device keeps
++  // released backing stores for reuse.
++  compositor.avoid_backing_store_cache = self->renderer_type == kVulkan;
+   args.compositor = &compositor;
+ 
+   if (self->embedder_api.RunsAOTCompiledDartCode()) {
+diff --git a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
+new file mode 100644
+index 00000000000..60b64c8b0d4
+--- /dev/null
++++ b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.cc
+@@ -0,0 +1,181 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "flutter/shell/platform/linux/fl_hdr_wayland.h"
++
++#include <gdk/gdkwayland.h>
++#include <wayland-client.h>
++
++#include <cstring>
++
++#include <vulkan/vulkan_wayland.h>
++
++#include "flutter/fml/logging.h"
++
++namespace flutter {
++
++namespace {
++
++struct Globals {
++  wl_compositor* compositor = nullptr;
++  wl_subcompositor* subcompositor = nullptr;
++};
++
++void OnGlobal(void* data,
++              wl_registry* registry,
++              uint32_t name,
++              const char* interface,
++              uint32_t version) {
++  auto* globals = static_cast<Globals*>(data);
++  if (strcmp(interface, wl_compositor_interface.name) == 0) {
++    globals->compositor = static_cast<wl_compositor*>(wl_registry_bind(
++        registry, name, &wl_compositor_interface, version < 4 ? version : 4));
++  } else if (strcmp(interface, wl_subcompositor_interface.name) == 0) {
++    globals->subcompositor = static_cast<wl_subcompositor*>(
++        wl_registry_bind(registry, name, &wl_subcompositor_interface, 1));
++  }
++}
++
++void OnGlobalRemove(void*, wl_registry*, uint32_t) {}
++
++const wl_registry_listener kRegistryListener = {OnGlobal, OnGlobalRemove};
++
++}  // namespace
++
++std::unique_ptr<FlHdrWayland> FlHdrWayland::Create(McsmVulkanDevice* device,
++                                                   GdkWindow* window,
++                                                   float paper_white_nits,
++                                                   float peak_nits,
++                                                   std::string* why) {
++  if (!GDK_IS_WAYLAND_WINDOW(window)) {
++    *why = "the window is not on Wayland";
++    return nullptr;
++  }
++  if (!device->swapchain_colorspace()) {
++    *why = "the Vulkan loader has no VK_EXT_swapchain_colorspace";
++    return nullptr;
++  }
++  auto create_surface = reinterpret_cast<PFN_vkCreateWaylandSurfaceKHR>(
++      device->InstanceProc("vkCreateWaylandSurfaceKHR"));
++  if (create_surface == nullptr) {
++    *why = "the Vulkan instance has no VK_KHR_wayland_surface";
++    return nullptr;
++  }
++  std::unique_ptr<FlHdrWayland> self(new FlHdrWayland());
++  wl_display* display =
++      gdk_wayland_display_get_wl_display(gdk_window_get_display(window));
++  wl_surface* parent =
++      gdk_wayland_window_get_wl_surface(gdk_window_get_toplevel(window));
++  // The globals are bound on a queue of our own, which GTK does not
++  // dispatch.
++  self->queue_ = wl_display_create_queue(display);
++  auto* wrapped = static_cast<wl_display*>(wl_proxy_create_wrapper(display));
++  wl_proxy_set_queue(reinterpret_cast<wl_proxy*>(wrapped), self->queue_);
++  self->registry_ = wl_display_get_registry(wrapped);
++  wl_proxy_wrapper_destroy(wrapped);
++  Globals globals;
++  wl_registry_add_listener(self->registry_, &kRegistryListener, &globals);
++  wl_display_roundtrip_queue(display, self->queue_);
++  self->compositor_ = globals.compositor;
++  self->subcompositor_ = globals.subcompositor;
++  if (self->compositor_ == nullptr || self->subcompositor_ == nullptr ||
++      parent == nullptr) {
++    *why = "the compositor has no subsurfaces";
++    return nullptr;
++  }
++  self->surface_ = wl_compositor_create_surface(self->compositor_);
++  wl_region* empty = wl_compositor_create_region(self->compositor_);
++  wl_surface_set_input_region(self->surface_, empty);
++  wl_region_destroy(empty);
++  const int scale = gdk_window_get_scale_factor(window);
++  wl_surface_set_buffer_scale(self->surface_, scale);
++  self->subsurface_ = wl_subcompositor_get_subsurface(
++      self->subcompositor_, self->surface_, parent);
++  wl_subsurface_set_desync(self->subsurface_);
++  self->Place(window);
++
++  VkWaylandSurfaceCreateInfoKHR info = {
++      VK_STRUCTURE_TYPE_WAYLAND_SURFACE_CREATE_INFO_KHR};
++  info.display = display;
++  info.surface = self->surface_;
++  VkSurfaceKHR vk_surface = VK_NULL_HANDLE;
++  if (create_surface(device->instance(), &info, nullptr, &vk_surface) !=
++      VK_SUCCESS) {
++    *why = "vkCreateWaylandSurfaceKHR failed";
++    return nullptr;
++  }
++  self->swapchain_ = McsmVulkanSwapchain::Create(
++      device, vk_surface,
++      static_cast<uint32_t>(gdk_window_get_width(window) * scale),
++      static_cast<uint32_t>(gdk_window_get_height(window) * scale),
++      /*vsync=*/true);
++  if (!self->swapchain_) {
++    *why = "the Vulkan swapchain could not be made";
++    return nullptr;
++  }
++  if (!self->swapchain_->SetHdr(true, paper_white_nits, peak_nits)) {
++    *why = "the swapchain lists no HDR colour space";
++    return nullptr;
++  }
++  return self;
++}
++
++FlHdrWayland::~FlHdrWayland() {
++  std::scoped_lock lock(mutex_);
++  // The swapchain destroys its VkSurfaceKHR before the wl_surface goes.
++  swapchain_.reset();
++  if (subsurface_ != nullptr) {
++    wl_subsurface_destroy(subsurface_);
++  }
++  if (surface_ != nullptr) {
++    wl_surface_destroy(surface_);
++  }
++  if (subcompositor_ != nullptr) {
++    wl_subcompositor_destroy(subcompositor_);
++  }
++  if (compositor_ != nullptr) {
++    wl_compositor_destroy(compositor_);
++  }
++  if (registry_ != nullptr) {
++    wl_registry_destroy(registry_);
++  }
++  if (queue_ != nullptr) {
++    wl_event_queue_destroy(queue_);
++  }
++}
++
++void FlHdrWayland::Place(GdkWindow* window) {
++  GdkWindow* toplevel = gdk_window_get_toplevel(window);
++  double x = 0;
++  double y = 0;
++  for (GdkWindow* w = window; w != nullptr && w != toplevel;
++       w = gdk_window_get_parent(w)) {
++    gdk_window_coords_to_parent(w, x, y, &x, &y);
++  }
++  if (static_cast<int>(x) == x_ && static_cast<int>(y) == y_) {
++    return;
++  }
++  x_ = static_cast<int>(x);
++  y_ = static_cast<int>(y);
++  // The position applies with the toplevel's next commit.
++  wl_subsurface_set_position(subsurface_, x_, y_);
++  gdk_window_invalidate_rect(toplevel, nullptr, FALSE);
++}
++
++bool FlHdrWayland::Present(const McsmVulkanDevice::Image* image) {
++  std::scoped_lock lock(mutex_);
++  if (!swapchain_ || !swapchain_->Resize(image->width, image->height)) {
++    return false;
++  }
++  return swapchain_->Present(image);
++}
++
++void FlHdrWayland::SetLuminance(float paper_white_nits, float peak_nits) {
++  std::scoped_lock lock(mutex_);
++  if (swapchain_) {
++    swapchain_->SetHdr(true, paper_white_nits, peak_nits);
++  }
++}
++
++}  // namespace flutter
+diff --git a/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h
+new file mode 100644
+index 00000000000..5e052888261
+--- /dev/null
++++ b/engine/src/flutter/shell/platform/linux/fl_hdr_wayland.h
+@@ -0,0 +1,68 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// prismarine: HDR output of a view on Wayland. A desynchronized subsurface
++// over the view, with an empty input region, shows the backing stores
++// through a Vulkan swapchain in an HDR colour space. GTK keeps the input and
++// its GL area under the subsurface is not drawn while it shows.
++
++#ifndef FLUTTER_SHELL_PLATFORM_LINUX_FL_HDR_WAYLAND_H_
++#define FLUTTER_SHELL_PLATFORM_LINUX_FL_HDR_WAYLAND_H_
++
++#include <gdk/gdk.h>
++
++#include <memory>
++#include <mutex>
++#include <string>
++
++#include "flutter/shell/platform/common/mcsm_vulkan_device.h"
++#include "flutter/shell/platform/common/mcsm_vulkan_swapchain.h"
++
++struct wl_compositor;
++struct wl_event_queue;
++struct wl_registry;
++struct wl_subcompositor;
++struct wl_subsurface;
++struct wl_surface;
++
++namespace flutter {
++
++class FlHdrWayland {
++ public:
++  // Null with [why] set when [window] is not on Wayland, the compositor has
++  // no subsurfaces or the swapchain lists no HDR colour space. Call it on
++  // the GTK thread.
++  static std::unique_ptr<FlHdrWayland> Create(McsmVulkanDevice* device,
++                                              GdkWindow* window,
++                                              float paper_white_nits,
++                                              float peak_nits,
++                                              std::string* why);
++  ~FlHdrWayland();
++
++  // Places the subsurface over [window] in its toplevel. GTK thread.
++  void Place(GdkWindow* window);
++
++  // Draws [image] into the swapchain at the image's size. Raster thread.
++  bool Present(const McsmVulkanDevice::Image* image);
++
++  void SetLuminance(float paper_white_nits, float peak_nits);
++
++ private:
++  FlHdrWayland() = default;
++
++  std::mutex mutex_;
++  wl_event_queue* queue_ = nullptr;
++  wl_registry* registry_ = nullptr;
++  wl_compositor* compositor_ = nullptr;
++  wl_subcompositor* subcompositor_ = nullptr;
++  wl_surface* surface_ = nullptr;
++  wl_subsurface* subsurface_ = nullptr;
++  std::unique_ptr<McsmVulkanSwapchain> swapchain_;
++  int x_ = -1;
++  int y_ = -1;
++};
++
++}  // namespace flutter
++
++#endif  // FLUTTER_SHELL_PLATFORM_LINUX_FL_HDR_WAYLAND_H_
+diff --git a/engine/src/flutter/shell/platform/linux/fl_view.cc b/engine/src/flutter/shell/platform/linux/fl_view.cc
+index 43407460958..55fe21c87af 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_view.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_view.cc
+@@ -767,6 +767,15 @@ G_MODULE_EXPORT void fl_view_set_background_color(FlView* self,
+   fl_view_renderer_set_background_color(self->renderer, color);
+ }
+ 
++G_MODULE_EXPORT gboolean fl_view_set_prismarine_hdr(FlView* self,
++                                                    gboolean hdr,
++                                                    gdouble paper_white_nits,
++                                                    gdouble peak_nits) {
++  g_return_val_if_fail(FL_IS_VIEW(self), FALSE);
++  return fl_view_renderer_set_prismarine_hdr(self->renderer, hdr,
++                                             paper_white_nits, peak_nits);
++}
++
+ FlViewAccessible* fl_view_get_accessible(FlView* self) {
+   g_return_val_if_fail(FL_IS_VIEW(self), nullptr);
+   return self->view_accessible;
+diff --git a/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc b/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc
+index 873de5e364e..211c190f117 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_view_renderer.cc
+@@ -266,3 +266,17 @@ void fl_view_renderer_present_layers(FlViewRenderer* self,
+   // Perform the redraw in the GTK thread.
+   g_idle_add(redraw_cb, g_object_ref(self));
+ }
++
++gboolean fl_view_renderer_set_prismarine_hdr(FlViewRenderer* self,
++                                             gboolean hdr,
++                                             gdouble paper_white_nits,
++                                             gdouble peak_nits) {
++  g_return_val_if_fail(FL_IS_VIEW_RENDERER(self), FALSE);
++  if (self->compositor == nullptr || !FL_IS_COMPOSITOR_VULKAN(self->compositor)) {
++    return FALSE;
++  }
++  return fl_compositor_vulkan_set_hdr(
++      FL_COMPOSITOR_VULKAN(self->compositor),
++      gtk_widget_get_window(GTK_WIDGET(self)), hdr, paper_white_nits,
++      peak_nits);
++}
+diff --git a/engine/src/flutter/shell/platform/linux/fl_view_renderer.h b/engine/src/flutter/shell/platform/linux/fl_view_renderer.h
+index 238a9d812c4..e9faf0f24d2 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_view_renderer.h
++++ b/engine/src/flutter/shell/platform/linux/fl_view_renderer.h
+@@ -62,6 +62,23 @@ void fl_view_renderer_present_layers(FlViewRenderer* renderer,
+                                      const FlutterLayer** layers,
+                                      size_t layers_count);
+ 
++/**
++ * fl_view_renderer_set_prismarine_hdr:
++ * @renderer: an #FlViewRenderer.
++ * @hdr: %TRUE for HDR output.
++ * @paper_white_nits: the luminance of 1.0 in the frames.
++ * @peak_nits: the display's peak.
++ *
++ * prismarine: fl_view_set_prismarine_hdr.
++ *
++ * Returns: %FALSE without a realized Vulkan compositor or when HDR cannot
++ * show.
++ */
++gboolean fl_view_renderer_set_prismarine_hdr(FlViewRenderer* renderer,
++                                             gboolean hdr,
++                                             gdouble paper_white_nits,
++                                             gdouble peak_nits);
++
+ G_END_DECLS
+ 
+ #endif  // FLUTTER_SHELL_PLATFORM_LINUX_FL_VIEW_RENDERER_H_
+diff --git a/engine/src/flutter/shell/platform/linux/public/flutter_linux/fl_view.h b/engine/src/flutter/shell/platform/linux/public/flutter_linux/fl_view.h
+index c920c942f93..6f4bd70993b 100644
+--- a/engine/src/flutter/shell/platform/linux/public/flutter_linux/fl_view.h
++++ b/engine/src/flutter/shell/platform/linux/public/flutter_linux/fl_view.h
+@@ -100,6 +100,26 @@ int64_t fl_view_get_id(FlView* view);
+  */
+ void fl_view_set_background_color(FlView* view, const GdkRGBA* color);
+ 
++/**
++ * fl_view_set_prismarine_hdr:
++ * @view: an #FlView.
++ * @hdr: %TRUE for HDR output.
++ * @paper_white_nits: the luminance of 1.0 in the frames, which are in
++ * extended sRGB.
++ * @peak_nits: the display's peak for its HDR metadata.
++ *
++ * prismarine: HDR output of a realized view that renders with Vulkan, on
++ * Wayland under a compositor that lets the swapchain take an HDR colour
++ * space. A call with HDR on again updates the luminances.
++ *
++ * Returns: %FALSE when HDR cannot show, with a log line that gives the
++ * reason. The view then stays SDR.
++ */
++gboolean fl_view_set_prismarine_hdr(FlView* view,
++                                    gboolean hdr,
++                                    gdouble paper_white_nits,
++                                    gdouble peak_nits);
++
+ G_END_DECLS
+ 
+ #endif  // FLUTTER_SHELL_PLATFORM_LINUX_PUBLIC_FLUTTER_LINUX_FL_VIEW_H_
+-- 
+2.54.0 (Apple Git-157)
+

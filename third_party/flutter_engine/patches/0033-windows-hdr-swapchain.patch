@@ -1,0 +1,1240 @@
+From 81d736bd9040be58963625a4c102874a3a4a2d49 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Tue, 1 Dec 2026 09:59:10 +0100
+Subject: [PATCH] windows (prismarine): FlutterDesktopViewSetPrismarineHdr
+ renders into R16G16B16A16_SFLOAT backing stores and presents them through an
+ scRGB or HDR10 swapchain with a conversion draw and the display's HDR
+ metadata
+
+The Vulkan swapchain copied BGRA8 backing stores into a BGRA8 swapchain, which clips a game's values above SDR white. In HDR mode the instance's VK_EXT_swapchain_colorspace offers R16G16B16A16_SFLOAT in extended sRGB linear (scRGB) or A2B10G10R10 under ST2084 (HDR10). The present then draws the backing store in extended sRGB, 1.0 at paper white, decoded to linear and scaled by paper white over 80 nits, in BT.2020 under the PQ curve for HDR10, with precompiled SPIR-V. The embedder's render target cache is keyed by size only, so the Windows compositor asks for a backing store every frame and the device keeps released ones for reuse. A display without an HDR colour space stays SDR with a log line. With HDR off the copy path and the backing stores of the stock engine stay.
+---
+ .../platform/common/mcsm_vulkan_device.cc     | 103 +++-
+ .../platform/common/mcsm_vulkan_device.h      |  19 +
+ .../platform/common/mcsm_vulkan_present.frag  |  35 ++
+ .../platform/common/mcsm_vulkan_present.vert  |   6 +
+ .../common/mcsm_vulkan_present_spirv.h        | 158 ++++++
+ .../platform/common/mcsm_vulkan_swapchain.cc  | 482 +++++++++++++++++-
+ .../platform/common/mcsm_vulkan_swapchain.h   |  44 +-
+ .../shell/platform/windows/flutter_windows.cc |  13 +
+ .../windows/flutter_windows_engine.cc         |   4 +
+ .../platform/windows/flutter_windows_view.cc  |  24 +
+ .../platform/windows/flutter_windows_view.h   |   4 +
+ .../platform/windows/public/flutter_windows.h |  19 +
+ 12 files changed, 876 insertions(+), 35 deletions(-)
+ create mode 100644 engine/src/flutter/shell/platform/common/mcsm_vulkan_present.frag
+ create mode 100644 engine/src/flutter/shell/platform/common/mcsm_vulkan_present.vert
+ create mode 100644 engine/src/flutter/shell/platform/common/mcsm_vulkan_present_spirv.h
+
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
+index 4739e766030..468e2693a59 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
+@@ -272,6 +272,11 @@ bool McsmVulkanDevice::Init(const Options& options, std::string* error) {
+     *error = "no window-system surface extension";
+     return false;
+   }
++  // prismarine: the HDR colour spaces of a swapchain.
++  if (HasExtension(instance_exts, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME)) {
++    instance_extensions_.push_back(VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
++    swapchain_colorspace_ = true;
++  }
+   for (const auto& e : instance_extensions_) {
+     instance_extension_ptrs_.push_back(e.c_str());
+   }
+@@ -410,6 +415,11 @@ bool McsmVulkanDevice::Init(const Options& options, std::string* error) {
+       properties_ = props;
+       device_extensions_.clear();
+       device_extensions_.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
++      // prismarine, optional: the display's luminance for an HDR swapchain.
++      hdr_metadata_ = HasExtension(exts, VK_EXT_HDR_METADATA_EXTENSION_NAME);
++      if (hdr_metadata_) {
++        device_extensions_.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
++      }
+       // mcsm9, optional: per-instance step rates above one.
+       if (HasExtension(exts, VK_EXT_VERTEX_ATTRIBUTE_DIVISOR_EXTENSION_NAME)) {
+         device_extensions_.push_back(
+@@ -641,6 +651,11 @@ McsmVulkanDevice::~McsmVulkanDevice() {
+       std::scoped_lock lock(queue_mutex_);
+       procs_->DeviceWaitIdle(device_);
+     }
++    for (Image* image : free_images_) {
++      procs_->DestroyImage(device_, image->image, nullptr);
++      procs_->FreeMemory(device_, image->memory, nullptr);
++      delete image;
++    }
+     if (readback_map_ != nullptr) {
+       procs_->UnmapMemory(device_, readback_memory_);
+     }
+@@ -763,13 +778,51 @@ uint32_t McsmVulkanDevice::FindMemoryType(uint32_t bits,
+ bool McsmVulkanDevice::CreateBackingStore(
+     const FlutterBackingStoreConfig& config,
+     FlutterBackingStore* out) {
+-  auto* image = new Image();
+-  image->device = this;
+-  image->width = static_cast<uint32_t>(config.size.width);
+-  image->height = static_cast<uint32_t>(config.size.height);
++  const auto width = static_cast<uint32_t>(config.size.width);
++  const auto height = static_cast<uint32_t>(config.size.height);
++  const VkFormat format = backing_format_;
++  Image* image = nullptr;
++  {
++    std::scoped_lock lock(free_mutex_);
++    for (auto it = free_images_.begin(); it != free_images_.end(); ++it) {
++      if ((*it)->width == width && (*it)->height == height &&
++          (*it)->format == format) {
++        image = *it;
++        free_images_.erase(it);
++        break;
++      }
++    }
++  }
++  if (image != nullptr) {
++    image->refs = 2;
++  } else {
++    image = new Image();
++    image->device = this;
++    image->width = width;
++    image->height = height;
++    image->format = format;
++    if (!MakeImage(image)) {
++      delete image;
++      return false;
++    }
++  }
++  out->struct_size = sizeof(FlutterBackingStore);
++  out->type = kFlutterBackingStoreTypeVulkan;
++  out->user_data = image;
++  out->vulkan.struct_size = sizeof(FlutterVulkanBackingStore);
++  out->vulkan.image = &image->flutter_image;
++  out->vulkan.user_data = image;
++  out->vulkan.destruction_callback = [](void* user_data) {
++    auto* img = static_cast<Image*>(user_data);
++    img->device->ReleaseImage(img);
++  };
++  return true;
++}
++
++bool McsmVulkanDevice::MakeImage(Image* image) {
+   VkImageCreateInfo info = {VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
+   info.imageType = VK_IMAGE_TYPE_2D;
+-  info.format = VK_FORMAT_B8G8R8A8_UNORM;
++  info.format = image->format;
+   info.extent = {image->width, image->height, 1};
+   info.mipLevels = 1;
+   info.arrayLayers = 1;
+@@ -782,7 +835,6 @@ bool McsmVulkanDevice::CreateBackingStore(
+   info.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+   if (procs_->CreateImage(device_, &info, nullptr, &image->image) !=
+       VK_SUCCESS) {
+-    delete image;
+     return false;
+   }
+   VkMemoryRequirements req;
+@@ -800,23 +852,11 @@ bool McsmVulkanDevice::CreateBackingStore(
+       procs_->FreeMemory(device_, image->memory, nullptr);
+     }
+     procs_->DestroyImage(device_, image->image, nullptr);
+-    delete image;
+     return false;
+   }
+   image->flutter_image.struct_size = sizeof(FlutterVulkanImage);
+   image->flutter_image.image = reinterpret_cast<uint64_t>(image->image);
+-  image->flutter_image.format = VK_FORMAT_B8G8R8A8_UNORM;
+-
+-  out->struct_size = sizeof(FlutterBackingStore);
+-  out->type = kFlutterBackingStoreTypeVulkan;
+-  out->user_data = image;
+-  out->vulkan.struct_size = sizeof(FlutterVulkanBackingStore);
+-  out->vulkan.image = &image->flutter_image;
+-  out->vulkan.user_data = image;
+-  out->vulkan.destruction_callback = [](void* user_data) {
+-    auto* img = static_cast<Image*>(user_data);
+-    img->device->ReleaseImage(img);
+-  };
++  image->flutter_image.format = image->format;
+   return true;
+ }
+ 
+@@ -832,6 +872,31 @@ void McsmVulkanDevice::ReleaseImage(Image* image) {
+   if (image->refs.fetch_sub(1) != 1) {
+     return;
+   }
++  {
++    // The queue orders the next frame's use of a kept image after this
++    // one's.
++    std::scoped_lock lock(free_mutex_);
++    if (image->format == backing_format_ && free_images_.size() < 4) {
++      free_images_.push_back(image);
++      return;
++    }
++  }
++  DestroyImage(image);
++}
++
++void McsmVulkanDevice::SetBackingFormat(VkFormat format) {
++  backing_format_ = format;
++  std::vector<Image*> stale;
++  {
++    std::scoped_lock lock(free_mutex_);
++    stale.swap(free_images_);
++  }
++  for (Image* image : stale) {
++    DestroyImage(image);
++  }
++}
++
++void McsmVulkanDevice::DestroyImage(Image* image) {
+   {
+     // The engine waited for its own work on the image; ours is synchronous.
+     std::scoped_lock lock(queue_mutex_);
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
+index 750725ac96b..b4d2a0544be 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
+@@ -49,6 +49,7 @@ class McsmVulkanDevice {
+     FlutterVulkanImage flutter_image = {};
+     uint32_t width = 0;
+     uint32_t height = 0;
++    VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+     std::atomic<int> refs{2};
+   };
+ 
+@@ -79,6 +80,16 @@ class McsmVulkanDevice {
+   // row, restoring the layout. Blocks until the copy is done.
+   bool ReadImage(Image* image, uint8_t* out, size_t row_bytes);
+ 
++  // prismarine: the format of the backing stores made from now on,
++  // B8G8R8A8_UNORM by default and R16G16B16A16_SFLOAT for HDR. A released
++  // backing store of the current format and size is kept for the next one.
++  void SetBackingFormat(VkFormat format);
++  VkFormat backing_format() const { return backing_format_; }
++  // Whether the instance has VK_EXT_swapchain_colorspace and the device
++  // VK_EXT_hdr_metadata.
++  bool swapchain_colorspace() const { return swapchain_colorspace_; }
++  bool hdr_metadata() const { return hdr_metadata_; }
++
+   VkInstance instance() const { return instance_; }
+   VkPhysicalDevice physical_device() const { return physical_device_; }
+   VkDevice device() const { return device_; }
+@@ -111,6 +122,9 @@ class McsmVulkanDevice {
+   McsmVulkanDevice() = default;
+   bool Init(const Options& options, std::string* error);
+   void ReleaseImage(Image* image);
++  void DestroyImage(Image* image);
++  // Creates [image]'s VkImage and memory at its size and format.
++  bool MakeImage(Image* image);
+   uint32_t FindMemoryType(uint32_t bits, VkMemoryPropertyFlags flags) const;
+   bool EnsureReadback(size_t bytes);
+ 
+@@ -125,6 +139,11 @@ class McsmVulkanDevice {
+   bool multi_viewport_ = false;
+   bool viewport_index_ = false;
+   bool external_fd_ = false;
++  bool swapchain_colorspace_ = false;
++  bool hdr_metadata_ = false;
++  std::atomic<VkFormat> backing_format_{VK_FORMAT_B8G8R8A8_UNORM};
++  std::mutex free_mutex_;
++  std::vector<Image*> free_images_;
+   std::array<uint8_t, 16> device_uuid_ = {};
+   VkPhysicalDeviceProperties properties_ = {};
+   VkPhysicalDeviceMemoryProperties memory_properties_ = {};
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_present.frag b/engine/src/flutter/shell/platform/common/mcsm_vulkan_present.frag
+new file mode 100644
+index 00000000000..a1500db892b
+--- /dev/null
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_present.frag
+@@ -0,0 +1,35 @@
++#version 450
++// Converts a backing store in extended sRGB, 1.0 at paper white, for an HDR
++// swapchain. scRGB takes linear values with 1.0 at 80 nits. HDR10 takes
++// BT.2020 primaries under the PQ curve, 1.0 at 10,000 nits.
++layout(set = 0, binding = 0) uniform sampler2D src;
++layout(push_constant) uniform Params {
++  // Paper white over 80 nits.
++  float scale;
++  // 1 for HDR10, 0 for scRGB.
++  float hdr10;
++} params;
++layout(location = 0) out vec4 color;
++
++vec3 decode(vec3 c) {
++  vec3 a = abs(c);
++  vec3 lin = mix(a / 12.92, pow((a + 0.055) / 1.055, vec3(2.4)),
++                 step(vec3(0.04045), a));
++  return sign(c) * lin;
++}
++
++void main() {
++  vec4 c = texelFetch(src, ivec2(gl_FragCoord.xy), 0);
++  vec3 l = decode(c.rgb) * params.scale;
++  if (params.hdr10 > 0.5) {
++    const mat3 to2020 = mat3(0.6274040, 0.0690970, 0.0163916,
++                             0.3292820, 0.9195400, 0.0880132,
++                             0.0433136, 0.0113612, 0.8955950);
++    vec3 n = clamp(to2020 * l * (80.0 / 10000.0), 0.0, 1.0);
++    vec3 p = pow(n, vec3(0.1593017578125));
++    color = vec4(pow((0.8359375 + 18.8515625 * p) / (1.0 + 18.6875 * p),
++                     vec3(78.84375)), 1.0);
++  } else {
++    color = vec4(l, 1.0);
++  }
++}
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_present.vert b/engine/src/flutter/shell/platform/common/mcsm_vulkan_present.vert
+new file mode 100644
+index 00000000000..142bbc837c4
+--- /dev/null
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_present.vert
+@@ -0,0 +1,6 @@
++#version 450
++// One triangle over the whole target.
++void main() {
++  vec2 p = vec2((gl_VertexIndex << 1) & 2, gl_VertexIndex & 2);
++  gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0);
++}
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_present_spirv.h b/engine/src/flutter/shell/platform/common/mcsm_vulkan_present_spirv.h
+new file mode 100644
+index 00000000000..a87104009dd
+--- /dev/null
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_present_spirv.h
+@@ -0,0 +1,158 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// prismarine: the SPIR-V of mcsm_vulkan_present.vert and .frag, made by the
++// engine's glslang_validator with -V --target-env vulkan1.1. Compile them
++// again after a change of either source.
++
++#ifndef FLUTTER_SHELL_PLATFORM_COMMON_MCSM_VULKAN_PRESENT_SPIRV_H_
++#define FLUTTER_SHELL_PLATFORM_COMMON_MCSM_VULKAN_PRESENT_SPIRV_H_
++
++#include <cstdint>
++
++namespace flutter {
++
++inline constexpr uint32_t kPresentVertSpirv[] = {
++	0x07230203,0x00010300,0x0008000b,0x0000002b,0x00000000,0x00020011,0x00000001,0x0006000b,
++	0x00000001,0x4c534c47,0x6474732e,0x3035342e,0x00000000,0x0003000e,0x00000000,0x00000001,
++	0x0007000f,0x00000000,0x00000004,0x6e69616d,0x00000000,0x0000000c,0x0000001d,0x00030003,
++	0x00000002,0x000001c2,0x00040005,0x00000004,0x6e69616d,0x00000000,0x00030005,0x00000009,
++	0x00000070,0x00060005,0x0000000c,0x565f6c67,0x65747265,0x646e4978,0x00007865,0x00060005,
++	0x0000001b,0x505f6c67,0x65567265,0x78657472,0x00000000,0x00060006,0x0000001b,0x00000000,
++	0x505f6c67,0x7469736f,0x006e6f69,0x00070006,0x0000001b,0x00000001,0x505f6c67,0x746e696f,
++	0x657a6953,0x00000000,0x00070006,0x0000001b,0x00000002,0x435f6c67,0x4470696c,0x61747369,
++	0x0065636e,0x00070006,0x0000001b,0x00000003,0x435f6c67,0x446c6c75,0x61747369,0x0065636e,
++	0x00030005,0x0000001d,0x00000000,0x00040047,0x0000000c,0x0000000b,0x0000002a,0x00030047,
++	0x0000001b,0x00000002,0x00050048,0x0000001b,0x00000000,0x0000000b,0x00000000,0x00050048,
++	0x0000001b,0x00000001,0x0000000b,0x00000001,0x00050048,0x0000001b,0x00000002,0x0000000b,
++	0x00000003,0x00050048,0x0000001b,0x00000003,0x0000000b,0x00000004,0x00020013,0x00000002,
++	0x00030021,0x00000003,0x00000002,0x00030016,0x00000006,0x00000020,0x00040017,0x00000007,
++	0x00000006,0x00000002,0x00040020,0x00000008,0x00000007,0x00000007,0x00040015,0x0000000a,
++	0x00000020,0x00000001,0x00040020,0x0000000b,0x00000001,0x0000000a,0x0004003b,0x0000000b,
++	0x0000000c,0x00000001,0x0004002b,0x0000000a,0x0000000e,0x00000001,0x0004002b,0x0000000a,
++	0x00000010,0x00000002,0x00040017,0x00000017,0x00000006,0x00000004,0x00040015,0x00000018,
++	0x00000020,0x00000000,0x0004002b,0x00000018,0x00000019,0x00000001,0x0004001c,0x0000001a,
++	0x00000006,0x00000019,0x0006001e,0x0000001b,0x00000017,0x00000006,0x0000001a,0x0000001a,
++	0x00040020,0x0000001c,0x00000003,0x0000001b,0x0004003b,0x0000001c,0x0000001d,0x00000003,
++	0x0004002b,0x0000000a,0x0000001e,0x00000000,0x0004002b,0x00000006,0x00000020,0x40000000,
++	0x0004002b,0x00000006,0x00000022,0x3f800000,0x0004002b,0x00000006,0x00000025,0x00000000,
++	0x00040020,0x00000029,0x00000003,0x00000017,0x00050036,0x00000002,0x00000004,0x00000000,
++	0x00000003,0x000200f8,0x00000005,0x0004003b,0x00000008,0x00000009,0x00000007,0x0004003d,
++	0x0000000a,0x0000000d,0x0000000c,0x000500c4,0x0000000a,0x0000000f,0x0000000d,0x0000000e,
++	0x000500c7,0x0000000a,0x00000011,0x0000000f,0x00000010,0x0004006f,0x00000006,0x00000012,
++	0x00000011,0x0004003d,0x0000000a,0x00000013,0x0000000c,0x000500c7,0x0000000a,0x00000014,
++	0x00000013,0x00000010,0x0004006f,0x00000006,0x00000015,0x00000014,0x00050050,0x00000007,
++	0x00000016,0x00000012,0x00000015,0x0003003e,0x00000009,0x00000016,0x0004003d,0x00000007,
++	0x0000001f,0x00000009,0x0005008e,0x00000007,0x00000021,0x0000001f,0x00000020,0x00050050,
++	0x00000007,0x00000023,0x00000022,0x00000022,0x00050083,0x00000007,0x00000024,0x00000021,
++	0x00000023,0x00050051,0x00000006,0x00000026,0x00000024,0x00000000,0x00050051,0x00000006,
++	0x00000027,0x00000024,0x00000001,0x00070050,0x00000017,0x00000028,0x00000026,0x00000027,
++	0x00000025,0x00000022,0x00050041,0x00000029,0x0000002a,0x0000001d,0x0000001e,0x0003003e,
++	0x0000002a,0x00000028,0x000100fd,0x00010038
++};
++
++inline constexpr uint32_t kPresentFragSpirv[] = {
++	0x07230203,0x00010300,0x0008000b,0x00000089,0x00000000,0x00020011,0x00000001,0x0006000b,
++	0x00000001,0x4c534c47,0x6474732e,0x3035342e,0x00000000,0x0003000e,0x00000000,0x00000001,
++	0x0007000f,0x00000004,0x00000004,0x6e69616d,0x00000000,0x00000033,0x0000006f,0x00030010,
++	0x00000004,0x00000007,0x00030003,0x00000002,0x000001c2,0x00040005,0x00000004,0x6e69616d,
++	0x00000000,0x00050005,0x0000000b,0x6f636564,0x76286564,0x003b3366,0x00030005,0x0000000a,
++	0x00000063,0x00030005,0x0000000d,0x00000061,0x00030005,0x00000010,0x006e696c,0x00030005,
++	0x0000002c,0x00000063,0x00030005,0x00000030,0x00637273,0x00060005,0x00000033,0x465f6c67,
++	0x43676172,0x64726f6f,0x00000000,0x00030005,0x0000003d,0x0000006c,0x00040005,0x0000003e,
++	0x61726170,0x0000006d,0x00040005,0x00000042,0x61726150,0x0000736d,0x00050006,0x00000042,
++	0x00000000,0x6c616373,0x00000065,0x00050006,0x00000042,0x00000001,0x31726468,0x00000030,
++	0x00040005,0x00000044,0x61726170,0x0000736d,0x00030005,0x00000051,0x0000006e,0x00030005,
++	0x00000069,0x00000070,0x00040005,0x0000006f,0x6f6c6f63,0x00000072,0x00040047,0x00000030,
++	0x00000021,0x00000000,0x00040047,0x00000030,0x00000022,0x00000000,0x00040047,0x00000033,
++	0x0000000b,0x0000000f,0x00030047,0x00000042,0x00000002,0x00050048,0x00000042,0x00000000,
++	0x00000023,0x00000000,0x00050048,0x00000042,0x00000001,0x00000023,0x00000004,0x00040047,
++	0x0000006f,0x0000001e,0x00000000,0x00020013,0x00000002,0x00030021,0x00000003,0x00000002,
++	0x00030016,0x00000006,0x00000020,0x00040017,0x00000007,0x00000006,0x00000003,0x00040020,
++	0x00000008,0x00000007,0x00000007,0x00040021,0x00000009,0x00000007,0x00000008,0x0004002b,
++	0x00000006,0x00000012,0x414eb852,0x0004002b,0x00000006,0x00000016,0x3d6147ae,0x0004002b,
++	0x00000006,0x00000019,0x3f870a3d,0x0004002b,0x00000006,0x0000001c,0x4019999a,0x0006002c,
++	0x00000007,0x0000001d,0x0000001c,0x0000001c,0x0000001c,0x0004002b,0x00000006,0x0000001f,
++	0x3d25aee6,0x0006002c,0x00000007,0x00000020,0x0000001f,0x0000001f,0x0000001f,0x00040017,
++	0x0000002a,0x00000006,0x00000004,0x00040020,0x0000002b,0x00000007,0x0000002a,0x00090019,
++	0x0000002d,0x00000006,0x00000001,0x00000000,0x00000000,0x00000000,0x00000001,0x00000000,
++	0x0003001b,0x0000002e,0x0000002d,0x00040020,0x0000002f,0x00000000,0x0000002e,0x0004003b,
++	0x0000002f,0x00000030,0x00000000,0x00040020,0x00000032,0x00000001,0x0000002a,0x0004003b,
++	0x00000032,0x00000033,0x00000001,0x00040017,0x00000034,0x00000006,0x00000002,0x00040015,
++	0x00000037,0x00000020,0x00000001,0x00040017,0x00000038,0x00000037,0x00000002,0x0004002b,
++	0x00000037,0x0000003a,0x00000000,0x0004001e,0x00000042,0x00000006,0x00000006,0x00040020,
++	0x00000043,0x00000009,0x00000042,0x0004003b,0x00000043,0x00000044,0x00000009,0x00040020,
++	0x00000045,0x00000009,0x00000006,0x0004002b,0x00000037,0x00000049,0x00000001,0x0004002b,
++	0x00000006,0x0000004c,0x3f000000,0x00020014,0x0000004d,0x00040018,0x00000052,0x00000007,
++	0x00000003,0x0004002b,0x00000006,0x00000053,0x3f209d8c,0x0004002b,0x00000006,0x00000054,
++	0x3d8d82ba,0x0004002b,0x00000006,0x00000055,0x3c8647ad,0x0006002c,0x00000007,0x00000056,
++	0x00000053,0x00000054,0x00000055,0x0004002b,0x00000006,0x00000057,0x3ea897a6,0x0004002b,
++	0x00000006,0x00000058,0x3f6b66f9,0x0004002b,0x00000006,0x00000059,0x3db44044,0x0006002c,
++	0x00000007,0x0000005a,0x00000057,0x00000058,0x00000059,0x0004002b,0x00000006,0x0000005b,
++	0x3d31699a,0x0004002b,0x00000006,0x0000005c,0x3c3a2454,0x0004002b,0x00000006,0x0000005d,
++	0x3f6545b7,0x0006002c,0x00000007,0x0000005e,0x0000005b,0x0000005c,0x0000005d,0x0006002c,
++	0x00000052,0x0000005f,0x00000056,0x0000005a,0x0000005e,0x0004002b,0x00000006,0x00000062,
++	0x3c03126f,0x0004002b,0x00000006,0x00000064,0x00000000,0x0004002b,0x00000006,0x00000065,
++	0x3f800000,0x0004002b,0x00000006,0x0000006b,0x3e232000,0x0006002c,0x00000007,0x0000006c,
++	0x0000006b,0x0000006b,0x0000006b,0x00040020,0x0000006e,0x00000003,0x0000002a,0x0004003b,
++	0x0000006e,0x0000006f,0x00000003,0x0004002b,0x00000006,0x00000070,0x3f560000,0x0004002b,
++	0x00000006,0x00000071,0x4196d000,0x0004002b,0x00000006,0x00000076,0x41958000,0x0004002b,
++	0x00000006,0x0000007c,0x429db000,0x0006002c,0x00000007,0x0000007d,0x0000007c,0x0000007c,
++	0x0000007c,0x00050036,0x00000002,0x00000004,0x00000000,0x00000003,0x000200f8,0x00000005,
++	0x0004003b,0x0000002b,0x0000002c,0x00000007,0x0004003b,0x00000008,0x0000003d,0x00000007,
++	0x0004003b,0x00000008,0x0000003e,0x00000007,0x0004003b,0x00000008,0x00000051,0x00000007,
++	0x0004003b,0x00000008,0x00000069,0x00000007,0x0004003d,0x0000002e,0x00000031,0x00000030,
++	0x0004003d,0x0000002a,0x00000035,0x00000033,0x0007004f,0x00000034,0x00000036,0x00000035,
++	0x00000035,0x00000000,0x00000001,0x0004006e,0x00000038,0x00000039,0x00000036,0x00040064,
++	0x0000002d,0x0000003b,0x00000031,0x0007005f,0x0000002a,0x0000003c,0x0000003b,0x00000039,
++	0x00000002,0x0000003a,0x0003003e,0x0000002c,0x0000003c,0x0004003d,0x0000002a,0x0000003f,
++	0x0000002c,0x0008004f,0x00000007,0x00000040,0x0000003f,0x0000003f,0x00000000,0x00000001,
++	0x00000002,0x0003003e,0x0000003e,0x00000040,0x00050039,0x00000007,0x00000041,0x0000000b,
++	0x0000003e,0x00050041,0x00000045,0x00000046,0x00000044,0x0000003a,0x0004003d,0x00000006,
++	0x00000047,0x00000046,0x0005008e,0x00000007,0x00000048,0x00000041,0x00000047,0x0003003e,
++	0x0000003d,0x00000048,0x00050041,0x00000045,0x0000004a,0x00000044,0x00000049,0x0004003d,
++	0x00000006,0x0000004b,0x0000004a,0x000500ba,0x0000004d,0x0000004e,0x0000004b,0x0000004c,
++	0x000300f7,0x00000050,0x00000000,0x000400fa,0x0000004e,0x0000004f,0x00000083,0x000200f8,
++	0x0000004f,0x0004003d,0x00000007,0x00000060,0x0000003d,0x00050091,0x00000007,0x00000061,
++	0x0000005f,0x00000060,0x0005008e,0x00000007,0x00000063,0x00000061,0x00000062,0x00060050,
++	0x00000007,0x00000066,0x00000064,0x00000064,0x00000064,0x00060050,0x00000007,0x00000067,
++	0x00000065,0x00000065,0x00000065,0x0008000c,0x00000007,0x00000068,0x00000001,0x0000002b,
++	0x00000063,0x00000066,0x00000067,0x0003003e,0x00000051,0x00000068,0x0004003d,0x00000007,
++	0x0000006a,0x00000051,0x0007000c,0x00000007,0x0000006d,0x00000001,0x0000001a,0x0000006a,
++	0x0000006c,0x0003003e,0x00000069,0x0000006d,0x0004003d,0x00000007,0x00000072,0x00000069,
++	0x0005008e,0x00000007,0x00000073,0x00000072,0x00000071,0x00060050,0x00000007,0x00000074,
++	0x00000070,0x00000070,0x00000070,0x00050081,0x00000007,0x00000075,0x00000074,0x00000073,
++	0x0004003d,0x00000007,0x00000077,0x00000069,0x0005008e,0x00000007,0x00000078,0x00000077,
++	0x00000076,0x00060050,0x00000007,0x00000079,0x00000065,0x00000065,0x00000065,0x00050081,
++	0x00000007,0x0000007a,0x00000079,0x00000078,0x00050088,0x00000007,0x0000007b,0x00000075,
++	0x0000007a,0x0007000c,0x00000007,0x0000007e,0x00000001,0x0000001a,0x0000007b,0x0000007d,
++	0x00050051,0x00000006,0x0000007f,0x0000007e,0x00000000,0x00050051,0x00000006,0x00000080,
++	0x0000007e,0x00000001,0x00050051,0x00000006,0x00000081,0x0000007e,0x00000002,0x00070050,
++	0x0000002a,0x00000082,0x0000007f,0x00000080,0x00000081,0x00000065,0x0003003e,0x0000006f,
++	0x00000082,0x000200f9,0x00000050,0x000200f8,0x00000083,0x0004003d,0x00000007,0x00000084,
++	0x0000003d,0x00050051,0x00000006,0x00000085,0x00000084,0x00000000,0x00050051,0x00000006,
++	0x00000086,0x00000084,0x00000001,0x00050051,0x00000006,0x00000087,0x00000084,0x00000002,
++	0x00070050,0x0000002a,0x00000088,0x00000085,0x00000086,0x00000087,0x00000065,0x0003003e,
++	0x0000006f,0x00000088,0x000200f9,0x00000050,0x000200f8,0x00000050,0x000100fd,0x00010038,
++	0x00050036,0x00000007,0x0000000b,0x00000000,0x00000009,0x00030037,0x00000008,0x0000000a,
++	0x000200f8,0x0000000c,0x0004003b,0x00000008,0x0000000d,0x00000007,0x0004003b,0x00000008,
++	0x00000010,0x00000007,0x0004003d,0x00000007,0x0000000e,0x0000000a,0x0006000c,0x00000007,
++	0x0000000f,0x00000001,0x00000004,0x0000000e,0x0003003e,0x0000000d,0x0000000f,0x0004003d,
++	0x00000007,0x00000011,0x0000000d,0x00060050,0x00000007,0x00000013,0x00000012,0x00000012,
++	0x00000012,0x00050088,0x00000007,0x00000014,0x00000011,0x00000013,0x0004003d,0x00000007,
++	0x00000015,0x0000000d,0x00060050,0x00000007,0x00000017,0x00000016,0x00000016,0x00000016,
++	0x00050081,0x00000007,0x00000018,0x00000015,0x00000017,0x00060050,0x00000007,0x0000001a,
++	0x00000019,0x00000019,0x00000019,0x00050088,0x00000007,0x0000001b,0x00000018,0x0000001a,
++	0x0007000c,0x00000007,0x0000001e,0x00000001,0x0000001a,0x0000001b,0x0000001d,0x0004003d,
++	0x00000007,0x00000021,0x0000000d,0x0007000c,0x00000007,0x00000022,0x00000001,0x00000030,
++	0x00000020,0x00000021,0x0008000c,0x00000007,0x00000023,0x00000001,0x0000002e,0x00000014,
++	0x0000001e,0x00000022,0x0003003e,0x00000010,0x00000023,0x0004003d,0x00000007,0x00000024,
++	0x0000000a,0x0006000c,0x00000007,0x00000025,0x00000001,0x00000006,0x00000024,0x0004003d,
++	0x00000007,0x00000026,0x00000010,0x00050085,0x00000007,0x00000027,0x00000025,0x00000026,
++	0x000200fe,0x00000027,0x00010038
++};
++
++}  // namespace flutter
++
++#endif  // FLUTTER_SHELL_PLATFORM_COMMON_MCSM_VULKAN_PRESENT_SPIRV_H_
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.cc b/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.cc
+index 9c89c08fe9e..bb227f7553c 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.cc
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.cc
+@@ -7,6 +7,7 @@
+ #include <algorithm>
+ 
+ #include "flutter/fml/logging.h"
++#include "flutter/shell/platform/common/mcsm_vulkan_present_spirv.h"
+ 
+ namespace flutter {
+ 
+@@ -39,6 +40,36 @@ struct McsmVulkanSwapchain::Procs {
+   PFN_vkResetFences ResetFences = nullptr;
+   PFN_vkCreateSemaphore CreateSemaphore = nullptr;
+   PFN_vkDestroySemaphore DestroySemaphore = nullptr;
++  // prismarine: the HDR draw.
++  PFN_vkCreateImageView CreateImageView = nullptr;
++  PFN_vkDestroyImageView DestroyImageView = nullptr;
++  PFN_vkCreateFramebuffer CreateFramebuffer = nullptr;
++  PFN_vkDestroyFramebuffer DestroyFramebuffer = nullptr;
++  PFN_vkCreateRenderPass CreateRenderPass = nullptr;
++  PFN_vkDestroyRenderPass DestroyRenderPass = nullptr;
++  PFN_vkCreateShaderModule CreateShaderModule = nullptr;
++  PFN_vkDestroyShaderModule DestroyShaderModule = nullptr;
++  PFN_vkCreateDescriptorSetLayout CreateDescriptorSetLayout = nullptr;
++  PFN_vkDestroyDescriptorSetLayout DestroyDescriptorSetLayout = nullptr;
++  PFN_vkCreatePipelineLayout CreatePipelineLayout = nullptr;
++  PFN_vkDestroyPipelineLayout DestroyPipelineLayout = nullptr;
++  PFN_vkCreateGraphicsPipelines CreateGraphicsPipelines = nullptr;
++  PFN_vkDestroyPipeline DestroyPipeline = nullptr;
++  PFN_vkCreateDescriptorPool CreateDescriptorPool = nullptr;
++  PFN_vkDestroyDescriptorPool DestroyDescriptorPool = nullptr;
++  PFN_vkAllocateDescriptorSets AllocateDescriptorSets = nullptr;
++  PFN_vkUpdateDescriptorSets UpdateDescriptorSets = nullptr;
++  PFN_vkCreateSampler CreateSampler = nullptr;
++  PFN_vkDestroySampler DestroySampler = nullptr;
++  PFN_vkCmdBeginRenderPass CmdBeginRenderPass = nullptr;
++  PFN_vkCmdEndRenderPass CmdEndRenderPass = nullptr;
++  PFN_vkCmdBindPipeline CmdBindPipeline = nullptr;
++  PFN_vkCmdBindDescriptorSets CmdBindDescriptorSets = nullptr;
++  PFN_vkCmdPushConstants CmdPushConstants = nullptr;
++  PFN_vkCmdSetViewport CmdSetViewport = nullptr;
++  PFN_vkCmdSetScissor CmdSetScissor = nullptr;
++  PFN_vkCmdDraw CmdDraw = nullptr;
++  PFN_vkSetHdrMetadataEXT SetHdrMetadataEXT = nullptr;
+   // One render-finished semaphore per swapchain image.
+   std::vector<VkSemaphore> rendered;
+ };
+@@ -87,6 +118,37 @@ std::unique_ptr<McsmVulkanSwapchain> McsmVulkanSwapchain::Create(
+   MCSM_D(ResetFences, ResetFences);
+   MCSM_D(CreateSemaphore, CreateSemaphore);
+   MCSM_D(DestroySemaphore, DestroySemaphore);
++  MCSM_D(CreateImageView, CreateImageView);
++  MCSM_D(DestroyImageView, DestroyImageView);
++  MCSM_D(CreateFramebuffer, CreateFramebuffer);
++  MCSM_D(DestroyFramebuffer, DestroyFramebuffer);
++  MCSM_D(CreateRenderPass, CreateRenderPass);
++  MCSM_D(DestroyRenderPass, DestroyRenderPass);
++  MCSM_D(CreateShaderModule, CreateShaderModule);
++  MCSM_D(DestroyShaderModule, DestroyShaderModule);
++  MCSM_D(CreateDescriptorSetLayout, CreateDescriptorSetLayout);
++  MCSM_D(DestroyDescriptorSetLayout, DestroyDescriptorSetLayout);
++  MCSM_D(CreatePipelineLayout, CreatePipelineLayout);
++  MCSM_D(DestroyPipelineLayout, DestroyPipelineLayout);
++  MCSM_D(CreateGraphicsPipelines, CreateGraphicsPipelines);
++  MCSM_D(DestroyPipeline, DestroyPipeline);
++  MCSM_D(CreateDescriptorPool, CreateDescriptorPool);
++  MCSM_D(DestroyDescriptorPool, DestroyDescriptorPool);
++  MCSM_D(AllocateDescriptorSets, AllocateDescriptorSets);
++  MCSM_D(UpdateDescriptorSets, UpdateDescriptorSets);
++  MCSM_D(CreateSampler, CreateSampler);
++  MCSM_D(DestroySampler, DestroySampler);
++  MCSM_D(CmdBeginRenderPass, CmdBeginRenderPass);
++  MCSM_D(CmdEndRenderPass, CmdEndRenderPass);
++  MCSM_D(CmdBindPipeline, CmdBindPipeline);
++  MCSM_D(CmdBindDescriptorSets, CmdBindDescriptorSets);
++  MCSM_D(CmdPushConstants, CmdPushConstants);
++  MCSM_D(CmdSetViewport, CmdSetViewport);
++  MCSM_D(CmdSetScissor, CmdSetScissor);
++  MCSM_D(CmdDraw, CmdDraw);
++  if (device->hdr_metadata()) {
++    MCSM_D(SetHdrMetadataEXT, SetHdrMetadataEXT);
++  }
+ #undef MCSM_I
+ #undef MCSM_D
+   self->procs_ = std::move(p);
+@@ -130,6 +192,7 @@ McsmVulkanSwapchain::~McsmVulkanSwapchain() {
+     std::scoped_lock lock(device_->queue_mutex());
+     procs_->QueueWaitIdle(device_->queue());
+   }
++  DestroyDraw(/*keep_pipeline=*/false);
+   DestroySwapchain(swapchain_);
+   for (VkSemaphore s : procs_->rendered) {
+     procs_->DestroySemaphore(dev, s, nullptr);
+@@ -166,11 +229,32 @@ bool McsmVulkanSwapchain::Build() {
+   procs.GetSurfaceFormats(phys, surface_, &count, nullptr);
+   std::vector<VkSurfaceFormatKHR> formats(count);
+   procs.GetSurfaceFormats(phys, surface_, &count, formats.data());
++  auto find = [&](VkFormat format, VkColorSpaceKHR space) {
++    return std::find_if(formats.begin(), formats.end(), [&](auto& f) {
++      return f.format == format && f.colorSpace == space;
++    });
++  };
+   // BGRA8 unorm, as the backing stores (a plain copy; no sRGB encoding, as
+   // the GL path's blit).
+   auto chosen = std::find_if(formats.begin(), formats.end(), [](auto& f) {
+     return f.format == VK_FORMAT_B8G8R8A8_UNORM;
+   });
++  HdrKind kind = HdrKind::kNone;
++  if (hdr_wanted_) {
++    auto scrgb = find(VK_FORMAT_R16G16B16A16_SFLOAT,
++                      VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT);
++    auto hdr10 = find(VK_FORMAT_A2B10G10R10_UNORM_PACK32,
++                      VK_COLOR_SPACE_HDR10_ST2084_EXT);
++    if (scrgb != formats.end()) {
++      chosen = scrgb;
++      kind = HdrKind::kScrgb;
++    } else if (hdr10 != formats.end()) {
++      chosen = hdr10;
++      kind = HdrKind::kHdr10;
++    } else {
++      FML_LOG(ERROR) << "The window has no HDR swapchain format; it stays SDR.";
++    }
++  }
+   if (chosen == formats.end()) {
+     FML_LOG(ERROR) << "The window has no BGRA8 swapchain format.";
+     return false;
+@@ -231,6 +315,9 @@ bool McsmVulkanSwapchain::Build() {
+     procs.QueueWaitIdle(device_->queue());
+   }
+   fence_pending_ = false;
++  DestroyDraw(/*keep_pipeline=*/render_pass_format_ == format_);
++  hdr_kind_ = kind;
++  reported_kind_ = static_cast<int>(kind);
+   VkSwapchainKHR created = VK_NULL_HANDLE;
+   VkResult result = procs.CreateSwapchainKHR(dev, &info, nullptr, &created);
+   DestroySwapchain(swapchain_);
+@@ -252,6 +339,15 @@ bool McsmVulkanSwapchain::Build() {
+   }
+   width_ = extent.width;
+   height_ = extent.height;
++  if (hdr_kind_ != HdrKind::kNone) {
++    if (!BuildDraw()) {
++      FML_LOG(ERROR) << "The HDR draw could not be made; the swapchain is lost.";
++      DestroySwapchain(swapchain_);
++      swapchain_ = VK_NULL_HANDLE;
++      return false;
++    }
++    SendHdrMetadata();
++  }
+   return true;
+ }
+ 
+@@ -273,7 +369,7 @@ bool McsmVulkanSwapchain::SetVsync(bool vsync) {
+ }
+ 
+ template <typename Record>
+-bool McsmVulkanSwapchain::Frame(const Record& record) {
++bool McsmVulkanSwapchain::Frame(bool draw, const Record& record) {
+   auto& procs = *procs_;
+   VkDevice dev = device_->device();
+   for (int attempt = 0; attempt < 2; attempt++) {
+@@ -303,31 +399,37 @@ bool McsmVulkanSwapchain::Frame(const Record& record) {
+         VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+     begin.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+     procs.BeginCommandBuffer(cmd_, &begin);
++    const VkPipelineStageFlags stage =
++        draw ? VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT
++             : VK_PIPELINE_STAGE_TRANSFER_BIT;
++    const VkImageLayout layout = draw
++                                     ? VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL
++                                     : VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++    const VkAccessFlags access = draw ? VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
++                                      : VK_ACCESS_TRANSFER_WRITE_BIT;
+     VkImageMemoryBarrier to_dst = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+     to_dst.srcAccessMask = 0;
+-    to_dst.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++    to_dst.dstAccessMask = access;
+     to_dst.oldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
+-    to_dst.newLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++    to_dst.newLayout = layout;
+     to_dst.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+     to_dst.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+     to_dst.image = target;
+     to_dst.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+-    procs.CmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+-                             VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0, nullptr, 0,
+-                             nullptr, 1, &to_dst);
+-    record(target);
++    procs.CmdPipelineBarrier(cmd_, stage, stage, 0, 0, nullptr, 0, nullptr, 1,
++                             &to_dst);
++    record(target, index);
+     VkImageMemoryBarrier to_present = to_dst;
+-    to_present.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
++    to_present.srcAccessMask = access;
+     to_present.dstAccessMask = 0;
+-    to_present.oldLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
++    to_present.oldLayout = layout;
+     to_present.newLayout = VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
+-    procs.CmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_TRANSFER_BIT,
+-                             VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, 0, 0,
+-                             nullptr, 0, nullptr, 1, &to_present);
++    procs.CmdPipelineBarrier(cmd_, stage, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
++                             0, 0, nullptr, 0, nullptr, 1, &to_present);
+     procs.EndCommandBuffer(cmd_);
+ 
+     VkSemaphore rendered = procs.rendered[index];
+-    VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TRANSFER_BIT;
++    VkPipelineStageFlags wait_stage = stage;
+     VkSubmitInfo submit = {VK_STRUCTURE_TYPE_SUBMIT_INFO};
+     submit.waitSemaphoreCount = 1;
+     submit.pWaitSemaphores = &acquired_;
+@@ -365,7 +467,14 @@ bool McsmVulkanSwapchain::Frame(const Record& record) {
+ 
+ bool McsmVulkanSwapchain::Present(const McsmVulkanDevice::Image* image) {
+   auto& procs = *procs_;
+-  return Frame([&](VkImage target) {
++  if (hdr_kind_ != HdrKind::kNone) {
++    bool drawn = true;
++    bool presented = Frame(true, [&](VkImage /*target*/, uint32_t index) {
++      drawn = DrawImage(image, index);
++    });
++    return presented && drawn;
++  }
++  return Frame(false, [&](VkImage target, uint32_t /*index*/) {
+     VkImageMemoryBarrier to_src = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
+     to_src.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
+     to_src.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
+@@ -400,7 +509,7 @@ bool McsmVulkanSwapchain::Present(const McsmVulkanDevice::Image* image) {
+ 
+ bool McsmVulkanSwapchain::Clear() {
+   auto& procs = *procs_;
+-  return Frame([&](VkImage target) {
++  return Frame(false, [&](VkImage target, uint32_t /*index*/) {
+     VkClearColorValue color = {};
+     VkImageSubresourceRange range = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
+     procs.CmdClearColorImage(cmd_, target,
+@@ -409,4 +518,347 @@ bool McsmVulkanSwapchain::Clear() {
+   });
+ }
+ 
++bool McsmVulkanSwapchain::SetHdr(bool hdr,
++                                 float paper_white_nits,
++                                 float peak_nits) {
++  paper_white_nits_ = paper_white_nits;
++  peak_nits_ = peak_nits;
++  if (hdr == hdr_wanted_ && swapchain_ != VK_NULL_HANDLE) {
++    if (hdr_kind_ != HdrKind::kNone) {
++      SendHdrMetadata();
++    }
++    return hdr_kind_ != HdrKind::kNone;
++  }
++  hdr_wanted_ = hdr;
++  Build();
++  return hdr_kind_ != HdrKind::kNone;
++}
++
++void McsmVulkanSwapchain::SendHdrMetadata() {
++  if (procs_->SetHdrMetadataEXT == nullptr || swapchain_ == VK_NULL_HANDLE) {
++    return;
++  }
++  VkHdrMetadataEXT metadata = {VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
++  // The BT.2020 primaries and the D65 white point of HDR10.
++  metadata.displayPrimaryRed = {0.708f, 0.292f};
++  metadata.displayPrimaryGreen = {0.170f, 0.797f};
++  metadata.displayPrimaryBlue = {0.131f, 0.046f};
++  metadata.whitePoint = {0.3127f, 0.3290f};
++  metadata.maxLuminance = peak_nits_;
++  metadata.minLuminance = 0.0f;
++  metadata.maxContentLightLevel = peak_nits_;
++  metadata.maxFrameAverageLightLevel = paper_white_nits_;
++  procs_->SetHdrMetadataEXT(device_->device(), 1, &swapchain_, &metadata);
++}
++
++bool McsmVulkanSwapchain::BuildDraw() {
++  auto& procs = *procs_;
++  VkDevice dev = device_->device();
++  if (render_pass_ == VK_NULL_HANDLE) {
++    VkAttachmentDescription attachment = {};
++    attachment.format = format_;
++    attachment.samples = VK_SAMPLE_COUNT_1_BIT;
++    attachment.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
++    attachment.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
++    attachment.stencilLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
++    attachment.stencilStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
++    attachment.initialLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++    attachment.finalLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++    VkAttachmentReference ref = {0, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL};
++    VkSubpassDescription subpass = {};
++    subpass.pipelineBindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
++    subpass.colorAttachmentCount = 1;
++    subpass.pColorAttachments = &ref;
++    VkRenderPassCreateInfo info = {VK_STRUCTURE_TYPE_RENDER_PASS_CREATE_INFO};
++    info.attachmentCount = 1;
++    info.pAttachments = &attachment;
++    info.subpassCount = 1;
++    info.pSubpasses = &subpass;
++    if (procs.CreateRenderPass(dev, &info, nullptr, &render_pass_) !=
++        VK_SUCCESS) {
++      return false;
++    }
++    render_pass_format_ = format_;
++  }
++  if (pipeline_ == VK_NULL_HANDLE) {
++    VkShaderModuleCreateInfo vs = {VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
++    vs.codeSize = sizeof(kPresentVertSpirv);
++    vs.pCode = kPresentVertSpirv;
++    VkShaderModuleCreateInfo fs = vs;
++    fs.codeSize = sizeof(kPresentFragSpirv);
++    fs.pCode = kPresentFragSpirv;
++    VkSamplerCreateInfo sampler = {VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
++    sampler.magFilter = VK_FILTER_NEAREST;
++    sampler.minFilter = VK_FILTER_NEAREST;
++    sampler.addressModeU = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
++    sampler.addressModeV = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
++    sampler.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
++    VkDescriptorSetLayoutBinding binding = {};
++    binding.binding = 0;
++    binding.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++    binding.descriptorCount = 1;
++    binding.stageFlags = VK_SHADER_STAGE_FRAGMENT_BIT;
++    VkDescriptorSetLayoutCreateInfo set_info = {
++        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
++    set_info.bindingCount = 1;
++    set_info.pBindings = &binding;
++    VkPushConstantRange push = {VK_SHADER_STAGE_FRAGMENT_BIT, 0,
++                                2 * sizeof(float)};
++    if (procs.CreateShaderModule(dev, &vs, nullptr, &vertex_) != VK_SUCCESS ||
++        procs.CreateShaderModule(dev, &fs, nullptr, &fragment_) !=
++            VK_SUCCESS ||
++        procs.CreateSampler(dev, &sampler, nullptr, &sampler_) != VK_SUCCESS ||
++        procs.CreateDescriptorSetLayout(dev, &set_info, nullptr,
++                                        &set_layout_) != VK_SUCCESS) {
++      return false;
++    }
++    VkPipelineLayoutCreateInfo layout_info = {
++        VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
++    layout_info.setLayoutCount = 1;
++    layout_info.pSetLayouts = &set_layout_;
++    layout_info.pushConstantRangeCount = 1;
++    layout_info.pPushConstantRanges = &push;
++    VkDescriptorPoolSize pool_size = {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
++                                      1};
++    VkDescriptorPoolCreateInfo pool_info = {
++        VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
++    pool_info.maxSets = 1;
++    pool_info.poolSizeCount = 1;
++    pool_info.pPoolSizes = &pool_size;
++    if (procs.CreatePipelineLayout(dev, &layout_info, nullptr,
++                                   &pipeline_layout_) != VK_SUCCESS ||
++        procs.CreateDescriptorPool(dev, &pool_info, nullptr,
++                                   &descriptor_pool_) != VK_SUCCESS) {
++      return false;
++    }
++    VkDescriptorSetAllocateInfo set_alloc = {
++        VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
++    set_alloc.descriptorPool = descriptor_pool_;
++    set_alloc.descriptorSetCount = 1;
++    set_alloc.pSetLayouts = &set_layout_;
++    if (procs.AllocateDescriptorSets(dev, &set_alloc, &descriptor_set_) !=
++        VK_SUCCESS) {
++      return false;
++    }
++    VkPipelineShaderStageCreateInfo stages[2] = {
++        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO},
++        {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO}};
++    stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
++    stages[0].module = vertex_;
++    stages[0].pName = "main";
++    stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
++    stages[1].module = fragment_;
++    stages[1].pName = "main";
++    VkPipelineVertexInputStateCreateInfo vertex_input = {
++        VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
++    VkPipelineInputAssemblyStateCreateInfo assembly = {
++        VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
++    assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
++    VkPipelineViewportStateCreateInfo viewport = {
++        VK_STRUCTURE_TYPE_PIPELINE_VIEWPORT_STATE_CREATE_INFO};
++    viewport.viewportCount = 1;
++    viewport.scissorCount = 1;
++    VkPipelineRasterizationStateCreateInfo raster = {
++        VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
++    raster.polygonMode = VK_POLYGON_MODE_FILL;
++    raster.cullMode = VK_CULL_MODE_NONE;
++    raster.lineWidth = 1.0f;
++    VkPipelineMultisampleStateCreateInfo multisample = {
++        VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
++    multisample.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
++    VkPipelineColorBlendAttachmentState blend_attachment = {};
++    blend_attachment.colorWriteMask =
++        VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
++        VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
++    VkPipelineColorBlendStateCreateInfo blend = {
++        VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
++    blend.attachmentCount = 1;
++    blend.pAttachments = &blend_attachment;
++    VkDynamicState dynamic_states[2] = {VK_DYNAMIC_STATE_VIEWPORT,
++                                        VK_DYNAMIC_STATE_SCISSOR};
++    VkPipelineDynamicStateCreateInfo dynamic = {
++        VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
++    dynamic.dynamicStateCount = 2;
++    dynamic.pDynamicStates = dynamic_states;
++    VkGraphicsPipelineCreateInfo info = {
++        VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
++    info.stageCount = 2;
++    info.pStages = stages;
++    info.pVertexInputState = &vertex_input;
++    info.pInputAssemblyState = &assembly;
++    info.pViewportState = &viewport;
++    info.pRasterizationState = &raster;
++    info.pMultisampleState = &multisample;
++    info.pColorBlendState = &blend;
++    info.pDynamicState = &dynamic;
++    info.layout = pipeline_layout_;
++    info.renderPass = render_pass_;
++    if (procs.CreateGraphicsPipelines(dev, VK_NULL_HANDLE, 1, &info, nullptr,
++                                      &pipeline_) != VK_SUCCESS) {
++      return false;
++    }
++  }
++  for (VkImage image : images_) {
++    VkImageViewCreateInfo view_info = {
++        VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
++    view_info.image = image;
++    view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
++    view_info.format = format_;
++    view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++    VkImageView view = VK_NULL_HANDLE;
++    if (procs.CreateImageView(dev, &view_info, nullptr, &view) != VK_SUCCESS) {
++      return false;
++    }
++    views_.push_back(view);
++    VkFramebufferCreateInfo fb_info = {
++        VK_STRUCTURE_TYPE_FRAMEBUFFER_CREATE_INFO};
++    fb_info.renderPass = render_pass_;
++    fb_info.attachmentCount = 1;
++    fb_info.pAttachments = &view;
++    fb_info.width = width_;
++    fb_info.height = height_;
++    fb_info.layers = 1;
++    VkFramebuffer framebuffer = VK_NULL_HANDLE;
++    if (procs.CreateFramebuffer(dev, &fb_info, nullptr, &framebuffer) !=
++        VK_SUCCESS) {
++      return false;
++    }
++    framebuffers_.push_back(framebuffer);
++  }
++  return true;
++}
++
++void McsmVulkanSwapchain::DestroyDraw(bool keep_pipeline) {
++  auto& procs = *procs_;
++  VkDevice dev = device_->device();
++  for (VkFramebuffer framebuffer : framebuffers_) {
++    procs.DestroyFramebuffer(dev, framebuffer, nullptr);
++  }
++  framebuffers_.clear();
++  for (VkImageView view : views_) {
++    procs.DestroyImageView(dev, view, nullptr);
++  }
++  views_.clear();
++  if (source_view_ != VK_NULL_HANDLE) {
++    procs.DestroyImageView(dev, source_view_, nullptr);
++    source_view_ = VK_NULL_HANDLE;
++  }
++  if (keep_pipeline) {
++    return;
++  }
++  if (pipeline_ != VK_NULL_HANDLE) {
++    procs.DestroyPipeline(dev, pipeline_, nullptr);
++    pipeline_ = VK_NULL_HANDLE;
++  }
++  if (pipeline_layout_ != VK_NULL_HANDLE) {
++    procs.DestroyPipelineLayout(dev, pipeline_layout_, nullptr);
++    pipeline_layout_ = VK_NULL_HANDLE;
++  }
++  if (descriptor_pool_ != VK_NULL_HANDLE) {
++    procs.DestroyDescriptorPool(dev, descriptor_pool_, nullptr);
++    descriptor_pool_ = VK_NULL_HANDLE;
++    descriptor_set_ = VK_NULL_HANDLE;
++  }
++  if (set_layout_ != VK_NULL_HANDLE) {
++    procs.DestroyDescriptorSetLayout(dev, set_layout_, nullptr);
++    set_layout_ = VK_NULL_HANDLE;
++  }
++  if (sampler_ != VK_NULL_HANDLE) {
++    procs.DestroySampler(dev, sampler_, nullptr);
++    sampler_ = VK_NULL_HANDLE;
++  }
++  if (fragment_ != VK_NULL_HANDLE) {
++    procs.DestroyShaderModule(dev, fragment_, nullptr);
++    fragment_ = VK_NULL_HANDLE;
++  }
++  if (vertex_ != VK_NULL_HANDLE) {
++    procs.DestroyShaderModule(dev, vertex_, nullptr);
++    vertex_ = VK_NULL_HANDLE;
++  }
++  if (render_pass_ != VK_NULL_HANDLE) {
++    procs.DestroyRenderPass(dev, render_pass_, nullptr);
++    render_pass_ = VK_NULL_HANDLE;
++    render_pass_format_ = VK_FORMAT_UNDEFINED;
++  }
++}
++
++bool McsmVulkanSwapchain::DrawImage(const McsmVulkanDevice::Image* image,
++                                    uint32_t index) {
++  auto& procs = *procs_;
++  VkDevice dev = device_->device();
++  // The frame before is done: its view and the descriptor set are free.
++  if (source_view_ != VK_NULL_HANDLE) {
++    procs.DestroyImageView(dev, source_view_, nullptr);
++    source_view_ = VK_NULL_HANDLE;
++  }
++  VkImageViewCreateInfo view_info = {VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
++  view_info.image = image->image;
++  view_info.viewType = VK_IMAGE_VIEW_TYPE_2D;
++  view_info.format = image->format;
++  view_info.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++  if (procs.CreateImageView(dev, &view_info, nullptr, &source_view_) !=
++      VK_SUCCESS) {
++    return false;
++  }
++  VkDescriptorImageInfo image_info = {
++      sampler_, source_view_, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
++  VkWriteDescriptorSet write = {VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
++  write.dstSet = descriptor_set_;
++  write.dstBinding = 0;
++  write.descriptorCount = 1;
++  write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
++  write.pImageInfo = &image_info;
++  procs.UpdateDescriptorSets(dev, 1, &write, 0, nullptr);
++
++  VkImageMemoryBarrier to_read = {VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
++  to_read.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++  to_read.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
++  to_read.oldLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++  to_read.newLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++  to_read.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++  to_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++  to_read.image = image->image;
++  to_read.subresourceRange = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
++  procs.CmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
++                           VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0, nullptr,
++                           0, nullptr, 1, &to_read);
++  VkClearValue clear = {};
++  VkRenderPassBeginInfo begin = {VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO};
++  begin.renderPass = render_pass_;
++  begin.framebuffer = framebuffers_[index];
++  begin.renderArea = {{0, 0}, {width_, height_}};
++  begin.clearValueCount = 1;
++  begin.pClearValues = &clear;
++  procs.CmdBeginRenderPass(cmd_, &begin, VK_SUBPASS_CONTENTS_INLINE);
++  const uint32_t w = std::min(image->width, width_);
++  const uint32_t h = std::min(image->height, height_);
++  VkViewport viewport = {0.0f, 0.0f, static_cast<float>(width_),
++                         static_cast<float>(height_), 0.0f, 1.0f};
++  VkRect2D scissor = {{0, 0}, {w, h}};
++  procs.CmdSetViewport(cmd_, 0, 1, &viewport);
++  procs.CmdSetScissor(cmd_, 0, 1, &scissor);
++  procs.CmdBindPipeline(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline_);
++  procs.CmdBindDescriptorSets(cmd_, VK_PIPELINE_BIND_POINT_GRAPHICS,
++                              pipeline_layout_, 0, 1, &descriptor_set_, 0,
++                              nullptr);
++  const float params[2] = {
++      paper_white_nits_ / 80.0f,
++      hdr_kind_ == HdrKind::kHdr10 ? 1.0f : 0.0f,
++  };
++  procs.CmdPushConstants(cmd_, pipeline_layout_, VK_SHADER_STAGE_FRAGMENT_BIT,
++                         0, sizeof(params), params);
++  procs.CmdDraw(cmd_, 3, 1, 0, 0);
++  procs.CmdEndRenderPass(cmd_);
++
++  VkImageMemoryBarrier back = to_read;
++  back.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
++  back.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
++  back.oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
++  back.newLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
++  procs.CmdPipelineBarrier(cmd_, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
++                           VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, 0,
++                           nullptr, 0, nullptr, 1, &back);
++  return true;
++}
++
+ }  // namespace flutter
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.h b/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.h
+index 547dff4e089..eeadb75639f 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.h
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.h
+@@ -9,6 +9,7 @@
+ #ifndef FLUTTER_SHELL_PLATFORM_COMMON_MCSM_VULKAN_SWAPCHAIN_H_
+ #define FLUTTER_SHELL_PLATFORM_COMMON_MCSM_VULKAN_SWAPCHAIN_H_
+ 
++#include <atomic>
+ #include <memory>
+ #include <vector>
+ 
+@@ -47,20 +48,61 @@ class McsmVulkanSwapchain {
+   // Presents a transparent frame.
+   bool Clear();
+ 
++  // prismarine: HDR presentation. With [hdr] the swapchain takes
++  // R16G16B16A16_SFLOAT in scRGB, else A2B10G10R10 in HDR10, where the
++  // device lists them, and Present draws the backing store into it: extended
++  // sRGB decoded to linear with 1.0 at [paper_white_nits], in BT.2020 under
++  // the PQ curve for HDR10. [peak_nits] goes to the display's HDR metadata.
++  // Rebuilds the swapchain. Returns whether it took an HDR colour space.
++  bool SetHdr(bool hdr, float paper_white_nits, float peak_nits);
++  bool hdr() const { return hdr_kind_ != HdrKind::kNone; }
++  // The colour space in use, readable on any thread: 0 SDR, 1 scRGB, 2 HDR10.
++  int hdr_kind() const { return reported_kind_; }
++
+  private:
+   McsmVulkanSwapchain() = default;
++  enum class HdrKind { kNone, kScrgb, kHdr10 };
++
+   bool Build();
+   void DestroySwapchain(VkSwapchainKHR swapchain);
+   // Acquires, records [record] between the layout transitions, submits and
+   // presents; rebuilds and retries once when the swapchain is out of date.
++  // With [draw] the image is a colour attachment for [record], else a
++  // transfer destination.
+   template <typename Record>
+-  bool Frame(const Record& record);
++  bool Frame(bool draw, const Record& record);
++  // The objects of the HDR draw for the current swapchain images.
++  bool BuildDraw();
++  // Destroys them, the pipeline too unless [keep_pipeline].
++  void DestroyDraw(bool keep_pipeline);
++  void SendHdrMetadata();
++  bool DrawImage(const McsmVulkanDevice::Image* image, uint32_t index);
+ 
+   McsmVulkanDevice* device_ = nullptr;
+   VkSurfaceKHR surface_ = VK_NULL_HANDLE;
+   VkSwapchainKHR swapchain_ = VK_NULL_HANDLE;
+   VkFormat format_ = VK_FORMAT_B8G8R8A8_UNORM;
+   std::vector<VkImage> images_;
++  bool hdr_wanted_ = false;
++  HdrKind hdr_kind_ = HdrKind::kNone;
++  std::atomic<int> reported_kind_{0};
++  float paper_white_nits_ = 203.0f;
++  float peak_nits_ = 1000.0f;
++  VkRenderPass render_pass_ = VK_NULL_HANDLE;
++  VkFormat render_pass_format_ = VK_FORMAT_UNDEFINED;
++  VkShaderModule vertex_ = VK_NULL_HANDLE;
++  VkShaderModule fragment_ = VK_NULL_HANDLE;
++  VkDescriptorSetLayout set_layout_ = VK_NULL_HANDLE;
++  VkPipelineLayout pipeline_layout_ = VK_NULL_HANDLE;
++  VkPipeline pipeline_ = VK_NULL_HANDLE;
++  VkDescriptorPool descriptor_pool_ = VK_NULL_HANDLE;
++  VkDescriptorSet descriptor_set_ = VK_NULL_HANDLE;
++  VkSampler sampler_ = VK_NULL_HANDLE;
++  std::vector<VkImageView> views_;
++  std::vector<VkFramebuffer> framebuffers_;
++  // The view of the backing store that the last draw read, destroyed once
++  // its frame is done.
++  VkImageView source_view_ = VK_NULL_HANDLE;
+   uint32_t width_ = 0;
+   uint32_t height_ = 0;
+   bool vsync_ = true;
+diff --git a/engine/src/flutter/shell/platform/windows/flutter_windows.cc b/engine/src/flutter/shell/platform/windows/flutter_windows.cc
+index 616fcbaa319..1e27898c376 100644
+--- a/engine/src/flutter/shell/platform/windows/flutter_windows.cc
++++ b/engine/src/flutter/shell/platform/windows/flutter_windows.cc
+@@ -284,6 +284,19 @@ HWND FlutterDesktopViewGetHWND(FlutterDesktopViewRef view) {
+   return ViewFromHandle(view)->GetWindowHandle();
+ }
+ 
++int FlutterDesktopViewGetPrismarineHdr(FlutterDesktopViewRef view) {
++  auto* swapchain = ViewFromHandle(view)->vulkan_swapchain();
++  return swapchain != nullptr ? swapchain->hdr_kind() : 0;
++}
++
++bool FlutterDesktopViewSetPrismarineHdr(FlutterDesktopViewRef view,
++                                        bool hdr,
++                                        float paper_white_nits,
++                                        float peak_nits) {
++  return ViewFromHandle(view)->SetPrismarineHdr(hdr, paper_white_nits,
++                                                peak_nits);
++}
++
+ IDXGIAdapter* FlutterDesktopViewGetGraphicsAdapter(FlutterDesktopViewRef view) {
+   auto engine = ViewFromHandle(view)->GetEngine();
+   IDXGIAdapter* adapter;
+diff --git a/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc b/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc
+index caab61af9d2..174b84eba49 100644
+--- a/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc
++++ b/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc
+@@ -541,6 +541,10 @@ bool FlutterWindowsEngine::Run(std::string_view entrypoint) {
+ 
+     return host->Present(info);
+   };
++  // prismarine: a backing store is asked for every frame, so a change of
++  // the backing format (HDR) reaches the next frame. The Vulkan device keeps
++  // released backing stores for reuse.
++  compositor.avoid_backing_store_cache = vulkan_device_ != nullptr;
+   args.compositor = &compositor;
+ 
+   if (aot_data_) {
+diff --git a/engine/src/flutter/shell/platform/windows/flutter_windows_view.cc b/engine/src/flutter/shell/platform/windows/flutter_windows_view.cc
+index 4881c9a3df0..eda7da413f6 100644
+--- a/engine/src/flutter/shell/platform/windows/flutter_windows_view.cc
++++ b/engine/src/flutter/shell/platform/windows/flutter_windows_view.cc
+@@ -173,6 +173,30 @@ McsmVulkanSwapchain* FlutterWindowsView::vulkan_swapchain() const {
+   return vulkan_swapchain_.get();
+ }
+ 
++bool FlutterWindowsView::SetPrismarineHdr(bool hdr,
++                                          float paper_white_nits,
++                                          float peak_nits) {
++  McsmVulkanDevice* device = engine_->vulkan_device();
++  if (!vulkan_swapchain_ || device == nullptr) {
++    return false;
++  }
++  auto update = [swapchain = vulkan_swapchain_.get(), device, hdr,
++                 paper_white_nits, peak_nits]() {
++    const bool on = swapchain->SetHdr(hdr, paper_white_nits, peak_nits);
++    device->SetBackingFormat(on ? VK_FORMAT_R16G16B16A16_SFLOAT
++                                : VK_FORMAT_B8G8R8A8_UNORM);
++    FML_LOG(IMPORTANT) << "HDR output " << (on ? "on" : "off")
++                       << ", paper white " << paper_white_nits << " nits, peak "
++                       << peak_nits << " nits";
++  };
++  if (engine_->running()) {
++    engine_->PostRasterThreadTask(update);
++  } else {
++    update();
++  }
++  return true;
++}
++
+ bool FlutterWindowsView::OnEmptyFrameGenerated() {
+   // Called on the raster thread.
+   std::unique_lock<std::mutex> lock(resize_mutex_);
+diff --git a/engine/src/flutter/shell/platform/windows/flutter_windows_view.h b/engine/src/flutter/shell/platform/windows/flutter_windows_view.h
+index e4cddcb243b..f52497ff9d2 100644
+--- a/engine/src/flutter/shell/platform/windows/flutter_windows_view.h
++++ b/engine/src/flutter/shell/platform/windows/flutter_windows_view.h
+@@ -94,6 +94,10 @@ class FlutterWindowsView : public WindowBindingHandlerDelegate {
+   // with Vulkan (else nullptr). Used on the raster thread.
+   McsmVulkanSwapchain* vulkan_swapchain() const;
+ 
++  // prismarine: FlutterDesktopViewSetPrismarineHdr. Sets the backing stores'
++  // format and the swapchain's mode on the raster thread.
++  bool SetPrismarineHdr(bool hdr, float paper_white_nits, float peak_nits);
++
+   // Return the currently configured HWND.
+   virtual HWND GetWindowHandle() const;
+ 
+diff --git a/engine/src/flutter/shell/platform/windows/public/flutter_windows.h b/engine/src/flutter/shell/platform/windows/public/flutter_windows.h
+index 2194cca1720..dfb7a52173a 100644
+--- a/engine/src/flutter/shell/platform/windows/public/flutter_windows.h
++++ b/engine/src/flutter/shell/platform/windows/public/flutter_windows.h
+@@ -299,6 +299,25 @@ FLUTTER_EXPORT void FlutterDesktopEnginePostPlatformThreadTask(
+ // Returns the backing HWND for manipulation in host application.
+ FLUTTER_EXPORT HWND FlutterDesktopViewGetHWND(FlutterDesktopViewRef view);
+ 
++// prismarine: HDR output of a view that renders with Vulkan. With |hdr| the
++// engine renders into R16G16B16A16_SFLOAT backing stores in extended sRGB,
++// where 1.0 is paper white, and the view's swapchain shows them in scRGB or
++// HDR10 with 1.0 at |paper_white_nits|. |peak_nits| goes to the display's
++// HDR metadata. A call with the same mode updates the luminances. Returns
++// false when the view has no Vulkan swapchain. The swapchain falls back to
++// SDR on a display without an HDR colour space, which the log line names.
++FLUTTER_EXPORT bool FlutterDesktopViewSetPrismarineHdr(
++    FlutterDesktopViewRef view,
++    bool hdr,
++    float paper_white_nits,
++    float peak_nits);
++
++// prismarine: the colour space of the view's swapchain, 0 for SDR, 1 for
++// scRGB and 2 for HDR10. A change of FlutterDesktopViewSetPrismarineHdr
++// shows here from the next frame on.
++FLUTTER_EXPORT int FlutterDesktopViewGetPrismarineHdr(
++    FlutterDesktopViewRef view);
++
+ // Returns the DXGI adapter used for rendering or nullptr in case of error.
+ // The caller must release the adapter.
+ // DEPRECATED: Use |FlutterDesktopEngineGetGraphicsAdapter| instead.
+-- 
+2.54.0 (Apple Git-157)
+

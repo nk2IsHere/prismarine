@@ -1,6 +1,9 @@
 #include "my_application.h"
 
+#include <dlfcn.h>
 #include <flutter_linux/flutter_linux.h>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #ifdef GDK_WINDOWING_X11
 #include <gdk/gdkx.h>
@@ -15,9 +18,30 @@ struct _MyApplication {
 
 G_DEFINE_TYPE(MyApplication, my_application, GTK_TYPE_APPLICATION)
 
+// With GPU_SMOKE_HDR set, asks the engine for HDR output and prints whether
+// it took it. The call is looked up, so the app also runs on engines without
+// it.
+static void try_hdr(FlView* view) {
+  if (getenv("GPU_SMOKE_HDR") == nullptr) {
+    return;
+  }
+  using SetHdr = gboolean (*)(FlView*, gboolean, gdouble, gdouble);
+  auto set_hdr = reinterpret_cast<SetHdr>(
+      dlsym(RTLD_DEFAULT, "fl_view_set_prismarine_hdr"));
+  if (set_hdr == nullptr) {
+    printf("SMOKE hdr: not on this engine\n");
+  } else {
+    printf("SMOKE hdr: %s\n", set_hdr(view, TRUE, 203.0, 1000.0)
+                                   ? "on"
+                                   : "off (the engine's log gives the reason)");
+  }
+  fflush(stdout);
+}
+
 // Called when first Flutter frame received.
 static void first_frame_cb(MyApplication* self, FlView* view) {
   gtk_widget_show(gtk_widget_get_toplevel(GTK_WIDGET(view)));
+  try_hdr(view);
 }
 
 // Implements GApplication::activate.

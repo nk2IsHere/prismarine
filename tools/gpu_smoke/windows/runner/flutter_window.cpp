@@ -1,8 +1,54 @@
 #include "flutter_window.h"
 
+#include <cstdio>
+#include <cstdlib>
 #include <optional>
 
 #include "flutter/generated_plugin_registrant.h"
+
+// Appends [line] to the file of GPU_SMOKE_OUT.
+static void SmokeLine(const char* line) {
+  const char* out = getenv("GPU_SMOKE_OUT");
+  FILE* f = out != nullptr ? fopen(out, "a") : nullptr;
+  if (f != nullptr) {
+    fputs(line, f);
+    fclose(f);
+  }
+}
+
+// With GPU_SMOKE_HDR set, asks the engine for HDR output and, a frame later,
+// reports the swapchain's colour space. The calls are looked up, so the app
+// also runs on engines without them.
+static void TryHdr(flutter::FlutterViewController* controller) {
+  flutter::FlutterEngine* engine = controller->engine();
+  if (getenv("GPU_SMOKE_HDR") == nullptr) {
+    return;
+  }
+  HMODULE dll = GetModuleHandleW(L"flutter_windows.dll");
+  using SetHdr = bool (*)(FlutterDesktopViewRef, bool, float, float);
+  using GetHdr = int (*)(FlutterDesktopViewRef);
+  auto set_hdr = reinterpret_cast<SetHdr>(
+      GetProcAddress(dll, "FlutterDesktopViewSetPrismarineHdr"));
+  auto get_hdr = reinterpret_cast<GetHdr>(
+      GetProcAddress(dll, "FlutterDesktopViewGetPrismarineHdr"));
+  if (set_hdr == nullptr || get_hdr == nullptr) {
+    SmokeLine("SMOKE hdr: not on this engine\n");
+    return;
+  }
+  FlutterDesktopViewRef view = FlutterDesktopPluginRegistrarGetView(
+      engine->GetRegistrarForPlugin("GpuSmokeHdr"));
+  if (!set_hdr(view, true, 203.0f, 1000.0f)) {
+    SmokeLine("SMOKE hdr: no Vulkan swapchain\n");
+    return;
+  }
+  engine->SetNextFrameCallback([view, get_hdr]() {
+    const int kind = get_hdr(view);
+    SmokeLine(kind == 1   ? "SMOKE hdr: on, scRGB\n"
+              : kind == 2 ? "SMOKE hdr: on, HDR10\n"
+                          : "SMOKE hdr: off, no HDR colour space\n");
+  });
+  controller->ForceRedraw();
+}
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
     : project_(project) {}
@@ -29,6 +75,7 @@ bool FlutterWindow::OnCreate() {
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
     this->Show();
+    TryHdr(flutter_controller_.get());
   });
 
   // Flutter can complete the first frame before the "show window" callback is

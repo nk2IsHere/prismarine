@@ -369,6 +369,19 @@ first release with the patch.
   headroom as `contentsHeadroom` on macOS 26 and later, `wantsExtendedDynamicRangeContent` on macOS 14 to 25. Impeller's
   offscreen layers follow the RGBA16Float backing store. A switch between SDR and HDR flushes the cached surfaces. A
   headroom of 0 keeps the surfaces of the stock engine, byte for byte. Feature bit 65536 on Metal.
+- `0033-windows-hdr-swapchain.patch` adds `FlutterDesktopViewSetPrismarineHdr(view, hdr, paper white nits, peak nits)`
+  and `FlutterDesktopViewGetPrismarineHdr(view)` to the Windows embedder. The Vulkan instance enables
+  `VK_EXT_swapchain_colorspace` and the device `VK_EXT_hdr_metadata` where they are listed. In HDR mode the backing
+  stores are R16G16B16A16_SFLOAT and the swapchain takes R16G16B16A16_SFLOAT in scRGB, else A2B10G10R10 in HDR10. The
+  present draws the backing store with the SPIR-V of `mcsm_vulkan_present.vert` and `.frag`: extended sRGB decoded to
+  linear, scaled by paper white over 80 nits and, for HDR10, converted to BT.2020 under the PQ curve. The peak goes to
+  the display as HDR metadata. The compositor asks for a backing store every frame and the device keeps released ones
+  for reuse. A display without an HDR colour space stays SDR. With HDR off the copy path of patch 0015 stays.
+- `0034-linux-hdr-wayland-subsurface.patch` adds `fl_view_set_prismarine_hdr(view, hdr, paper white nits, peak nits)`.
+  On Wayland a desynchronized subsurface of the toplevel's surface, with an empty input region, takes the swapchain
+  of 0033 with an HDR colour space where the compositor offers one through its colour management. The view under it
+  is painted black. X11, a compositor without subsurfaces or a swapchain without an HDR colour space stay SDR, with a
+  log line that gives the reason. The build links `wayland-client`.
 
 ## Checks of the current release
 
