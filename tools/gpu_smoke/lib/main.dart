@@ -21,6 +21,7 @@ import 'release_11.dart';
 import 'release_7.dart';
 import 'release_9.dart';
 import 'release_prismarine1.dart';
+import 'worker_group.dart';
 
 // Each SMOKE line goes to stdout and also to the file of GPU_SMOKE_OUT, since a
 // Windows GUI app has no console. Lines are ASCII and the file reads the same
@@ -37,7 +38,12 @@ void _log(String line) {
   }
 }
 
-Future<void> main() async {
+// A worker group's start runs `main` again in a new isolate group with the
+// message of `Isolate.spawnUri` (worker_group.dart).
+Future<void> main(List<String> args, [Object? message]) async {
+  if (message is List && message.firstOrNull == workerMark) {
+    return workerMain(message);
+  }
   WidgetsFlutterBinding.ensureInitialized();
   runApp(const SizedBox());
   var code = 1;
@@ -182,6 +188,7 @@ Future<int> _smoke() async {
   final release11 = await release11Checks(_log);
   final releasePrismarine1 = releasePrismarine1Checks(_log);
   final rounds = await oldSpaceRoundChecks(_log);
+  final group = await workerGroupChecks(_log);
   if (firstEmpty) {
     // ANGLE on Windows gives an empty first readback on the stock engine too,
     // while later readbacks work. The same target is read again without
@@ -229,7 +236,8 @@ Future<int> _smoke() async {
           release10 &&
           release11 &&
           releasePrismarine1 &&
-          rounds
+          rounds &&
+          group
       ? 0
       : 2;
 }

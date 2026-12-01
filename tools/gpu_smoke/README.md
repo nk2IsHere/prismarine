@@ -17,6 +17,11 @@ release 9: a 64 KB uniform block, storage buffers in fragment shaders, array and
 layer, texture views, the added formats as targets, a 2x MSAA D16 target read per sample, a compute pass with storage
 buffers and images, indirect dispatches and draws and per-frame array uploads.
 
+`lib/worker_group.dart` checks a worker in an isolate group of its own, made by `Isolate.spawnUri` with a `file:` URI
+from the app's own AOT snapshot. The same allocating job runs in that group, in the UI's group through `Isolate.run`
+and not at all, while the UI isolate measures the gaps of a 1 ms timer. The check passes when the worst gap with the
+worker group stays within 8 ms of the idle run's. It needs no patch of the engine.
+
 ## Building and running
 
 Run the checks on the patched engine of your computer and with `--stock` on the engine of Flutter, from the root of
