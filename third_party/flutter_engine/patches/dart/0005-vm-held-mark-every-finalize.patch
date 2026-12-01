@@ -1,0 +1,92 @@
+From: prismarine <prismarine@localhost>
+Subject: [PATCH] vm (prismarine): a held mark waits for the embedder's
+ compaction on every finalize path
+
+A mark that Dart_PrismarineOldSpace(1) started waits, finished, up to 30 s for
+the compaction of Dart_PrismarineOldSpace(2), which then only slides. Only
+Dart_PrismarineIdle kept it. The finalize of an old-space allocation or a
+promotion, the marker's interrupt and Dart_NotifyIdle ended it as a sweep
+when no idle call had come in the last 100 ms, as in a scene switch's hold.
+The compaction then marked again: in replays of a game's scene switch the
+sweep came 1.4 to 2.0 s before the compaction, which took 650 to 920 ms.
+These paths leave a held mark alone now. The hard threshold still finalizes
+it.
+
+---
+diff --git a/runtime/vm/heap/heap.cc b/runtime/vm/heap/heap.cc
+index 63927476..d2cafb32 100644
+--- a/runtime/vm/heap/heap.cc
++++ b/runtime/vm/heap/heap.cc
+@@ -434,7 +434,11 @@ void Heap::NotifyIdle(int64_t deadline) {
+         phase = old_space_.phase();
+       }
+       if (phase == PageSpace::kAwaitingFinalization) {
+-        CollectOldSpaceGarbage(thread, GCType::kMarkSweep, GCReason::kFinalize);
++        // prismarine: a held mark waits for the embedder's compaction.
++        if (!PrismarineMarkHeld()) {
++          CollectOldSpaceGarbage(thread, GCType::kMarkSweep,
++                                 GCReason::kFinalize);
++        }
+       } else if (phase == PageSpace::kDone) {
+         StartConcurrentMarking(thread, GCReason::kIdle);
+       }
+@@ -470,11 +474,7 @@ intptr_t Heap::McsmIdle(int64_t deadline,
+     MonitorLocker ml(old_space_.tasks_lock());
+     phase = old_space_.phase();
+   }
+-  // mcsm: a mark the embedder started for a compaction
+-  // (Dart_PrismarineOldSpace 1) waits for it, finished, unless the hard
+-  // threshold is reached.
+-  const bool held = OS::GetCurrentMonotonicMicros() < mcsm_mark_held_until_ &&
+-                    !old_space_.ReachedHardThreshold();
++  const bool held = PrismarineMarkHeld();
+   if ((phase == PageSpace::kAwaitingFinalization && !held) ||
+       (phase == PageSpace::kDone && old_space_.ReachedSoftThreshold())) {
+     // Another mutator may have acted meanwhile: decided again with every
+@@ -499,6 +499,11 @@ intptr_t Heap::McsmIdle(int64_t deadline,
+   return ran;
+ }
+ 
++bool Heap::PrismarineMarkHeld() const {
++  return OS::GetCurrentMonotonicMicros() < mcsm_mark_held_until_ &&
++         !old_space_.ReachedHardThreshold();
++}
++
+ bool Heap::McsmIdleRecent() const {
+   const int64_t last = mcsm_last_idle_micros_;
+   return last != 0 && (OS::GetCurrentMonotonicMicros() - last) < 100000;
+@@ -713,7 +718,8 @@ void Heap::CheckConcurrentMarking(Thread* thread,
+       return;
+     case PageSpace::kAwaitingFinalization:
+       // mcsm: the embedder's next idle call finalizes (Dart_PrismarineIdle).
+-      if (McsmIdleRecent()) {
++      // A held mark waits for the embedder's compaction.
++      if (McsmIdleRecent() || PrismarineMarkHeld()) {
+         return;
+       }
+       CollectOldSpaceGarbage(thread, GCType::kMarkSweep, GCReason::kFinalize);
+@@ -739,7 +745,8 @@ void Heap::CheckFinalizeMarking(Thread* thread) {
+ 
+   if (phase == PageSpace::kAwaitingFinalization) {
+     // mcsm: the embedder's next idle call finalizes (Dart_PrismarineIdle).
+-    if (McsmIdleRecent()) {
++    // A held mark waits for the embedder's compaction.
++    if (McsmIdleRecent() || PrismarineMarkHeld()) {
+       return;
+     }
+     CollectOldSpaceGarbage(thread, GCType::kMarkSweep, GCReason::kFinalize);
+diff --git a/runtime/vm/heap/heap.h b/runtime/vm/heap/heap.h
+index b8f84e8c..0b0db658 100644
+--- a/runtime/vm/heap/heap.h
++++ b/runtime/vm/heap/heap.h
+@@ -114,6 +114,10 @@ class Heap {
+   // mcsm: whether a Dart_PrismarineIdle call came in the last 100 ms (the
+   // next one finalizes a finished mark).
+   bool McsmIdleRecent() const;
++  // prismarine: whether a finished mark that Dart_PrismarineOldSpace 1
++  // started still waits for the embedder's compaction. Every finalize but
++  // the compaction's own and the hard threshold's leaves such a mark alone.
++  bool PrismarineMarkHeld() const;
+   // mcsm: Dart_PrismarineOldSpace.
+   intptr_t McsmOldSpace(intptr_t request, int64_t* figures);
+   void NotifyDestroyed();

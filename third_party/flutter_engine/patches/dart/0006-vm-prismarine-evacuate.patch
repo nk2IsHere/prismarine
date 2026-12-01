@@ -1,0 +1,341 @@
+From: prismarine <prismarine@localhost>
+Subject: [PATCH] vm (prismarine): rounds of incremental compaction that the
+ embedder starts ahead of a pause (Dart_PrismarineEvacuate)
+
+Dart_PrismarineOldSpace(2) compacts the whole old space in one pause, which
+slides every live object. In a game's scene switches it took 380 to 630 ms
+of the hold at 1.0 to 2.4 GB live. The VM's incremental compactor moves the
+live objects of sparse pages at the finalize of a mark, with a pause that
+grows with the bytes moved. Its own limits are a quarter of new space per
+mark and pages at most half full, too little to give back what the
+fragmentation of a scene's loads holds.
+
+Dart_PrismarineEvacuate(max_bytes, max_live_percent, figures) starts a mark
+now whose finalize moves up to max_bytes out of the emptiest pages, those at
+most max_live_percent full, frees those pages and empties the page cache.
+The mark is not held and its finalize runs at the next Dart_PrismarineIdle.
+The embedder runs rounds ahead of a switch, each paid at an idle point. The
+figures give the rounds finished, the bytes the last one moved and the
+capacity it gave back. The VM's own marks keep the VM's limits.
+
+A scavenge for a full store buffer aborts an incremental compaction. The
+pointers into a round's pages filled the buffer within the round's mark,
+and in a game's replay the rounds on a 1.5 GB heap were aborted. While a
+round runs, the buffer takes 16 times its usual blocks before that
+scavenge. With --verbose_gc a round prints its pages and bytes, and an
+aborted round says so.
+
+---
+diff --git a/runtime/include/dart_api.h b/runtime/include/dart_api.h
+index 377c0ca6..333f958f 100644
+--- a/runtime/include/dart_api.h
++++ b/runtime/include/dart_api.h
+@@ -1264,6 +1264,31 @@ DART_EXPORT int64_t Dart_PrismarineIdle(int64_t deadline,
+  */
+ DART_EXPORT int64_t Dart_PrismarineOldSpace(int64_t request, int64_t* figures);
+ 
++/**
++ * prismarine: an incremental compaction that the embedder runs in rounds of
++ * bounded work ahead of a pause of its own, such as a scene switch.
++ *
++ * |max_bytes| above 0 starts an old-space mark now unless a mark or a sweep
++ * runs. The finalize of that mark moves the live objects of the emptiest
++ * old-space pages, those at most |max_live_percent| percent full, up to
++ * |max_bytes| in all. It frees those pages and empties the page cache. The
++ * finalize runs at the next Dart_PrismarineIdle after the mark finished, or
++ * wherever the VM finalizes its own marks. Its pause grows with the bytes
++ * moved and not with the heap. |max_bytes| 0 starts nothing.
++ *
++ * |figures|, when not null, receives three values: the rounds finished, the
++ * bytes that the last round moved and the old-space capacity in bytes that
++ * it gave back. A round that found no page or that a full store buffer
++ * stopped moves 0.
++ *
++ * Returns 1 when a round started, else 0.
++ *
++ * Requires there to be a current isolate.
++ */
++DART_EXPORT int64_t Dart_PrismarineEvacuate(int64_t max_bytes,
++                                            int64_t max_live_percent,
++                                            int64_t* figures);
++
+ typedef void (*Dart_HeapSamplingReportCallback)(void* context, void* data);
+ 
+ typedef void* (*Dart_HeapSamplingCreateCallback)(
+diff --git a/runtime/vm/dart_api_impl.cc b/runtime/vm/dart_api_impl.cc
+index a266694a..a100b202 100644
+--- a/runtime/vm/dart_api_impl.cc
++++ b/runtime/vm/dart_api_impl.cc
+@@ -1765,6 +1765,16 @@ DART_EXPORT int64_t Dart_PrismarineOldSpace(int64_t request,
+   return T->heap()->McsmOldSpace(request, figures);
+ }
+ 
++DART_EXPORT int64_t Dart_PrismarineEvacuate(int64_t max_bytes,
++                                            int64_t max_live_percent,
++                                            int64_t* figures) {
++  Thread* T = Thread::Current();
++  CHECK_ISOLATE(T->isolate());
++  API_TIMELINE_BEGIN_END(T);
++  TransitionNativeToVM transition(T);
++  return T->heap()->PrismarineEvacuate(max_bytes, max_live_percent, figures);
++}
++
+ DART_EXPORT void Dart_NotifyDestroyed() {
+   Thread* T = Thread::Current();
+   CHECK_ISOLATE(T->isolate());
+diff --git a/runtime/vm/heap/heap.cc b/runtime/vm/heap/heap.cc
+index d2cafb32..ff890304 100644
+--- a/runtime/vm/heap/heap.cc
++++ b/runtime/vm/heap/heap.cc
+@@ -556,6 +556,62 @@ intptr_t Heap::McsmOldSpace(intptr_t request, int64_t* figures) {
+   return ran;
+ }
+ 
++intptr_t Heap::PrismarineEvacuate(intptr_t max_bytes,
++                                  intptr_t max_live_percent,
++                                  int64_t* figures) {
++  Thread* thread = Thread::Current();
++  intptr_t ran = 0;
++  if (max_bytes > 0 && FLAG_use_incremental_compactor) {
++    GcSafepointOperationScope safepoint_operation(thread);
++    PageSpace::Phase phase;
++    {
++      MonitorLocker ml(old_space_.tasks_lock());
++      phase = old_space_.phase();
++    }
++    if (phase == PageSpace::kDone) {
++      const intptr_t percent = Utils::Minimum<intptr_t>(
++          Utils::Maximum<intptr_t>(max_live_percent, 0), 100);
++      prismarine_evacuate_bytes_ = max_bytes;
++      prismarine_evacuate_page_bytes_ = Page::kPageSize / 100 * percent;
++      // The round's mark is finalized as the VM's own marks are.
++      mcsm_mark_held_until_ = 0;
++      StartConcurrentMarking(thread, GCReason::kIdle);
++      ran = 1;
++    }
++  }
++  if (figures != nullptr) {
++    figures[0] = prismarine_rounds_;
++    figures[1] = prismarine_moved_bytes_;
++    figures[2] = prismarine_freed_bytes_;
++  }
++  return ran;
++}
++
++void Heap::PrismarineTakeEvacuation(intptr_t* page_bytes,
++                                    intptr_t* max_bytes) {
++  if (prismarine_evacuate_bytes_ == 0) return;
++  *page_bytes = prismarine_evacuate_page_bytes_;
++  *max_bytes = prismarine_evacuate_bytes_;
++  prismarine_evacuate_bytes_ = 0;
++  prismarine_round_running_ = true;
++  // A full store buffer stops the round. The pointers into its pages that
++  // the write barrier and the marker record fill the buffer faster than the
++  // VM's own rounds do.
++  isolate_group_->store_buffer()->set_prismarine_max_non_empty(
++      16 * StoreBuffer::kMaxNonEmpty);
++}
++
++void Heap::PrismarineEvacuated(intptr_t freed_bytes) {
++  const int64_t moved = prismarine_round_moved_.exchange(0);
++  if (!prismarine_round_running_) return;
++  prismarine_round_running_ = false;
++  isolate_group_->store_buffer()->set_prismarine_max_non_empty(0);
++  prismarine_round_ended_ = true;
++  prismarine_moved_bytes_ = moved;
++  prismarine_freed_bytes_ = freed_bytes;
++  prismarine_rounds_.fetch_add(1);
++}
++
+ void Heap::NotifyDestroyed() {
+   TIMELINE_FUNCTION_GC_DURATION(Thread::Current(), "NotifyDestroyed");
+   CollectAllGarbage(GCReason::kDestroyed, /*compact=*/true);
+@@ -652,6 +708,12 @@ void Heap::CollectOldSpaceGarbage(Thread* thread,
+     thread->isolate_group()->handler_info_cache()->Clear();
+     thread->isolate_group()->ClearCatchEntryMovesCacheLocked();
+     assume_scavenge_will_fail_ = false;
++    // prismarine: a round of Dart_PrismarineEvacuate gives its freed pages
++    // back to the OS.
++    if (prismarine_round_ended_) {
++      prismarine_round_ended_ = false;
++      Page::ClearCache();
++    }
+   }
+ }
+ 
+diff --git a/runtime/vm/heap/heap.h b/runtime/vm/heap/heap.h
+index 0b0db658..f75418c0 100644
+--- a/runtime/vm/heap/heap.h
++++ b/runtime/vm/heap/heap.h
+@@ -120,6 +120,20 @@ class Heap {
+   bool PrismarineMarkHeld() const;
+   // mcsm: Dart_PrismarineOldSpace.
+   intptr_t McsmOldSpace(intptr_t request, int64_t* figures);
++  // prismarine: Dart_PrismarineEvacuate.
++  intptr_t PrismarineEvacuate(intptr_t max_bytes,
++                              intptr_t max_live_percent,
++                              int64_t* figures);
++  // prismarine: the limits of the evacuation that a mark selects at its
++  // start. A round of Dart_PrismarineEvacuate replaces the VM's own limits
++  // in |page_bytes| and |max_bytes| and becomes the running round.
++  void PrismarineTakeEvacuation(intptr_t* page_bytes, intptr_t* max_bytes);
++  bool PrismarineRoundRunning() const { return prismarine_round_running_; }
++  // prismarine: counts the bytes that an evacuation task moved.
++  void PrismarineMoved(intptr_t bytes) { prismarine_round_moved_ += bytes; }
++  // prismarine: records the end of the running round with the capacity that
++  // the old space gave back. Does nothing without a running round.
++  void PrismarineEvacuated(intptr_t freed_bytes);
+   void NotifyDestroyed();
+ 
+   Dart_PerformanceMode mode() const { return mode_; }
+@@ -399,6 +413,16 @@ class Heap {
+   // mcsm: until when a mark Dart_PrismarineOldSpace started waits, finished,
+   // for its compaction.
+   RelaxedAtomic<int64_t> mcsm_mark_held_until_ = {0};
++  // prismarine: the limits of the next round of Dart_PrismarineEvacuate, 0
++  // when none is asked for.
++  intptr_t prismarine_evacuate_bytes_ = 0;
++  intptr_t prismarine_evacuate_page_bytes_ = 0;
++  bool prismarine_round_running_ = false;
++  bool prismarine_round_ended_ = false;
++  RelaxedAtomic<int64_t> prismarine_round_moved_ = {0};
++  RelaxedAtomic<int64_t> prismarine_rounds_ = {0};
++  RelaxedAtomic<int64_t> prismarine_moved_bytes_ = {0};
++  RelaxedAtomic<int64_t> prismarine_freed_bytes_ = {0};
+ 
+   bool assume_scavenge_will_fail_;
+ 
+diff --git a/runtime/vm/heap/incremental_compactor.cc b/runtime/vm/heap/incremental_compactor.cc
+index 6afec5ac..d1a7a510 100644
+--- a/runtime/vm/heap/incremental_compactor.cc
++++ b/runtime/vm/heap/incremental_compactor.cc
+@@ -31,8 +31,10 @@ bool GCIncrementalCompactor::Epilogue(PageSpace* old_space) {
+   ASSERT(Thread::Current()->OwnsGCSafepoint());
+   TIMELINE_FUNCTION_GC_DURATION(Thread::Current(), "FinishIncrementalCompact");
+   if (!HasEvacuationCandidates(old_space)) {
++    old_space->heap_->PrismarineEvacuated(0);
+     return false;
+   }
++  const intptr_t capacity_before = old_space->usage_.capacity_in_words;
+   old_space->MakeIterable();
+   CheckFreeLists(old_space);
+   CheckPreEvacuate(old_space);
+@@ -41,6 +43,9 @@ bool GCIncrementalCompactor::Epilogue(PageSpace* old_space) {
+   CheckFreeLists(old_space);
+   FreeEvacuatedPages(old_space);
+   VerifyAfterIncrementalCompaction(old_space);
++  old_space->heap_->PrismarineEvacuated(
++      (capacity_before - old_space->usage_.capacity_in_words)
++      << kWordSizeLog2);
+   return true;
+ }
+ 
+@@ -66,6 +71,9 @@ void GCIncrementalCompactor::Abort(PageSpace* old_space) {
+     }
+   }
+ 
++  if (FLAG_verbose_gc && old_space->heap_->PrismarineRoundRunning()) {
++    OS::PrintErr("prismarine round: stopped by a full store buffer\n");
++  }
+   old_space->PauseConcurrentMarking();
+ 
+   for (Page* page = old_space->pages_; page != nullptr; page = page->next()) {
+@@ -176,13 +184,15 @@ class PrologueTask : public SafepointTask {
+ 
+ bool GCIncrementalCompactor::SelectEvacuationCandidates(PageSpace* old_space) {
+   // Only evacuate pages that are at least half empty.
+-  constexpr intptr_t kEvacuationThreshold = Page::kPageSize / 2;
++  intptr_t evacuation_threshold = Page::kPageSize / 2;
+ 
+   // Evacuate no more than this amount of objects. This puts a bound on the
+   // stop-the-world evacuate step that is similar to the existing longest
+   // stop-the-world step of the scavenger.
+-  const intptr_t kMaxEvacuatedBytes =
++  intptr_t max_evacuated_bytes =
+       (old_space->heap_->new_space()->ThresholdInWords() << kWordSizeLog2) / 4;
++  old_space->heap_->PrismarineTakeEvacuation(&evacuation_threshold,
++                                             &max_evacuated_bytes);
+ 
+   PrologueState state;
+   {
+@@ -192,7 +202,7 @@ bool GCIncrementalCompactor::SelectEvacuationCandidates(PageSpace* old_space) {
+       if (page->is_never_evacuate()) continue;
+ 
+       intptr_t live_bytes = page->live_bytes();
+-      if (live_bytes > kEvacuationThreshold) continue;
++      if (live_bytes > evacuation_threshold) continue;
+ 
+       state.pages.Add({page, live_bytes});
+     }
+@@ -206,7 +216,7 @@ bool GCIncrementalCompactor::SelectEvacuationCandidates(PageSpace* old_space) {
+     intptr_t cumulative_live_bytes = 0;
+     for (intptr_t i = 0; i < state.pages.length(); i++) {
+       intptr_t live_bytes = state.pages[i].live_bytes;
+-      if (cumulative_live_bytes + live_bytes <= kMaxEvacuatedBytes) {
++      if (cumulative_live_bytes + live_bytes <= max_evacuated_bytes) {
+         num_candidates++;
+         cumulative_live_bytes += live_bytes;
+         state.pages[i].page->set_evacuation_candidate(true);
+@@ -227,6 +237,12 @@ bool GCIncrementalCompactor::SelectEvacuationCandidates(PageSpace* old_space) {
+     state.freelist_limit =
+         old_space->num_freelists_ * (FreeList::kNumLists + 1);
+ 
++    if (FLAG_verbose_gc && old_space->heap_->PrismarineRoundRunning()) {
++      OS::PrintErr("prismarine round: %" Pd " pages of %" Pd
++                   " at most %" Pd " KB live, %" Pd " KB to move\n",
++                   num_candidates, state.pages.length(),
++                   evacuation_threshold >> 10, cumulative_live_bytes >> 10);
++    }
+     if (num_candidates == 0) return false;
+   }
+ 
+@@ -719,6 +735,7 @@ class EpilogueTask : public SafepointTask {
+ 
+     old_space_->ReleaseLock(freelist_);
+     old_space_->usage_.used_in_words -= (bytes_evacuated >> kWordSizeLog2);
++    old_space_->heap_->PrismarineMoved(bytes_evacuated);
+ #if defined(SUPPORT_TIMELINE)
+     tbes.SetNumArguments(1);
+     tbes.FormatArgument(0, "bytes_evacuated", "%" Pd, bytes_evacuated);
+diff --git a/runtime/vm/heap/pointer_block.cc b/runtime/vm/heap/pointer_block.cc
+index 39051570..08685bc5 100644
+--- a/runtime/vm/heap/pointer_block.cc
++++ b/runtime/vm/heap/pointer_block.cc
+@@ -230,7 +230,8 @@ void BlockStack<BlockSize>::List::Push(Block* block) {
+ 
+ bool StoreBuffer::Overflowed() {
+   MonitorLocker ml(&monitor_);
+-  return (full_.length() + partial_.length()) > kMaxNonEmpty;
++  const intptr_t max = prismarine_max_non_empty_;
++  return (full_.length() + partial_.length()) > (max > 0 ? max : kMaxNonEmpty);
+ }
+ 
+ intptr_t StoreBuffer::Size() {
+diff --git a/runtime/vm/heap/pointer_block.h b/runtime/vm/heap/pointer_block.h
+index d6968989..153347e9 100644
+--- a/runtime/vm/heap/pointer_block.h
++++ b/runtime/vm/heap/pointer_block.h
+@@ -6,6 +6,7 @@
+ #define RUNTIME_VM_HEAP_POINTER_BLOCK_H_
+ 
+ #include "platform/assert.h"
++#include "platform/atomic.h"
+ #include "platform/memory_sanitizer.h"
+ #include "vm/globals.h"
+ #include "vm/os_thread.h"
+@@ -301,6 +302,15 @@ class StoreBuffer : public BlockStack<kStoreBufferBlockSize> {
+   // action).
+   bool Overflowed();
+   intptr_t Size();
++
++  // prismarine: the threshold of non-empty blocks in place of kMaxNonEmpty
++  // while a round of Dart_PrismarineEvacuate runs, 0 for kMaxNonEmpty.
++  void set_prismarine_max_non_empty(intptr_t blocks) {
++    prismarine_max_non_empty_ = blocks;
++  }
++
++ private:
++  RelaxedAtomic<intptr_t> prismarine_max_non_empty_ = {0};
+ };
+ 
+ typedef StoreBuffer::Block StoreBufferBlock;

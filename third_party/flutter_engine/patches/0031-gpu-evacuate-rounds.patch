@@ -1,0 +1,84 @@
+From 9d21281ffe70dfd7f64dcc964f30fbc5841f63e2 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Tue, 1 Dec 2026 09:05:37 +0100
+Subject: [PATCH] flutter_gpu (prismarine): PrismarineEvacuate starts a round
+ of incremental compaction (Dart_PrismarineEvacuate, the Dart patch
+ vm-prismarine-evacuate) and PrismarineHeap gives the rounds' figures 5 to 7;
+ feature bit 32768
+
+The old space of the VM gives pages back only when compacted, and the compaction of Dart_PrismarineOldSpace(2) slides the whole heap in one pause. A round moves a bounded number of bytes out of the emptiest pages at the finalize of its mark, which an app runs at its idle points ahead of a pause of its own, such as a scene switch.
+---
+ engine/src/flutter/lib/gpu/context.cc | 17 +++++++++++++++--
+ engine/src/flutter/lib/gpu/context.h  | 15 ++++++++++++++-
+ 2 files changed, 29 insertions(+), 3 deletions(-)
+
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index 677e1746281..03a5279df8f 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -287,7 +287,10 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+   // mcsm11: 8192 = PrismarineDetach and PrismarineGcIdle (every backend).
+   //
+   // mcsm12: 16384 = PrismarineOldSpace and PrismarineHeap (every backend).
+-  const int64_t common = 1 | 2 | 4 | 8 | 512 | 8192 | 16384;
++  //
++  // prismarine: 32768 = PrismarineEvacuate and the heap figures 5 to 7
++  // (every backend).
++  const int64_t common = 1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768;
+   switch (backend) {
+     case 0:
+       return common | 16 | 64 | 256 | 1024 | 2048 | 4096;
+@@ -327,10 +330,20 @@ int64_t InternalFlutterGpu_PrismarineOldSpace(int64_t request) {
+ }
+ 
+ int64_t InternalFlutterGpu_PrismarineHeap(int64_t which) {
+-  if (which < 0 || which > 4) {
++  if (which < 0 || which > 7) {
+     return -1;
+   }
++  if (which >= 5) {
++    int64_t rounds[3] = {0, 0, 0};
++    Dart_PrismarineEvacuate(0, 0, rounds);
++    return rounds[which - 5];
++  }
+   int64_t figures[5] = {0, 0, 0, 0, 0};
+   Dart_PrismarineOldSpace(0, figures);
+   return figures[which];
+ }
++
++int64_t InternalFlutterGpu_PrismarineEvacuate(int64_t max_bytes,
++                                              int64_t max_live_percent) {
++  return Dart_PrismarineEvacuate(max_bytes, max_live_percent, nullptr);
++}
+diff --git a/engine/src/flutter/lib/gpu/context.h b/engine/src/flutter/lib/gpu/context.h
+index 3a7217cbad8..ccc1b750c55 100644
+--- a/engine/src/flutter/lib/gpu/context.h
++++ b/engine/src/flutter/lib/gpu/context.h
+@@ -164,10 +164,23 @@ extern int64_t InternalFlutterGpu_PrismarineOldSpace(int64_t request);
+ 
+ /// mcsm12: one of the isolate group's heap figures in bytes ([which] 0 old
+ /// space used, 1 its capacity, 2 its external, 3 new space used, 4 its
+-/// capacity; -1 for another [which]). Not a leaf call.
++/// capacity; -1 for another [which]). The evacuation adds the figures of
++/// InternalFlutterGpu_PrismarineEvacuate: 5 the rounds finished, 6 the bytes
++/// the last round moved, 7 the old-space capacity it gave back. Not a leaf
++/// call.
+ FLUTTER_GPU_EXPORT
+ extern int64_t InternalFlutterGpu_PrismarineHeap(int64_t which);
+ 
++/// prismarine (feature bit 32768): starts a round of incremental compaction
++/// now (Dart_PrismarineEvacuate) unless an old-space mark or sweep runs. The
++/// finalize of its mark, at a later idle point, moves up to [max_bytes] of
++/// live objects out of the emptiest pages, those at most [max_live_percent]
++/// percent full, and gives the pages back. Returns 1 when a round started,
++/// else 0. Not a leaf call.
++FLUTTER_GPU_EXPORT
++extern int64_t InternalFlutterGpu_PrismarineEvacuate(int64_t max_bytes,
++                                                     int64_t max_live_percent);
++
+ }  // extern "C"
+ 
+ #endif  // FLUTTER_LIB_GPU_CONTEXT_H_
+-- 
+2.54.0 (Apple Git-157)
+

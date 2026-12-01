@@ -348,6 +348,27 @@ first release with the patch.
   inside the engine keep their forms.
 - `dart/0004-vm-prismarine-names.patch` (prismarine1) renames `Dart_McsmIdle` and `Dart_McsmOldSpace` to
   `Dart_PrismarineIdle` and `Dart_PrismarineOldSpace`.
+- `dart/0005-vm-held-mark-every-finalize.patch` keeps a mark that `Dart_PrismarineOldSpace(1)` started for the
+  compaction on every finalize path of the VM: an old-space allocation, a promotion, the marker's interrupt and
+  `Dart_NotifyIdle` leave it alone as `Dart_PrismarineIdle` did. Only the hard threshold or the compaction finalizes
+  it. Before, a hold of a scene switch without idle calls for 100 ms ended the mark as a sweep and the compaction marked
+  again.
+- `0031-gpu-evacuate-rounds.patch` adds `InternalFlutterGpu_PrismarineEvacuate(max bytes, max live percent)` to
+  `lib/gpu/context` and the figures 5 to 7 to `InternalFlutterGpu_PrismarineHeap`, through `Dart_PrismarineEvacuate`,
+  with feature bit 32768.
+- `dart/0006-vm-prismarine-evacuate.patch` adds `Dart_PrismarineEvacuate(max bytes, max live percent, figures)`, a round
+  of incremental compaction. It starts a mark now whose finalize, at the next idle call, moves the live objects of the
+  emptiest pages, those at most the given percent full, up to the given bytes, frees the pages and empties the page
+  cache. The pause grows with the bytes moved. While a round runs, the store buffer takes 16 times its usual blocks
+  before a scavenge stops the round. The figures are the rounds finished, the bytes the last one moved and the
+  capacity it gave back. With `--verbose_gc` each round prints its pages and bytes, and a round that a full store buffer
+  stopped says so.
+- `0032-macos-hdr-surfaces.patch` adds `-[FlutterViewController setPrismarineHeadroom:]`. A headroom above 0 makes the
+  view's surfaces `kCVPixelFormatType_64RGBAHalf` IOSurfaces with RGBA16Float textures in `kCGColorSpaceExtendedSRGB`,
+  tagged with `kIOSurfaceContentHeadroom` on macOS 15 and later. Their layers take `preferredDynamicRange` high and the
+  headroom as `contentsHeadroom` on macOS 26 and later, `wantsExtendedDynamicRangeContent` on macOS 14 to 25. Impeller's
+  offscreen layers follow the RGBA16Float backing store. A switch between SDR and HDR flushes the cached surfaces. A
+  headroom of 0 keeps the surfaces of the stock engine, byte for byte. Feature bit 65536 on Metal.
 
 ## Checks of the current release
 

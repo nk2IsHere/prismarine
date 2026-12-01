@@ -1,0 +1,402 @@
+From f016a9ddd7482f2b33e9d966c45015c40d7b5ea5 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Tue, 1 Dec 2026 09:19:24 +0100
+Subject: [PATCH] macos (prismarine): FlutterViewController
+ setPrismarineHeadroom: makes the view's surfaces RGBA16Float IOSurfaces in
+ extended sRGB, tagged with the headroom, on layers that macOS shows in EDR;
+ feature bit 65536 on Metal
+
+A game's renderer produces values above SDR white that the 8- and 10-bit surfaces clip. With a headroom above 0 the surfaces hold half floats in extended sRGB, where 1.0 is SDR white, and their layers ask for the high dynamic range with that content headroom on macOS 26 and later, or for extended dynamic range content on macOS 14 to 25. A switch between the two flushes the cached surfaces as the wide gamut switch does. A headroom of 0 keeps the surfaces and layers of the stock engine.
+---
+ engine/src/flutter/lib/gpu/context.cc         |  5 +-
+ .../framework/Headers/FlutterViewController.h |  8 +++
+ .../macos/framework/Source/FlutterSurface.h   | 13 +++++
+ .../macos/framework/Source/FlutterSurface.mm  | 48 ++++++++++++++++--
+ .../framework/Source/FlutterSurfaceManager.h  | 10 ++++
+ .../framework/Source/FlutterSurfaceManager.mm | 50 +++++++++++++++++--
+ .../macos/framework/Source/FlutterView.h      |  5 ++
+ .../macos/framework/Source/FlutterView.mm     |  4 ++
+ .../framework/Source/FlutterViewController.mm | 10 ++++
+ 9 files changed, 143 insertions(+), 10 deletions(-)
+
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index 03a5279df8f..6bfcc142ca4 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -290,10 +290,13 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+   //
+   // prismarine: 32768 = PrismarineEvacuate and the heap figures 5 to 7
+   // (every backend).
++  //
++  // prismarine: 65536 = the embedder's HDR surfaces: on macOS
++  // FlutterViewController setPrismarineHeadroom: (Metal).
+   const int64_t common = 1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768;
+   switch (backend) {
+     case 0:
+-      return common | 16 | 64 | 256 | 1024 | 2048 | 4096;
++      return common | 16 | 64 | 256 | 1024 | 2048 | 4096 | 65536;
+     case 1:
+       return common | 64 | 128 | 1024;
+     case 2:
+diff --git a/engine/src/flutter/shell/platform/darwin/macos/framework/Headers/FlutterViewController.h b/engine/src/flutter/shell/platform/darwin/macos/framework/Headers/FlutterViewController.h
+index f20aea4125c..59913071537 100644
+--- a/engine/src/flutter/shell/platform/darwin/macos/framework/Headers/FlutterViewController.h
++++ b/engine/src/flutter/shell/platform/darwin/macos/framework/Headers/FlutterViewController.h
+@@ -209,6 +209,14 @@ FLUTTER_DARWIN_EXPORT
+  */
+ @property(readwrite, nonatomic, nullable, copy) NSColor* backgroundColor;
+ 
++/**
++ * prismarine: the dynamic range of the view. A |headroom| above 1 makes the
++ * view's surfaces RGBA16Float in extended sRGB, where 1.0 is SDR white, and
++ * lets macOS show their values up to |headroom| on an EDR display. 0 returns
++ * to the standard surfaces. Call it on the main thread.
++ */
++- (void)setPrismarineHeadroom:(CGFloat)headroom;
++
+ @end
+ 
+ #endif  // FLUTTER_SHELL_PLATFORM_DARWIN_MACOS_FRAMEWORK_HEADERS_FLUTTERVIEWCONTROLLER_H_
+diff --git a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.h b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.h
+index 8e4169b468c..f4f2eb70bea 100644
+--- a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.h
++++ b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.h
+@@ -31,6 +31,16 @@
+                               device:(nonnull id<MTLDevice>)device
+                      enableWideGamut:(BOOL)enableWideGamut;
+ 
++/**
++ * prismarine: a surface of the given dynamic range. A |headroom| above 0 makes
++ * an RGBA16Float surface in extended sRGB, tagged with that headroom, which
++ * macOS shows in EDR. 0 makes the surface that |enableWideGamut| asks for.
++ */
++- (nonnull instancetype)initWithSize:(CGSize)size
++                              device:(nonnull id<MTLDevice>)device
++                     enableWideGamut:(BOOL)enableWideGamut
++                            headroom:(CGFloat)headroom;
++
+ @property(readonly, nonatomic, nonnull) IOSurfaceRef ioSurface;
+ @property(readonly, nonatomic) CGSize size;
+ @property(readonly, nonatomic) int64_t textureId;
+@@ -38,6 +48,9 @@
+ @property(readonly, nonatomic) BOOL isInUse;
+ // Whether the surface was created with wide gamut enabled.
+ @property(readonly, nonatomic) BOOL isWideGamut;
++// prismarine: the headroom of an extended dynamic range surface, 0 for a
++// standard one. Setting it tags the IOSurface again.
++@property(nonatomic) CGFloat headroom;
+ 
+ @end
+ 
+diff --git a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.mm b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.mm
+index 963ac63831e..8b90940108f 100644
+--- a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.mm
++++ b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.mm
+@@ -17,6 +17,7 @@ @interface FlutterSurface () {
+   BOOL _isInUseOverride;
+   // Whether this surface was created with wide gamut enabled.
+   BOOL _isWideGamut;
++  CGFloat _headroom;
+ }
+ @end
+ 
+@@ -42,6 +43,18 @@ - (BOOL)isWideGamut {
+   return _isWideGamut;
+ }
+ 
++- (CGFloat)headroom {
++  return _headroom;
++}
++
++- (void)setHeadroom:(CGFloat)headroom {
++  if (_headroom == headroom) {
++    return;
++  }
++  _headroom = headroom;
++  [FlutterSurface tagIOSurface:_ioSurface headroom:headroom];
++}
++
+ - (BOOL)isInUseOverride {
+   return _isInUseOverride;
+ }
+@@ -53,13 +66,24 @@ - (void)setIsInUseOverride:(BOOL)isInUseOverride {
+ - (instancetype)initWithSize:(CGSize)size
+                       device:(id<MTLDevice>)device
+              enableWideGamut:(BOOL)enableWideGamut {
++  return [self initWithSize:size device:device enableWideGamut:enableWideGamut headroom:0];
++}
++
++- (instancetype)initWithSize:(CGSize)size
++                      device:(id<MTLDevice>)device
++             enableWideGamut:(BOOL)enableWideGamut
++                    headroom:(CGFloat)headroom {
+   if (self = [super init]) {
+     self->_size = size;
+     self->_isWideGamut = enableWideGamut;
++    self->_headroom = headroom;
+     self->_ioSurface.Reset([FlutterSurface createIOSurfaceWithSize:size
+-                                                   enableWideGamut:enableWideGamut]);
++                                                   enableWideGamut:enableWideGamut
++                                                          headroom:headroom]);
+     MTLPixelFormat pixelFormat =
+-        enableWideGamut ? MTLPixelFormatBGRA10_XR : MTLPixelFormatBGRA8Unorm;
++        headroom > 0      ? MTLPixelFormatRGBA16Float
++        : enableWideGamut ? MTLPixelFormatBGRA10_XR
++                          : MTLPixelFormatBGRA8Unorm;
+     self->_texture = [FlutterSurface createTextureForIOSurface:_ioSurface
+                                                           size:size
+                                                         device:device
+@@ -89,10 +113,21 @@ + (FlutterSurface*)fromFlutterMetalTexture:(const FlutterMetalTexture*)texture {
+   return (__bridge FlutterSurface*)texture->user_data;
+ }
+ 
+-+ (IOSurfaceRef)createIOSurfaceWithSize:(CGSize)size enableWideGamut:(BOOL)enableWideGamut {
+++ (void)tagIOSurface:(IOSurfaceRef)surface headroom:(CGFloat)headroom {
++  if (@available(macOS 15.0, *)) {
++    IOSurfaceSetValue(surface, kIOSurfaceContentHeadroom, (__bridge CFTypeRef) @(headroom));
++  }
++}
++
+++ (IOSurfaceRef)createIOSurfaceWithSize:(CGSize)size
++                        enableWideGamut:(BOOL)enableWideGamut
++                               headroom:(CGFloat)headroom {
+   unsigned pixelFormat;
+   unsigned bytesPerElement;
+-  if (enableWideGamut) {
++  if (headroom > 0) {
++    pixelFormat = kCVPixelFormatType_64RGBAHalf;
++    bytesPerElement = 8;
++  } else if (enableWideGamut) {
+     // 10-bit wide gamut format (same as iOS)
+     pixelFormat = kCVPixelFormatType_40ARGBLEWideGamut;
+     bytesPerElement = 8;
+@@ -113,7 +148,10 @@ + (IOSurfaceRef)createIOSurfaceWithSize:(CGSize)size enableWideGamut:(BOOL)enabl
+   };
+ 
+   IOSurfaceRef res = IOSurfaceCreate((CFDictionaryRef)options);
+-  if (enableWideGamut) {
++  if (headroom > 0) {
++    IOSurfaceSetValue(res, kIOSurfaceColorSpace, kCGColorSpaceExtendedSRGB);
++    [FlutterSurface tagIOSurface:res headroom:headroom];
++  } else if (enableWideGamut) {
+     IOSurfaceSetValue(res, kIOSurfaceColorSpace, kCGColorSpaceExtendedSRGB);
+   } else {
+     IOSurfaceSetValue(res, kIOSurfaceColorSpace, kCGColorSpaceSRGB);
+diff --git a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.h b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.h
+index c2a2cf2e8d3..4e993551c40 100644
+--- a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.h
++++ b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.h
+@@ -63,6 +63,16 @@
+  */
+ - (void)setEnableWideGamut:(BOOL)enableWideGamut;
+ 
++/**
++ * prismarine: the dynamic range of the surfaces. A |headroom| above 0 makes
++ * them RGBA16Float in extended sRGB and lets their layers show values up to
++ * that headroom over SDR white. 0 returns to standard surfaces. A change
++ * between the two flushes the cached surfaces as the wide gamut setting does.
++ *
++ * Must be called on the platform thread.
++ */
++- (void)setHeadroom:(CGFloat)headroom;
++
+ /**
+  * Returns a back buffer surface of the given size to which Flutter can render content.
+  * A cached surface will be returned if available; otherwise a new one will be created.
+diff --git a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.mm b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.mm
+index 2852c825164..8f90fc7ba88 100644
+--- a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.mm
++++ b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterSurfaceManager.mm
+@@ -7,6 +7,7 @@
+ #import <Metal/Metal.h>
+ 
+ #include <algorithm>
++#include <atomic>
+ 
+ #include "flutter/fml/logging.h"
+ #import "flutter/shell/platform/darwin/macos/framework/Source/FlutterSurface.h"
+@@ -20,6 +21,9 @@ @interface FlutterSurfaceManager () {
+   CALayer* _containingLayer;
+   __weak id<FlutterSurfaceManagerDelegate> _delegate;
+   BOOL _wideGamut;
++  // prismarine: the headroom of the surfaces, 0 for standard ones. Read on
++  // the raster thread.
++  std::atomic<CGFloat> _headroom;
+ 
+   // Available (cached) back buffer surfaces. These will be cleared during
+   // present and replaced by current frong surfaces.
+@@ -59,6 +63,20 @@ - (void)commit:(NSArray<FlutterSurfacePresentInfo*>*)surfaces;
+   return colors[layer % colors.count];
+ }
+ 
++/// prismarine: lets |layer| show its contents up to |headroom| over SDR white,
++/// or in SDR for a |headroom| of 0.
++static void SetLayerDynamicRange(CALayer* layer, CGFloat headroom) {
++  if (@available(macOS 26.0, *)) {
++    layer.preferredDynamicRange = headroom > 0 ? CADynamicRangeHigh : CADynamicRangeStandard;
++    layer.contentsHeadroom = headroom;
++  } else if (@available(macOS 14.0, *)) {
++#pragma clang diagnostic push
++#pragma clang diagnostic ignored "-Wdeprecated-declarations"
++    layer.wantsExtendedDynamicRangeContent = headroom > 0;
++#pragma clang diagnostic pop
++  }
++}
++
+ /// Creates sublayers for given layer, each one displaying a portion of the
+ /// of the surface determined by a rectangle in the provided paint region.
+ static void UpdateContentSubLayers(CALayer* layer,
+@@ -66,7 +84,8 @@ static void UpdateContentSubLayers(CALayer* layer,
+                                    CGFloat scale,
+                                    CGSize surfaceSize,
+                                    NSColor* borderColor,
+-                                   const std::vector<FlutterRect>& paintRegion) {
++                                   const std::vector<FlutterRect>& paintRegion,
++                                   CGFloat headroom) {
+   // Adjust sublayer count to paintRegion count.
+   while (layer.sublayers.count > paintRegion.size()) {
+     [layer.sublayers.lastObject removeFromSuperlayer];
+@@ -97,6 +116,7 @@ static void UpdateContentSubLayers(CALayer* layer,
+     }
+ 
+     subLayer.contents = (__bridge id)surface;
++    SetLayerDynamicRange(subLayer, headroom);
+   }
+ }
+ 
+@@ -113,6 +133,7 @@ - (instancetype)initWithDevice:(id<MTLDevice>)device
+     _containingLayer = containingLayer;
+     _delegate = delegate;
+     _wideGamut = wideGamut;
++    _headroom = 0;
+     _backBufferCache = [[FlutterBackBufferCache alloc] init];
+     _frontSurfaces = [NSMutableArray array];
+     _layers = [NSMutableArray array];
+@@ -134,6 +155,17 @@ - (void)setEnableWideGamut:(BOOL)enableWideGamut {
+   [_frontSurfaces removeAllObjects];
+ }
+ 
++- (void)setHeadroom:(CGFloat)headroom {
++  FML_DCHECK([NSThread isMainThread]);
++  const CGFloat old = _headroom;
++  _headroom = headroom;
++  if ((old > 0) != (headroom > 0)) {
++    // The cached surfaces have the other pixel format.
++    [_backBufferCache flush];
++    [_frontSurfaces removeAllObjects];
++  }
++}
++
+ - (FlutterBackBufferCache*)backBufferCache {
+   return _backBufferCache;
+ }
+@@ -148,8 +180,15 @@ - (NSArray*)layers {
+ 
+ - (FlutterSurface*)surfaceForSize:(CGSize)size {
+   FlutterSurface* surface = [_backBufferCache removeSurfaceForSize:size];
++  // prismarine: a surface cached before a change of the dynamic range.
++  if (surface != nil && (surface.headroom > 0) != (_headroom > 0)) {
++    surface = nil;
++  }
+   if (surface == nil) {
+-    surface = [[FlutterSurface alloc] initWithSize:size device:_device enableWideGamut:_wideGamut];
++    surface = [[FlutterSurface alloc] initWithSize:size
++                                            device:_device
++                                   enableWideGamut:_wideGamut
++                                          headroom:_headroom];
+   }
+   return surface;
+ }
+@@ -170,8 +209,9 @@ - (void)commit:(NSArray<FlutterSurfacePresentInfo*>*)surfaces {
+ 
+   // Check if incoming surfaces match current wide gamut mode.
+   // If not, discard them by returning early - they will be released.
++  const CGFloat headroom = _headroom;
+   for (FlutterSurfacePresentInfo* info in surfaces) {
+-    if (info.surface.isWideGamut != _wideGamut) {
++    if (info.surface.isWideGamut != _wideGamut || (info.surface.headroom > 0) != (headroom > 0)) {
+       return;
+     }
+   }
+@@ -211,9 +251,11 @@ - (void)commit:(NSArray<FlutterSurfacePresentInfo*>*)surfaces {
+       layer.frame = CGRectZero;
+       NSColor* borderColor = enableSurfaceDebugInfo ? GetBorderColorForLayer(i - 1) : nil;
+       UpdateContentSubLayers(layer, info.surface.ioSurface, scale, info.surface.size, borderColor,
+-                             info.paintRegion);
++                             info.paintRegion, headroom);
+     }
+     layer.zPosition = info.zIndex;
++    info.surface.headroom = headroom;
++    SetLayerDynamicRange(layer, headroom);
+   }
+ 
+   if (enableSurfaceDebugInfo) {
+diff --git a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterView.h b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterView.h
+index 116f46c5ef3..5adc7fc861d 100644
+--- a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterView.h
++++ b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterView.h
+@@ -82,6 +82,11 @@
+ - (nullable instancetype)initWithCoder:(nonnull NSCoder*)coder NS_UNAVAILABLE;
+ - (nonnull instancetype)init NS_UNAVAILABLE;
+ 
++/**
++ * prismarine: the dynamic range of the view's surfaces (FlutterSurfaceManager).
++ */
++- (void)setHeadroom:(CGFloat)headroom;
++
+ /**
+  * Returns SurfaceManager for this view. SurfaceManager is responsible for
+  * providing and presenting render surfaces.
+diff --git a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterView.mm b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterView.mm
+index ff99348dc9a..1b93c40e55e 100644
+--- a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterView.mm
++++ b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterView.mm
+@@ -63,6 +63,10 @@ - (void)setEnableWideGamut:(BOOL)enableWideGamut {
+   [_surfaceManager setEnableWideGamut:enableWideGamut];
+ }
+ 
++- (void)setHeadroom:(CGFloat)headroom {
++  [_surfaceManager setHeadroom:headroom];
++}
++
+ - (void)shutDown {
+   [_resizeSynchronizer shutDown];
+ }
+diff --git a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController.mm b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController.mm
+index 09ea8f37c21..f71bc14e04b 100644
+--- a/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController.mm
++++ b/engine/src/flutter/shell/platform/darwin/macos/framework/Source/FlutterViewController.mm
+@@ -297,6 +297,10 @@ @implementation FlutterViewController {
+   FlutterDartProject* _project;
+ 
+   std::shared_ptr<flutter::AccessibilityBridgeMac> _bridge;
++
++  // prismarine: the headroom of the view's surfaces, kept for a view made
++  // later.
++  CGFloat _prismarineHeadroom;
+ }
+ 
+ // Synthesize properties declared readonly.
+@@ -393,6 +397,7 @@ - (void)loadView {
+   if (_backgroundColor != nil) {
+     [flutterView setBackgroundColor:_backgroundColor];
+   }
++  [flutterView setHeadroom:_prismarineHeadroom];
+   FlutterViewWrapper* wrapperView = [[FlutterViewWrapper alloc] initWithFlutterView:flutterView
+                                                                          controller:self];
+   self.view = wrapperView;
+@@ -816,6 +821,11 @@ - (nonnull FlutterView*)createFlutterViewWithMTLDevice:(id<MTLDevice>)device
+                                 enableWideGamut:self.enableWideGamut];
+ }
+ 
++- (void)setPrismarineHeadroom:(CGFloat)headroom {
++  _prismarineHeadroom = headroom;
++  [_flutterView setHeadroom:headroom];
++}
++
+ - (void)updateWideGamutForScreen {
+   if (!self.enableWideGamut) {
+     return;
+-- 
+2.54.0 (Apple Git-157)
+
