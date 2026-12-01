@@ -126,9 +126,10 @@ Impeller Vulkan path, used by default where the machine has a working Vulkan dev
 
 - Windows uses its own instance and device through `vulkan-1.dll` and a swapchain per view on its window. ANGLE is the
   fallback when no device works. `PRISMARINE_RENDERER=gles` forces ANGLE.
-- Linux with GTK uses its own instance and device through `libvulkan.so.1`. Each frame reaches the GL context of GTK
-  without a copy through the CPU, through `VK_KHR_external_memory_fd` and `GL_EXT_memory_object_fd` with semaphores, or
-  else through a read-back. `PRISMARINE_RENDERER=gles` or `FLUTTER_LINUX_RENDERER=opengl` forces GL and `software` gives the
+- Linux with GTK uses its own instance and device through `libvulkan.so.1`. On Wayland each frame goes from the raster
+  thread to a swapchain on a subsurface over the view, and GTK draws nothing for it. Elsewhere each frame reaches the GL
+  context of GTK without a copy through the CPU, through `VK_KHR_external_memory_fd` and `GL_EXT_memory_object_fd` with
+  semaphores, or else through a read-back. `PRISMARINE_LINUX_PRESENT=gtk` takes the GL path on Wayland too. `PRISMARINE_RENDERER=gles` or `FLUTTER_LINUX_RENDERER=opengl` forces GL and `software` gives the
   software renderer of Flutter.
 - The engine logs its choice once, as `renderer: Vulkan <device> (api …, driver …, multiViewport, vertex viewport
   index)` or `renderer: ANGLE/GLES (…)`.
@@ -384,6 +385,12 @@ first release with the patch.
   log line that gives the reason. The build links `wayland-client`.
 - `0035-vulkan-float-backing-stores.patch` lets the embedder take a Vulkan backing store in R16G16B16A16_SFLOAT, the
   format of the HDR modes of 0033 and 0034, by mapping it in `VkFormatToImpellerFormat`.
+- `0036-linux-present-wayland-subsurface.patch` presents every frame on Wayland through the subsurface of 0034, in SDR
+  as a copy into a BGRA8 swapchain, from the view's first draw on. The renderer then queues no GTK draw for a frame and
+  paints nothing under the subsurface. The GTK draw of a frame cost 13.5 ms of the main thread at 3840 × 2160 on a Ryzen
+  7 5800X: a new 33 MB cairo surface, two fills of it and its upload under the frame, since GL's texture had alpha.
+  Without a subsurface GL's texture is RGB8, which GDK draws without that upload, and the draw runs after the frame
+  mutex is released.
 
 ## Checks of the current release
 
