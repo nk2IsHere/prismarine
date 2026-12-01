@@ -26,6 +26,10 @@ class GcPacing {
     this.heap,
     this.compactGrowthBytes,
     this.onCompact,
+    this.evacuate,
+    this.roundBytes = 64 << 20,
+    this.roundLivePercent = 95,
+    this.onRound,
   });
 
   final bool enabled;
@@ -75,6 +79,30 @@ class GcPacing {
   final void Function(double ms, int capacityBefore, int capacityAfter)?
   onCompact;
 
+  /// Starts a round of incremental compaction through the evacuation call
+  /// of flutter_gpu with the most bytes to move and the fullest page to take,
+  /// in percent. Returns 1 when a round started. Null on an engine without
+  /// the call, where the hold of a switch compacts instead.
+  final int Function(int maxBytes, int maxLivePercent)? evacuate;
+
+  /// The most bytes that one round moves. The pause of the idle point that
+  /// finishes a round grows with them.
+  final int roundBytes;
+
+  /// The fullest old-space page that a round empties, in percent.
+  final int roundLivePercent;
+
+  /// Receives each finished round with the bytes it moved, the capacity it
+  /// gave back and the time of the idle point that finished it, in ms.
+  final void Function(int moved, int freed, double ms)? onRound;
+
+  /// The number of rounds finished, as the engine counts them, when the
+  /// running round started. Null while no round runs.
+  int? _roundFrom;
+
+  /// The number of rounds started.
+  int rounds = 0;
+
   final _clock = Stopwatch()..start();
   int _frameStartUs = 0;
 
@@ -104,6 +132,7 @@ class GcPacing {
     final oldSpace = this.oldSpace, heap = this.heap;
     final growth = compactGrowthBytes;
     if (oldSpace == null || heap == null || growth == null) return;
+    if (evacuate != null) return;
     final capacity = heap(1);
     if (capacity < 0 || capacity - _compacted < growth) return;
     final now = _clock.elapsedMicroseconds;
@@ -124,6 +153,7 @@ class GcPacing {
     final oldSpace = this.oldSpace, heap = this.heap;
     final growth = compactGrowthBytes;
     if (oldSpace == null || heap == null || growth == null) return;
+    if (evacuate != null) return;
     final capacity = heap(1);
     if (capacity < 0 || capacity - _compacted < growth) return;
     final t0 = _clock.elapsedMicroseconds;
@@ -159,9 +189,39 @@ class GcPacing {
     final left = _frameStartUs + frameMicros - now;
     final budget = left > 0 ? left : 0;
     final ran = collect(budget, idleMinBytes, idleMaxBytes);
+    final ms = (_clock.elapsedMicroseconds - now) / 1000;
+    _rounds(ms);
     if (ran == 0) return;
     idleCollections++;
-    onIdle?.call(ran, (_clock.elapsedMicroseconds - now) / 1000, budget / 1000);
+    onIdle?.call(ran, ms, budget / 1000);
+  }
+
+  /// Runs the old space's compaction in rounds on an engine with the
+  /// evacuation call. A round starts at an idle point once the capacity of
+  /// the old space grew [compactGrowthBytes] past its size after the last
+  /// rounds, and rounds follow one another while each gives back capacity.
+  /// [ms] is the time of the idle point.
+  void _rounds(double ms) {
+    final evacuate = this.evacuate, heap = this.heap;
+    final growth = compactGrowthBytes;
+    if (evacuate == null || heap == null || growth == null) return;
+    if (_roundFrom case final from?) {
+      if (heap(5) <= from) return;
+      _roundFrom = null;
+      final freed = heap(7);
+      onRound?.call(heap(6), freed, ms);
+      if (freed <= 0) {
+        _compacted = heap(1);
+        return;
+      }
+    } else if (heap(1) - _compacted < growth) {
+      return;
+    }
+    final finished = heap(5);
+    if (evacuate(roundBytes, roundLivePercent) == 1) {
+      _roundFrom = finished;
+      rounds++;
+    }
   }
 
   bool _latency = false;

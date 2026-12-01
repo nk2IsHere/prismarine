@@ -146,4 +146,54 @@ void main() {
     gc.switchHold();
     expect(gc.lastPremarkAge, isNull);
   });
+
+  test('rounds of compaction start once the capacity grew, follow one '
+      'another while they give capacity back, and the hold compacts '
+      'nothing', () {
+    // The figures of the heap: 1 the capacity, 5 the rounds finished, 6 the
+    // bytes the last one moved and 7 the capacity it gave back.
+    final f = <int, int>{1: 100, 5: 0, 6: 0, 7: 0};
+    final asked = <(int, int)>[];
+    final reported = <(int, int)>[];
+    var compactions = 0;
+    final gc = GcPacing(
+      enabled: true,
+      collect: (_, _, _) => 0,
+      heap: (which) => f[which] ?? 0,
+      oldSpace: (request) {
+        if (request == 2) compactions++;
+        return request;
+      },
+      compactGrowthBytes: 50,
+      evacuate: (bytes, percent) {
+        asked.add((bytes, percent));
+        return 1;
+      },
+      roundBytes: 10,
+      roundLivePercent: 80,
+      onRound: (moved, freed, ms) => reported.add((moved, freed)),
+    );
+    gc.idlePoint();
+    expect(asked, [(10, 80)]);
+    gc.idlePoint();
+    expect(asked, hasLength(1));
+    f.addAll({1: 80, 5: 1, 6: 10, 7: 20});
+    gc.idlePoint();
+    expect(reported, [(10, 20)]);
+    expect(asked, hasLength(2));
+    f.addAll({5: 2, 6: 0, 7: 0});
+    gc.idlePoint();
+    expect(reported, [(10, 20), (0, 0)]);
+    expect(asked, hasLength(2));
+    // The capacity after the rounds is the new floor.
+    f[1] = 120;
+    gc.idlePoint();
+    expect(asked, hasLength(2));
+    f[1] = 130;
+    gc.idlePoint();
+    expect(asked, hasLength(3));
+    expect(gc.rounds, 3);
+    gc.switchHold();
+    expect(compactions, 0);
+  });
 }
