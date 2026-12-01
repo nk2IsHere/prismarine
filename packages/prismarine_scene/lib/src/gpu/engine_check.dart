@@ -6,7 +6,7 @@ import 'engine.dart';
 
 /// The engine release of this version of prismarine, the one in
 /// `third_party/flutter_engine/RELEASE`.
-const prismarineEngineRelease = 'engine-deb287481e3c-prismarine2';
+const prismarineEngineRelease = 'engine-deb287481e3c-prismarine3';
 
 /// Feature bits of the patched engine that code can require.
 abstract final class EngineFeatures {
