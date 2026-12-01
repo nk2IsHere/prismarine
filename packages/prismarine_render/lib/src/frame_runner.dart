@@ -403,8 +403,13 @@ class FrameRunner {
 
   /// Records [plan] and submits it. Completes when the GPU is done. With
   /// [present] the frame ends by copying that target into the next of three
-  /// presentation textures, which is [presented] once the GPU is done.
-  Future<bool> run(FramePlan plan, {String? present}) async {
+  /// presentation textures, which is [presented] once the GPU is done. With
+  /// [output] it draws that program into the copy in place of the copy.
+  Future<bool> run(
+    FramePlan plan, {
+    String? present,
+    PresentProgram? output,
+  }) async {
     final loadsBefore = assets.loadMs;
     _pipelineMs = 0;
     // A prepare for this frame runs after this point and sets it.
@@ -500,17 +505,10 @@ class FrameRunner {
     lastBuffersMs = (setup - targetsUs) / 1000;
     lastComputeMs = computeUs / 1000;
     lastRenderMs = (record.elapsedMicroseconds - setup - computeUs) / 1000;
-    gpu.Texture? copy;
     final t = present == null ? null : targets[present];
-    if (t != null) {
-      copy = _presentCopy(t);
-      cb.copyTextureToTexture(
-        gpu.TextureRegion(t),
-        gpu.TextureDestinationRegion(copy),
-      );
-    }
+    final copy = t == null ? null : _present(cb, t, host, output);
     if (_passLog case final log?) {
-      if (t != null) log.add('blit present');
+      if (t != null) log.add(output == null ? 'blit present' : 'draw present');
       // alloc: PRISMARINE_RENDER_PASS_LOG runs only
       File(_passLogPath!).writeAsStringSync('${log.join('\n')}\n');
     }

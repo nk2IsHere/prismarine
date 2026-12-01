@@ -13,6 +13,13 @@ one. `lastPartGpuMs` then holds the time of each part of the last finished frame
 pass first. A part is the time from the completion of the command buffer before it to its own completion, which
 includes the latency of the completion handler, a few tens of µs. A part costs one more submit on the CPU.
 
+`run` with `present` ends the frame with a copy of that target into the next of three presentation textures, which
+is `presented` once the GPU is done. With `output`, a `PresentProgram`, it draws that program into the copy in place of
+the copy of texels, for example to map the picture for a display of a high dynamic range. The program's vertex stage
+covers the target with three vertices and reads no buffers. Its pixel stage samples the present target as `source`
+through the sampler `s0` and reads one uniform block, whose bytes you may change between frames. The copy then has the
+program's format, half floats by default.
+
 A draw's `frontCounterClockwise` counts the winding on the render target with y down, as Direct3D does. The
 counter-clockwise front faces of glTF and OpenGL in clip space are clockwise there and need `false`, the default.
 
