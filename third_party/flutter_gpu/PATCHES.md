@@ -158,3 +158,15 @@ holds the list and throws otherwise.
   old-space mark-sweep.
 - Frames already submitted keep what they bound. Metal command buffers retain their resources and Vulkan ones track
   them. The object and its views must not be used again.
+
+## G18: rounds of incremental compaction
+
+- `natives.dart` has `_prismarineEngineEvacuate`, true when the process exports `InternalFlutterGpu_PrismarineEvacuate`
+  of engine patch 0031 with the Dart patch `dart/0006`. `prismarineEvacuate(maxBytes, maxLivePercent)` starts an
+  old-space mark now whose finalize, at a later `prismarineGcIdle`, moves up to `maxBytes` of live objects out of the
+  emptiest pages, those at most `maxLivePercent` percent full, and gives the pages back. It returns 1 when the round
+  started and 0 while a mark or a sweep runs or on other engines.
+- `prismarineHeap(which)` gives the figures of the rounds on such an engine: 5 the rounds finished, 6 the bytes that the
+  last round moved and 7 the old-space capacity that it gave back. Other engines return -1 for them.
+- The pause of a round's finalize grows with the bytes moved, not with the heap. A caller runs several rounds ahead of
+  a pause of its own, such as a scene switch, and the switch then needs no compaction of the whole old space.

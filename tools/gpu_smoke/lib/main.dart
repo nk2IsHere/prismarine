@@ -15,6 +15,7 @@ import 'package:flutter_gpu/gpu.dart' as gpu;
 import 'package:prismarine_scene/prismarine_scene.dart' show ScreenCopy;
 import 'package:vector_math/vector_math.dart';
 
+import 'old_space_rounds.dart';
 import 'release_10.dart';
 import 'release_11.dart';
 import 'release_7.dart';
@@ -180,6 +181,7 @@ Future<int> _smoke() async {
   final release10 = await release10Checks(_log);
   final release11 = await release11Checks(_log);
   final releasePrismarine1 = releasePrismarine1Checks(_log);
+  final rounds = await oldSpaceRoundChecks(_log);
   if (firstEmpty) {
     // ANGLE on Windows gives an empty first readback on the stock engine too,
     // while later readbacks work. The same target is read again without
@@ -226,7 +228,8 @@ Future<int> _smoke() async {
           release9 &&
           release10 &&
           release11 &&
-          releasePrismarine1
+          releasePrismarine1 &&
+          rounds
       ? 0
       : 2;
 }

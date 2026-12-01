@@ -119,6 +119,33 @@ int prismarineOldSpace(int request) =>
 int prismarineHeap(int which) =>
     _prismarineEngineOldSpace ? _prismarineHeap(which) : -1;
 
+// prismarine G18: whether the engine runs rounds of incremental compaction
+// (third_party/flutter_engine patch 0031 and the Dart patch dart/0006).
+final bool _prismarineEngineEvacuate = DynamicLibrary.process().providesSymbol(
+  'InternalFlutterGpu_PrismarineEvacuate',
+);
+
+@Native<Int64 Function(Int64, Int64)>(
+  symbol: 'InternalFlutterGpu_PrismarineEvacuate',
+)
+external int _prismarineEvacuate(int maxBytes, int maxLivePercent);
+
+/// prismarine G18: whether [prismarineEvacuate] reaches the VM and
+/// [prismarineHeap] gives the figures 5 to 7.
+bool get prismarineEvacuateSupported => _prismarineEngineEvacuate;
+
+/// prismarine G18: starts a round of incremental compaction now, unless an
+/// old-space mark or sweep runs. The finalize of its mark, at a later idle
+/// point of [prismarineGcIdle], moves up to [maxBytes] of live objects out of
+/// the emptiest old-space pages, those at most [maxLivePercent] percent full,
+/// and gives those pages back. [prismarineHeap] 5 counts the rounds finished,
+/// 6 gives the bytes the last round moved and 7 the capacity it gave back.
+/// Returns 1 when a round started, else 0, and 0 on other engines.
+int prismarineEvacuate(int maxBytes, int maxLivePercent) =>
+    _prismarineEngineEvacuate
+    ? _prismarineEvacuate(maxBytes, maxLivePercent)
+    : 0;
+
 /// prismarine G11: [o]'s native pointer (libc `memmove(p, p, 0)` returns p; the
 /// FFI passes a wrapper as its native field). Read once per object
 /// ([_prismarineSelf]): a wrapper passed to a native call becomes a new Pointer

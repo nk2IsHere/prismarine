@@ -38,8 +38,8 @@ bool releasePrismarine1Checks(void Function(String) log) {
           ? 'new space used ${f[3]}, capacity ${f[4]}'
           : f[2] < 0
           ? 'old space external ${f[2]}'
-          : gpu.prismarineHeap(5) != -1
-          ? 'figure 5 is ${gpu.prismarineHeap(5)}, want -1'
+          : gpu.prismarineHeap(8) != -1
+          ? 'figure 8 is ${gpu.prismarineHeap(8)}, want -1'
           : null,
     );
   } on Object catch (e) {
