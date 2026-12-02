@@ -13,8 +13,9 @@
 /// MSVC toolchain from the C++ build tools of Visual Studio. Linux builds
 /// need a C compiler. A crate that links ALSA needs its headers from
 /// `libasound2-dev`. A crate that builds C with CMake needs CMake. It is
-/// found through `$CMAKE` and `PATH`, then through Homebrew and the CMake app
-/// on macOS or as the CMake bundled with Visual Studio on Windows.
+/// found through `$CMAKE`, on Windows then as the CMake bundled with the newest
+/// Visual Studio, then through `PATH`, and on macOS through Homebrew and the
+/// CMake app.
 library;
 
 import 'dart:io';
@@ -331,22 +332,26 @@ bool _onPath(String exe) {
       );
 }
 
-/// Returns the path of CMake from `$CMAKE` or `PATH`, then from Homebrew and
-/// the CMake app on macOS or from Visual Studio on Windows. Returns null when
-/// none is found.
+/// Returns the path of CMake from `$CMAKE`, then on Windows the CMake bundled
+/// with the newest Visual Studio, then from `PATH`, then from Homebrew and the
+/// CMake app on macOS. Returns null when none is found.
+///
+/// On Windows the generator is that of the newest Visual Studio, and only
+/// its own CMake surely knows it: CMake 3.31 on `PATH` has no generator for
+/// Visual Studio 2026, so beside it the build of a CMake crate failed.
 String? _findCmake() {
   final env = Platform.environment['CMAKE'];
   if (env != null && File(env).existsSync()) return env;
   final exe = Platform.isWindows ? 'cmake.exe' : 'cmake';
   final sep = Platform.isWindows ? ';' : ':';
   for (final dir in [
+    if (Platform.isWindows) ?_visualStudioCmakeDir(),
     ...(Platform.environment['PATH'] ?? '').split(sep),
     if (Platform.isMacOS) ...[
       '/opt/homebrew/bin',
       '/usr/local/bin',
       '/Applications/CMake.app/Contents/bin',
     ],
-    if (Platform.isWindows) ?_visualStudioCmakeDir(),
   ]) {
     if (dir.isEmpty) continue;
     final f = File('$dir${Platform.pathSeparator}$exe');
