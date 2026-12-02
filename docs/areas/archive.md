@@ -12,15 +12,25 @@ again since it opened opens anew, while the holders of the old handle keep readi
 `close`. The archive closes after the last one.
 
 Opening keeps the crate's central directory, about 250 bytes an entry with its name, with a table of the lower-cased
-names' 64-bit hashes for lookups without case. An archive of 196,004 entries opened in 0.3 s on the Mac and 0.5 s on
-the workstation. An archive that holds two names that differ only in case does not open.
+names' 64-bit hashes for lookups without case and a table of each entry's place, sizes, CRC and method. An archive of
+196,004 entries opened in 0.3 s on the Mac and 0.5 s on the workstation. An archive that holds two names that differ
+only in case does not open. A lookup folds an ASCII name byte by byte and allocates nothing. The first `list` or
+`hasFolder` makes the archive's folders, each with its subfolders and files, once for the process. A listing then
+costs what it returns. `Archive.holds` answers for an archive that the process has not opened by reading it once and
+closing it again. It keeps the answer until the file changes.
 
 Each read is a read at a position of the archive's one file handle, `pread` on macOS and Linux and a read with an
-offset on Windows. Isolates that read side by side share no cursor. A compressed entry is decoded on the thread that
-reads it. A read of a whole entry checks its CRC.
+offset on Windows. Isolates that read side by side share no cursor. A stored entry is read straight into its buffer.
+The packed bytes of a zstd entry are read in one call and decoded with a zstd context that each thread keeps. A part of
+a zstd entry from its start, such as the head of a glTF binary, decodes only as far as the part. A read of a whole
+entry checks its CRC. Entries of other methods go through the crate's reader.
 
 `readMany` sorts the entries by their place in the file and reads neighbours less than 256 KB apart in one read of at
-most 64 MB. The crate then reads each entry from that buffer.
+most 64 MB. Each entry is then decoded from that buffer.
+
+`readAsync` and `readManyAsync` run on a pool of threads of the library, half the machine's processors and at least
+two. The isolate that asked gets the bytes through a listener of its own, which keeps the isolate alive while a read
+runs. The isolate's other work goes on meanwhile.
 
 The bytes of a read are native memory that a finalizer frees with the list. The finalizer also runs when the isolate
 ends. A list that goes to another isolate is copied first.

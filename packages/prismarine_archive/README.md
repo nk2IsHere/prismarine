@@ -8,8 +8,11 @@ the package's build hook builds. The details are on [the area page](../../docs/a
 ## Usage
 
 `Archive.open` opens a zip. `find` gives an entry's number by its name, compared without case. `read` gives the bytes
-of an entry or of a range of it. `readMany` gives the bytes of several entries, read in long runs of the file. `entry`
-gives an entry's size, packed size, method, CRC and time. `names` lists every entry. Call `close` once for each
+of an entry or of a range of it. `readMany` gives the bytes of several entries, read in long runs of the file.
+`readAsync` and `readManyAsync` do the same on threads of the library while the isolate goes on, as `dart:io` reads a
+file. `entry` gives an entry's size, packed size, method, CRC and time. `name` gives its spelling. `list` gives the
+subfolders and files of one folder. `hasFolder` tells whether a folder holds an entry. `names` lists every entry.
+`Archive.holds` tells whether a zip holds a name without opening it in the isolate. Call `close` once for each
 `open`.
 
 `ArchiveWriter` writes a new archive. `addFile`, `addBytes` and `copy` add entries. `finish` writes the archive

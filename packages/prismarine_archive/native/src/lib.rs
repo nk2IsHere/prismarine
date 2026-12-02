@@ -8,6 +8,9 @@
 //! keeps a message for `prismarine_archive_error` on the calling thread.
 
 mod archive;
+mod decode;
+mod folders;
+mod pool;
 mod times;
 mod writer;
 
@@ -29,11 +32,14 @@ fn fail<T>(e: String, value: T) -> T {
     value
 }
 
+/// A file's size and time.
+type Stamp = (u64, Option<SystemTime>);
+
 struct Open {
     archive: Arc<Archive>,
     refs: usize,
     /// The size and time of the file when it was opened.
-    stamp: (u64, Option<SystemTime>),
+    stamp: Stamp,
 }
 
 #[derive(Default)]
@@ -42,6 +48,9 @@ struct Registry {
     open: HashMap<u64, Open>,
     by_path: HashMap<String, u64>,
     writers: HashMap<u64, Arc<Writer>>,
+    /// The answers of [`holds`] by the archive's path and the asked name,
+    /// with the file's size and time at the look.
+    held: HashMap<(String, String), (Stamp, bool)>,
 }
 
 static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
@@ -54,7 +63,7 @@ fn with_registry<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
     f(registry().get_or_insert_with(Registry::default))
 }
 
-fn stamp(path: &str) -> (u64, Option<SystemTime>) {
+fn stamp(path: &str) -> Stamp {
     std::fs::metadata(path).map_or((0, None), |m| (m.len(), m.modified().ok()))
 }
 
@@ -89,6 +98,32 @@ pub fn open(path: &str) -> Result<u64, String> {
         r.by_path.insert(path.to_string(), h);
         h
     }))
+}
+
+/// Whether the archive at `path` holds an entry `name`, compared without
+/// case. An archive open in the process answers from its index. Another is
+/// read once for the look and closed again. The answer is kept for the
+/// process until the file changes.
+pub fn holds(path: &str, name: &str) -> Result<bool, String> {
+    let now = stamp(path);
+    let key = (path.to_string(), name.to_lowercase());
+    let open = with_registry(|r| {
+        if let Some((s, b)) = r.held.get(&key) {
+            if *s == now {
+                return Some(Ok(*b));
+            }
+        }
+        let h = *r.by_path.get(path)?;
+        let o = r.open.get(&h)?;
+        (o.stamp == now).then(|| Err(o.archive.clone()))
+    });
+    let b = match open {
+        Some(Ok(b)) => return Ok(b),
+        Some(Err(a)) => a.find(name).is_some(),
+        None => Archive::open(path)?.find(name).is_some(),
+    };
+    with_registry(|r| r.held.insert(key, (now, b)));
+    Ok(b)
 }
 
 /// Gives back one opening of the handle. The archive closes after the last.
@@ -209,6 +244,26 @@ pub extern "C" fn prismarine_archive_close(h: u64) {
     close(h)
 }
 
+/// 1 when the archive at the UTF-8 path holds an entry of the UTF-8 name,
+/// compared without case, 0 when not, -1 on a failure ([`holds`]).
+///
+/// # Safety
+/// `path` and `name` point to their lengths of readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_holds(
+    path: *const u8,
+    path_len: usize,
+    name: *const u8,
+    name_len: usize,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    let r = unsafe { text(path, path_len).and_then(|p| holds(p, text(name, name_len)?)) };
+    match r {
+        Ok(b) => b as i32,
+        Err(e) => fail(e, -1),
+    }
+}
+
 /// The count of entries, or -1.
 #[no_mangle]
 pub extern "C" fn prismarine_archive_count(h: u64) -> i64 {
@@ -266,6 +321,79 @@ pub unsafe extern "C" fn prismarine_archive_names(h: u64, len: *mut u64) -> *con
             // SAFETY: the caller passes a writable u64.
             unsafe { len.write(a.names.len() as u64) };
             a.names.as_ptr()
+        }
+        Err(e) => fail(e, std::ptr::null()),
+    }
+}
+
+/// The subfolders and files of the folder at the UTF-8 path, compared
+/// without case, '' for the root. Each is a record of its entry's number
+/// (u32::MAX for a folder), its path's length in bytes (u32) and its path.
+/// Returns a buffer of `*len` bytes, empty when no entry is in the folder,
+/// or null.
+///
+/// # Safety
+/// `path` points to `path_len` readable bytes and `len` to a writable u64.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_list(
+    h: u64,
+    path: *const u8,
+    path_len: usize,
+    len: *mut u64,
+) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    let r =
+        archive(h).and_then(|a| Ok(a.list(unsafe { text(path, path_len) }?).unwrap_or_default()));
+    let bytes = match r {
+        Ok(b) => b,
+        Err(e) => return fail(e, std::ptr::null_mut()),
+    };
+    let p = alloc_out(bytes.len());
+    if p.is_null() {
+        return fail(format!("no memory for {} bytes", bytes.len()), p);
+    }
+    // SAFETY: alloc_out returned bytes.len() writable bytes at p. The
+    // caller passes a writable u64.
+    unsafe {
+        std::ptr::copy_nonoverlapping(bytes.as_ptr(), p, bytes.len());
+        len.write(bytes.len() as u64);
+    }
+    p
+}
+
+/// 1 when an entry is in the folder at the UTF-8 path, compared without
+/// case, 0 when none is, -1 on a failure.
+///
+/// # Safety
+/// `path` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_has_folder(h: u64, path: *const u8, len: usize) -> i32 {
+    // SAFETY: the caller's contract.
+    match archive(h).and_then(|a| Ok(a.has_folder(unsafe { text(path, len) }?))) {
+        Ok(b) => b as i32,
+        Err(e) => fail(e, -1),
+    }
+}
+
+/// Entry `i`'s name as the archive spells it, without a zero byte. The
+/// bytes stay valid while the handle is open. Null on a failure.
+///
+/// # Safety
+/// `len` points to a writable u64.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_name(h: u64, i: u64, len: *mut u64) -> *const u8 {
+    let r = archive(h).and_then(|a| {
+        if i as usize >= a.count() {
+            return Err(format!("{}: no entry {i}", a.path));
+        }
+        let n = a.name(i as usize);
+        Ok((n.as_ptr(), n.len()))
+    });
+    match r {
+        Ok((p, n)) => {
+            // SAFETY: the caller passes a writable u64.
+            unsafe { len.write(n as u64) };
+            p
         }
         Err(e) => fail(e, std::ptr::null()),
     }
@@ -341,6 +469,121 @@ pub unsafe extern "C" fn prismarine_archive_read_many(
             fail(e, -1)
         }
     }
+}
+
+/// The function that receives the end of an asynchronous read. It gets the
+/// read's token, then the bytes and their count. A failed read gives a
+/// message of `-len` bytes in place of the bytes, which the receiver frees
+/// as it frees bytes.
+pub type Done = extern "C" fn(token: u64, data: *mut u8, len: i64);
+
+/// Calls `done` with the end of a read, the error as a message.
+fn finish(done: Done, token: u64, r: Result<(*mut u8, usize), String>) {
+    match r {
+        Ok((p, n)) => done(token, p, n as i64),
+        Err(e) => {
+            let p = alloc_out(e.len().max(1));
+            if !p.is_null() {
+                // SAFETY: alloc_out returned at least e.len() writable bytes.
+                unsafe { std::ptr::copy_nonoverlapping(e.as_ptr(), p, e.len()) };
+            }
+            done(token, p, -(e.len().max(1) as i64));
+        }
+    }
+}
+
+/// Reads `len` bytes of entry `i` from byte `start` on a thread of the
+/// pool, or the rest of the entry when `len` is `u64::MAX`, then calls
+/// `done` with `token` on that thread. Returns 0, or -1 when no archive has
+/// the handle.
+#[no_mangle]
+pub extern "C" fn prismarine_archive_read_async(
+    h: u64,
+    i: u64,
+    start: u64,
+    len: u64,
+    done: Done,
+    token: u64,
+) -> i32 {
+    let a = match archive(h) {
+        Ok(a) => a,
+        Err(e) => return fail(e, -1),
+    };
+    status(pool::spawn(move || {
+        let r = (|| {
+            let n = if len == u64::MAX {
+                a.info(i as usize)?.size.saturating_sub(start)
+            } else {
+                len
+            } as usize;
+            let p = alloc_out(n);
+            if p.is_null() {
+                return Err(format!("{}: no memory for {n} bytes", a.path));
+            }
+            // SAFETY: alloc_out returned `n` writable bytes at p.
+            let out = unsafe { std::slice::from_raw_parts_mut(p, n) };
+            match a.read(i as usize, start, out) {
+                Ok(()) => Ok((p, n)),
+                Err(e) => {
+                    // SAFETY: p came from alloc_out and is freed once.
+                    unsafe { prismarine_archive_free(p) };
+                    Err(e)
+                }
+            }
+        })();
+        finish(done, token, r);
+    }))
+}
+
+/// A pointer that the caller keeps valid until its read ends.
+struct Kept<T>(*mut T);
+
+// SAFETY: the caller of the asynchronous read keeps the memory valid and
+// does not touch it until `done` runs, so one thread at a time uses it.
+unsafe impl<T> Send for Kept<T> {}
+
+/// Reads `n` whole entries on a thread of the pool as
+/// `prismarine_archive_read_many` does, filling `outs` with the buffers and
+/// `lens` with their sizes, then calls `done` with `token` and a null
+/// pointer of length 0. Returns 0, or -1 when no archive has the handle.
+///
+/// # Safety
+/// `entries` points to `n` readable u32. `outs` and `lens` point to `n`
+/// writable items each and stay valid until `done` runs.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_read_many_async(
+    h: u64,
+    entries: *const u32,
+    n: usize,
+    outs: *mut *mut u8,
+    lens: *mut u64,
+    done: Done,
+    token: u64,
+) -> i32 {
+    if let Err(e) = archive(h) {
+        return fail(e, -1);
+    }
+    // SAFETY: the caller passes `n` readable u32 at `entries`.
+    let list = unsafe { std::slice::from_raw_parts(entries, n) }.to_vec();
+    let (outs, lens) = (Kept(outs), Kept(lens));
+    status(pool::spawn(move || {
+        let (outs, lens) = (outs, lens);
+        // SAFETY: the caller keeps `n` writable pointers at outs.0 and
+        // entries for lens.0 until `done`.
+        let r = unsafe { prismarine_archive_read_many(h, list.as_ptr(), n, outs.0) };
+        let a = archive(h);
+        if let (0, Ok(a)) = (r, a) {
+            for (k, &i) in list.iter().enumerate() {
+                let size = a.info(i as usize).map_or(0, |e| e.size);
+                // SAFETY: k < n. The caller's lens holds n items.
+                unsafe { lens.0.add(k).write(size) };
+            }
+            finish(done, token, Ok((std::ptr::null_mut(), 0)));
+        } else {
+            let e = ERROR.with(|m| m.borrow().clone());
+            finish(done, token, Err(e));
+        }
+    }))
 }
 
 /// Starts a new archive at the UTF-8 path, written to `<path>.new` until it

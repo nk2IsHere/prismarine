@@ -20,6 +20,11 @@ crate-type = ["cdylib", "rlib"]
 # library libzstd from the source that zstd-sys ships, BSD) and deflate (zlib-rs, a Rust
 # port of zlib, Zlib licence) are read and written.
 zip = { version = "=9.7.3", default-features = false, features = ["zstd", "deflate-flate2-zlib-rs", "time"] }
+# The zstd data of entries decoded with a context kept by each thread, then
+# the entries' CRC. The versions that the zip crate builds with, with no
+# features of their own.
+zstd = { version = "0.14.5", default-features = false }
+crc32fast = "1.5.6"
 # The entries' times in UTC from and to seconds since 1970. MIT or Apache-2.0.
 time = { version = "0.3.47", default-features = false, features = ["std"] }
 

@@ -3,11 +3,15 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use zip::read::ZipArchiveMetadata;
 use zip::result::ZipError;
 use zip::{CompressionMethod, ZipArchive};
+
+use crate::decode;
+use crate::folders::Folders;
 
 /// The largest read of one run. A longer run is read in parts.
 const RUN_MAX: u64 = 64 << 20;
@@ -31,11 +35,27 @@ pub struct EntryInfo {
     pub reserved: u16,
 }
 
+/// The numbers of an entry that a read needs.
+#[derive(Clone, Copy)]
+struct Ent {
+    head: u64,
+    packed: u64,
+    size: u64,
+    crc: u32,
+    method: u16,
+}
+
+/// The fixed part of a local header.
+const LOCAL: usize = 30;
+
 pub struct Archive {
     pub path: String,
     file: Arc<File>,
     len: u64,
     meta: Arc<ZipArchiveMetadata>,
+    ents: Vec<Ent>,
+    /// The start of each entry's data once a read found it, else 0.
+    data_at: Vec<AtomicU64>,
     /// The hash of each lower-cased name and its entry, sorted.
     by_name: Vec<(u64, u32)>,
     /// The start of every entry's local header in file order, then the
@@ -45,6 +65,7 @@ pub struct Archive {
     pub names: Vec<u8>,
     /// The start of each name in `names`, then the end of the last.
     name_at: Vec<usize>,
+    folders: OnceLock<Folders>,
 }
 
 fn err(path: &str, e: impl std::fmt::Display) -> String {
@@ -64,6 +85,28 @@ fn lower(raw: &[u8]) -> String {
     String::from_utf8_lossy(raw).to_lowercase()
 }
 
+/// The hash of a name without case. An ASCII name is folded byte by byte
+/// without a copy and gives the hash of its lower-cased string.
+fn key(raw: &[u8]) -> u64 {
+    if !raw.is_ascii() {
+        return hash(lower(raw).as_bytes());
+    }
+    let mut h: u64 = 0xcbf29ce484222325;
+    for &b in raw {
+        h = (h ^ b.to_ascii_lowercase() as u64).wrapping_mul(0x100000001b3);
+    }
+    h
+}
+
+/// Whether two names are equal without case.
+fn same(a: &[u8], b: &[u8]) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        lower(a) == lower(b)
+    }
+}
+
 impl Archive {
     /// Reads the central directory of the zip at `path`. Fails on two names
     /// that differ only in case.
@@ -74,14 +117,22 @@ impl Archive {
         let meta = z.metadata();
         let n = z.len();
         let mut by_name = Vec::with_capacity(n);
+        let mut ents = Vec::with_capacity(n);
         let mut starts = Vec::with_capacity(n + 1);
         let mut names = Vec::new();
         let mut name_at = Vec::with_capacity(n + 1);
         for i in 0..n {
             let e = meta.entry(i).map_err(|e| err(path, e))?;
             let raw = e.name_raw();
-            by_name.push((hash(lower(raw).as_bytes()), i as u32));
+            by_name.push((key(raw), i as u32));
             starts.push(e.header_start());
+            ents.push(Ent {
+                head: e.header_start(),
+                packed: e.compressed_size(),
+                size: e.size(),
+                crc: e.crc32(),
+                method: method_number(e.compression()),
+            });
             name_at.push(names.len());
             names.extend_from_slice(raw);
             names.push(0);
@@ -95,15 +146,18 @@ impl Archive {
             file,
             len,
             meta,
+            data_at: (0..n).map(|_| AtomicU64::new(0)).collect(),
+            ents,
             by_name,
             starts,
             names,
             name_at,
+            folders: OnceLock::new(),
         };
         for w in a.by_name.windows(2) {
             if w[0].0 == w[1].0 {
                 let (x, y) = (a.name(w[0].1 as usize), a.name(w[1].1 as usize));
-                if lower(x) == lower(y) {
+                if same(x, y) {
                     return Err(err(
                         path,
                         format!(
@@ -122,8 +176,31 @@ impl Archive {
         self.meta.len()
     }
 
-    fn name(&self, i: usize) -> &[u8] {
+    pub fn name(&self, i: usize) -> &[u8] {
         &self.names[self.name_at[i]..self.name_at[i + 1] - 1]
+    }
+
+    fn folders(&self) -> &Folders {
+        self.folders
+            .get_or_init(|| Folders::new(self.count(), |i| self.name(i), key, same))
+    }
+
+    /// The subfolders and files of the folder `path`, compared without case,
+    /// as `Folders::list` gives them, or None when no entry is in it. The
+    /// folders are made on the first call.
+    pub fn list(&self, path: &str) -> Option<Vec<u8>> {
+        let f = self.folders();
+        let name = |i| self.name(i);
+        let d = f.find(&name, &key, &same, path.as_bytes())?;
+        Some(f.list(&name, d))
+    }
+
+    /// Whether an entry is in the folder `path`, compared without case.
+    pub fn has_folder(&self, path: &str) -> bool {
+        let name = |i| self.name(i);
+        self.folders()
+            .find(&name, &key, &same, path.as_bytes())
+            .is_some()
     }
 
     pub fn entry_name(&self, i: usize) -> String {
@@ -132,12 +209,12 @@ impl Archive {
 
     /// The entry of `name`, compared without case.
     pub fn find(&self, name: &str) -> Option<usize> {
-        let want = name.to_lowercase();
-        let h = hash(want.as_bytes());
+        let want = name.as_bytes();
+        let h = key(want);
         let mut k = self.by_name.partition_point(|e| e.0 < h);
         while k < self.by_name.len() && self.by_name[k].0 == h {
             let i = self.by_name[k].1 as usize;
-            if lower(self.name(i)) == want {
+            if same(self.name(i), want) {
                 return Some(i);
             }
             k += 1;
@@ -186,10 +263,68 @@ impl Archive {
         )
     }
 
+    fn ent(&self, i: usize) -> Result<Ent, String> {
+        self.ents
+            .get(i)
+            .copied()
+            .ok_or_else(|| err(&self.path, format!("no entry {i}")))
+    }
+
+    /// The start of entry `i`'s data, read from its local header once.
+    fn data_start(&self, i: usize, e: Ent) -> io::Result<u64> {
+        let at = self.data_at[i].load(Ordering::Relaxed);
+        if at != 0 {
+            return Ok(at);
+        }
+        let mut h = [0u8; LOCAL];
+        read_at(&self.file, &mut h, e.head)?;
+        let at = e.head + local_len(&h)? as u64;
+        self.data_at[i].store(at, Ordering::Relaxed);
+        Ok(at)
+    }
+
     /// Reads `out.len()` bytes of entry `i` from byte `start` of its file.
     /// A read of the whole entry checks its CRC.
     pub fn read(&self, i: usize, start: u64, out: &mut [u8]) -> Result<(), String> {
-        read_entry(&mut self.view(), i, start, out).map_err(|e| self.entry_err(i, e))
+        let e = self.ent(i)?;
+        if start + out.len() as u64 > e.size {
+            return Err(self.entry_err(i, "read past the end of the entry"));
+        }
+        let whole = start == 0 && out.len() as u64 == e.size;
+        let r = match e.method {
+            0 => self
+                .data_start(i, e)
+                .and_then(|d| read_at(&self.file, out, d + start))
+                .map_err(|x| x.to_string()),
+            93 if whole => self
+                .data_start(i, e)
+                .map_err(|x| x.to_string())
+                .and_then(|d| {
+                    decode::with_packed(e.packed as usize, |src| {
+                        read_at(&self.file, src, d).map_err(|x| x.to_string())?;
+                        decode::zstd_whole(src, out)
+                    })
+                }),
+            93 => self
+                .data_start(i, e)
+                .map_err(|x| x.to_string())
+                .and_then(|d| {
+                    let (mut at, end) = (d, d + e.packed);
+                    let more = |buf: &mut [u8]| {
+                        let n = buf.len().min((end - at) as usize);
+                        read_at(&self.file, &mut buf[..n], at)?;
+                        at += n as u64;
+                        Ok(n)
+                    };
+                    decode::zstd_part(more, start, out)
+                }),
+            _ => {
+                return read_entry(&mut self.view(), i, start, out)
+                    .map_err(|x| self.entry_err(i, x))
+            }
+        };
+        r.and_then(|()| if whole { check(e, out) } else { Ok(()) })
+            .map_err(|x| self.entry_err(i, x))
     }
 
     /// Reads whole entries into `outs`, one buffer of each entry's size per
@@ -197,11 +332,7 @@ impl Archive {
     pub fn read_many(&self, entries: &[u32], outs: &mut [&mut [u8]]) -> Result<(), String> {
         let mut want: Vec<(u64, u64, usize)> = Vec::with_capacity(entries.len());
         for (k, &i) in entries.iter().enumerate() {
-            let s = self
-                .meta
-                .entry(i as usize)
-                .map_err(|e| err(&self.path, e))?
-                .header_start();
+            let s = self.ent(i as usize)?.head;
             let e = self.starts[self.starts.partition_point(|&x| x <= s)];
             want.push((s, e, k));
         }
@@ -218,26 +349,66 @@ impl Archive {
             let (base, end) = (want[k].0, want[j - 1].1);
             let mut buf = vec![0u8; (end - base) as usize];
             read_at(&self.file, &mut buf, base).map_err(|e| err(&self.path, e))?;
-            // SAFETY: the metadata is the central directory of this archive,
-            // and the window holds its bytes from `base` to `end`.
-            let mut z = unsafe {
-                ZipArchive::unsafe_new_with_metadata(
-                    Window {
-                        base,
-                        buf,
-                        pos: base,
-                    },
-                    self.meta.clone(),
-                )
-            };
             for w in &want[k..j] {
                 let i = entries[w.2] as usize;
-                read_entry(&mut z, i, 0, outs[w.2]).map_err(|e| self.entry_err(i, e))?;
+                let at = (w.0 - base) as usize;
+                self.decode_run(i, &buf[at..(w.1 - base) as usize], outs[w.2])
+                    .map_err(|e| self.entry_err(i, e))?;
             }
             k = j;
         }
         Ok(())
     }
+
+    /// Decodes entry `i` from `span`, the bytes from its local header to the
+    /// next entry's.
+    fn decode_run(&self, i: usize, span: &[u8], out: &mut [u8]) -> Result<(), String> {
+        let e = self.ent(i)?;
+        let d = local_len(span).map_err(|x| x.to_string())?;
+        let src = span
+            .get(d..d + e.packed as usize)
+            .ok_or("the entry's data runs past the next entry")?;
+        match e.method {
+            0 => out.copy_from_slice(src),
+            93 => decode::zstd_whole(src, out)?,
+            _ => {
+                // SAFETY: the metadata is the central directory of this
+                // archive. The window holds the entry's bytes.
+                let mut z = unsafe {
+                    ZipArchive::unsafe_new_with_metadata(
+                        Window {
+                            base: e.head,
+                            buf: span.to_vec(),
+                            pos: e.head,
+                        },
+                        self.meta.clone(),
+                    )
+                };
+                return read_entry(&mut z, i, 0, out).map_err(|x| x.to_string());
+            }
+        }
+        check(e, out)
+    }
+}
+
+/// The length of a local header with its name and extra field.
+fn local_len(h: &[u8]) -> io::Result<usize> {
+    if h.len() < LOCAL || h[..4] != [0x50, 0x4b, 0x03, 0x04] {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "no local header",
+        ));
+    }
+    let n = u16::from_le_bytes([h[26], h[27]]) as usize;
+    let m = u16::from_le_bytes([h[28], h[29]]) as usize;
+    Ok(LOCAL + n + m)
+}
+
+fn check(e: Ent, out: &[u8]) -> Result<(), String> {
+    if crc32fast::hash(out) != e.crc {
+        return Err("the CRC of the bytes is not the entry's".into());
+    }
+    Ok(())
 }
 
 pub fn method_number(m: CompressionMethod) -> u16 {

@@ -212,3 +212,57 @@ fn large_offsets() {
     assert_eq!(c, [7u8; 16]);
     std::fs::remove_file(&out).unwrap();
 }
+
+fn listed(rec: &[u8]) -> Vec<(u32, String)> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < rec.len() {
+        let e = u32::from_le_bytes(rec[at..at + 4].try_into().unwrap());
+        let n = u32::from_le_bytes(rec[at + 4..at + 8].try_into().unwrap()) as usize;
+        out.push((
+            e,
+            String::from_utf8(rec[at + 8..at + 8 + n].to_vec()).unwrap(),
+        ));
+        at += 8 + n;
+    }
+    out
+}
+
+#[test]
+fn lists_folders_without_case() {
+    let d = scratch("list");
+    let out = format!("{d}/a.zip");
+    let w = Writer::new(&out, 9, false, 1).unwrap();
+    for n in [
+        "top.txt",
+        "Meshes/a.glb",
+        "meshes/Sub/b.glb",
+        "MESHES/c.glb",
+        "x/y/z.bin",
+    ] {
+        w.add(bytes(n, text(10), false)).unwrap();
+    }
+    w.finish().unwrap();
+    let h = open(&out).unwrap();
+    let a = archive(h).unwrap();
+    let m = u32::MAX;
+    assert_eq!(
+        listed(&a.list("").unwrap()),
+        vec![(m, "Meshes".into()), (m, "x".into()), (0, "top.txt".into())]
+    );
+    assert_eq!(
+        listed(&a.list("meshes").unwrap()),
+        vec![
+            (m, "meshes/Sub".into()),
+            (1, "Meshes/a.glb".into()),
+            (3, "MESHES/c.glb".into())
+        ]
+    );
+    assert_eq!(
+        listed(&a.list("X/Y").unwrap()),
+        vec![(4, "x/y/z.bin".into())]
+    );
+    assert!(a.list("nothing").is_none());
+    close(h);
+    std::fs::remove_dir_all(d).unwrap();
+}

@@ -53,6 +53,49 @@ void main() {
     raw.closeSync();
     expect(a.readMany([s, i]), [_text(4000), _text(200000)]);
     expect(a.find('missing'), isNull);
+    expect(a.list(''), [
+      (path: 'scenes', entry: null),
+      (path: 'audio', entry: null),
+    ]);
+    expect(a.list('SCENES'), [(path: 'scenes/Room.json', entry: i)]);
+    expect(a.list('none'), isEmpty);
+    expect(Archive.holds(out, 'AUDIO/X.ogg'), isTrue);
+    expect(Archive.holds(out, 'audio/y.ogg'), isFalse);
+    expect(
+      [a.hasFolder('Scenes'), a.hasFolder(''), a.hasFolder('x')],
+      [true, true, false],
+    );
+    expect(a.name(a.find('SCENES/ROOM.JSON')!), 'scenes/Room.json');
+  });
+
+  test('reads on the library\'s threads while the isolate goes on', () async {
+    final out = '${dir.path}/a.zip';
+    ArchiveWriter(out)
+      ..addBytes('meshes/Big.glb', _text(300000), time: 1764676800)
+      ..addBytes('meshes/stored.bin', _text(5000), time: 0, store: true)
+      ..addBytes('Ünïcode/Name.txt', _text(10), time: 0)
+      ..finish();
+    final a = Archive.open(out);
+    addTearDown(a.close);
+    final big = a.find('MESHES/big.glb')!, st = a.find('meshes/stored.bin')!;
+    expect(a.find('ünïcode/name.TXT'), a.find('Ünïcode/Name.txt'));
+    expect(await a.readAsync(big), _text(300000));
+    expect(await a.readAsync(big, 0, 20), _text(20));
+    expect(
+      await a.readAsync(big, 250000, 1000),
+      _text(300000).sublist(250000, 251000),
+    );
+    expect(await a.readAsync(st, 4000), _text(5000).sublist(4000));
+    final both = await Future.wait([
+      a.readManyAsync([st, big]),
+      a.readAsync(big, 7, 3),
+    ]);
+    expect(both[0], [_text(5000), _text(300000)]);
+    expect(both[1], _text(10).sublist(7, 10));
+    await expectLater(
+      a.readAsync(big, 299999, 2),
+      throwsA(isA<ArchiveException>()),
+    );
   });
 
   test('copies entries raw and refuses names that differ in case', () {

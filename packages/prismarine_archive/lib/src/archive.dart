@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -79,6 +80,155 @@ final _free = Native.addressOf<NativeFunction<Void Function(Pointer<Void>)>>(
 Uint8List _view(Pointer<Uint8> p, int length) =>
     p.asTypedList(length, finalizer: _free, token: p.cast());
 
+/// Native memory of this isolate for the arguments of lookups, freed when
+/// the isolate ends.
+final class _Scratch implements Finalizable {
+  _Scratch() {
+    _finalizer.attach(this, info.cast(), detach: this);
+    _finalizer.attach(_lengthHolder, length.cast(), detach: _lengthHolder);
+  }
+
+  static final _finalizer = NativeFinalizer(malloc.nativeFree);
+  static final _nameFinalizer = NativeFinalizer(malloc.nativeFree);
+
+  final info = malloc<NativeEntryInfo>();
+  final length = malloc<Uint64>();
+  Pointer<Uint8> _name = nullptr;
+  int _cap = 0;
+
+  static final it = _Scratch();
+
+  /// Copies [s] as UTF-8 into the name buffer. Returns its length in bytes.
+  int name(String s) {
+    var ascii = true;
+    for (var k = 0; k < s.length; k++) {
+      if (s.codeUnitAt(k) > 0x7f) {
+        ascii = false;
+        break;
+      }
+    }
+    final bytes = ascii ? null : utf8.encode(s);
+    final n = bytes?.length ?? s.length;
+    if (n > _cap) {
+      if (_cap > 0) {
+        _nameFinalizer.detach(_holder);
+        malloc.free(_name);
+      }
+      _cap = n < 256 ? 256 : n;
+      _name = malloc<Uint8>(_cap);
+      _nameFinalizer.attach(_holder, _name.cast(), detach: _holder);
+    }
+    if (bytes != null) {
+      _name.asTypedList(n).setAll(0, bytes);
+    } else {
+      for (var k = 0; k < n; k++) {
+        _name[k] = s.codeUnitAt(k);
+      }
+    }
+    return n;
+  }
+
+  Pointer<Uint8> get namePtr => _name;
+
+  final _holder = _Holder();
+  final _lengthHolder = _Holder();
+}
+
+final class _Holder implements Finalizable {}
+
+/// The reads of this isolate that native threads run. Each ends through
+/// one listener of the isolate, which keeps the isolate alive while a read
+/// runs.
+final class _Reads {
+  static final _one = <int, Completer<Uint8List>>{};
+  static final _many =
+      <
+        int,
+        (
+          Completer<List<Uint8List>>,
+          Pointer<Pointer<Uint8>>,
+          Pointer<Uint64>,
+          Pointer<Uint32>,
+          int,
+        )
+      >{};
+  static var _next = 0;
+  static NativeCallable<NativeDone>? _callable;
+
+  static Pointer<NativeFunction<NativeDone>> _done() {
+    final c = _callable ??= NativeCallable<NativeDone>.listener(_land);
+    c.keepIsolateAlive = true;
+    return c.nativeFunction;
+  }
+
+  static Future<Uint8List> one(int handle, int i, int start, int length) {
+    final token = ++_next;
+    final c = _one[token] = Completer<Uint8List>();
+    if (archiveReadAsync(handle, i, start, length, _done(), token) != 0) {
+      _one.remove(token);
+      _idle();
+      return Future.error(ArchiveException(_message()));
+    }
+    return c.future;
+  }
+
+  static Future<List<Uint8List>> many(int handle, List<int> entries) {
+    final n = entries.length;
+    if (n == 0) return Future.value(const []);
+    final idx = malloc<Uint32>(n);
+    final outs = malloc<Pointer<Uint8>>(n);
+    final lens = malloc<Uint64>(n);
+    idx.asTypedList(n).setAll(0, entries);
+    final token = ++_next;
+    final c = Completer<List<Uint8List>>();
+    _many[token] = (c, outs, lens, idx, n);
+    final r = archiveReadManyAsync(handle, idx, n, outs, lens, _done(), token);
+    if (r != 0) {
+      _many.remove(token);
+      _freeAll(outs, lens, idx);
+      _idle();
+      return Future.error(ArchiveException(_message()));
+    }
+    return c.future;
+  }
+
+  static void _freeAll(Pointer a, Pointer b, Pointer c) {
+    malloc.free(a);
+    malloc.free(b);
+    malloc.free(c);
+  }
+
+  static void _land(int token, Pointer<Uint8> p, int len) {
+    final failure = len < 0
+        ? ArchiveException(
+            utf8.decode(p.asTypedList(-len), allowMalformed: true),
+          )
+        : null;
+    if (failure != null) archiveFree(p.cast());
+    if (_one.remove(token) case final c?) {
+      failure == null ? c.complete(_view(p, len)) : c.completeError(failure);
+    } else if (_many.remove(token) case (
+      final c,
+      final outs,
+      final lens,
+      final idx,
+      final n,
+    )) {
+      if (failure != null) {
+        c.completeError(failure);
+      } else {
+        c.complete([for (var k = 0; k < n; k++) _view(outs[k], lens[k])]);
+      }
+      _freeAll(outs, lens, idx);
+    }
+    _idle();
+  }
+
+  static void _idle() {
+    if (_one.isEmpty && _many.isEmpty) _callable?.keepIsolateAlive = false;
+  }
+}
+
 /// A zip archive open in this process. The archive opens once per file.
 /// Every isolate and isolate group that opens the same unchanged file gets
 /// the same [handle]. Reads share one index in native memory. Each
@@ -99,6 +249,20 @@ final class Archive {
     return Archive._(path, h);
   }
 
+  /// Whether the zip at [path] holds an entry [name], compared without case,
+  /// without opening it for this isolate. The process reads an archive that
+  /// is not open once for the look and keeps the answer until the file
+  /// changes.
+  static bool holds(String path, String name) {
+    final r = _with(
+      utf8.encode(path),
+      (p, pl) =>
+          _with(utf8.encode(name), (n, nl) => archiveHolds(p, pl, n, nl)),
+    );
+    if (r < 0) _throw();
+    return r == 1;
+  }
+
   /// The archive of [handle], which this or another isolate of the process
   /// opened. It stays valid while an opening of it is not closed, and it
   /// needs no [close] of its own.
@@ -113,27 +277,50 @@ final class Archive {
 
   /// The entry of [name], compared without case, or null.
   int? find(String name) {
-    final i = _with(utf8.encode(name), (p, n) => archiveFind(handle, p, n));
+    final s = _Scratch.it;
+    final n = s.name(name);
+    final i = archiveFind(handle, s.namePtr, n);
     if (i == -2) _throw();
     return i < 0 ? null : i;
   }
 
+  /// Whether an entry is in the folder [folder], compared without case. The
+  /// root is ''.
+  bool hasFolder(String folder) {
+    final s = _Scratch.it;
+    final n = s.name(folder);
+    final r = archiveHasFolder(handle, s.namePtr, n);
+    if (r < 0) _throw();
+    return r == 1;
+  }
+
+  /// Entry [i]'s name as the archive spells it.
+  String name(int i) {
+    final len = _Scratch.it.length;
+    final p = archiveName(handle, i, len);
+    if (p == nullptr) _throw();
+    return utf8.decode(p.asTypedList(len.value));
+  }
+
   ArchiveEntry entry(int i) {
-    final out = malloc<NativeEntryInfo>();
-    try {
-      if (archiveInfo(handle, i, out) != 0) _throw();
-      final e = out.ref;
-      return ArchiveEntry(
-        index: i,
-        size: e.size,
-        packed: e.packed,
-        time: e.time,
-        crc: e.crc,
-        method: e.method,
-      );
-    } finally {
-      malloc.free(out);
-    }
+    final out = _Scratch.it.info;
+    if (archiveInfo(handle, i, out) != 0) _throw();
+    final e = out.ref;
+    return ArchiveEntry(
+      index: i,
+      size: e.size,
+      packed: e.packed,
+      time: e.time,
+      crc: e.crc,
+      method: e.method,
+    );
+  }
+
+  /// The size of entry [i]'s file.
+  int size(int i) {
+    final out = _Scratch.it.info;
+    if (archiveInfo(handle, i, out) != 0) _throw();
+    return out.ref.size;
   }
 
   /// The offset of a stored entry's data in the archive file, for a reader
@@ -163,15 +350,55 @@ final class Archive {
     }
   }
 
+  /// The subfolders of the folder [folder], compared without case, then its
+  /// files, each with its path in the archive and a file with its entry.
+  /// The root is ''. A folder that holds no entry gives an empty list. The
+  /// first listing makes the archive's folders for the process.
+  List<({String path, int? entry})> list(String folder) {
+    final s = _Scratch.it;
+    final n = s.name(folder);
+    final len = s.length;
+    final p = archiveList(handle, s.namePtr, n, len);
+    if (p == nullptr) _throw();
+    try {
+      final all = p.asTypedList(len.value);
+      final at = ByteData.sublistView(all);
+      final out = <({String path, int? entry})>[];
+      for (var k = 0; k < all.length;) {
+        final e = at.getUint32(k, Endian.little);
+        final l = at.getUint32(k + 4, Endian.little);
+        out.add((
+          path: utf8.decode(Uint8List.sublistView(all, k + 8, k + 8 + l)),
+          entry: e == 0xffffffff ? null : e,
+        ));
+        k += 8 + l;
+      }
+      return out;
+    } finally {
+      archiveFree(p.cast());
+    }
+  }
+
   /// Reads entry [i], or [length] bytes of it from [start]. The bytes are
   /// native memory that is freed with the list or when the isolate ends. A
   /// copy goes to another isolate. A read of the whole entry checks its CRC.
   Uint8List read(int i, [int start = 0, int? length]) {
-    final n = length ?? entry(i).size - start;
+    final n = length ?? size(i) - start;
     final p = archiveRead(handle, i, start, n);
     if (p == nullptr) _throw();
     return _view(p, n);
   }
+
+  /// Reads entry [i], or [length] bytes of it from [start], on a thread of
+  /// the library while this isolate goes on. The bytes are native memory as
+  /// [read] gives them.
+  Future<Uint8List> readAsync(int i, [int start = 0, int? length]) =>
+      _Reads.one(handle, i, start, length ?? -1);
+
+  /// Reads whole entries as [readMany] does, on a thread of the library
+  /// while this isolate goes on.
+  Future<List<Uint8List>> readManyAsync(List<int> entries) =>
+      _Reads.many(handle, entries);
 
   /// Reads whole entries, entries close to each other in the file in one
   /// read. Returns their bytes in the order of [entries].
@@ -182,9 +409,7 @@ final class Archive {
     try {
       idx.asTypedList(n).setAll(0, entries);
       if (archiveReadMany(handle, idx, n, outs) != 0) _throw();
-      return [
-        for (var k = 0; k < n; k++) _view(outs[k], entry(entries[k]).size),
-      ];
+      return [for (var k = 0; k < n; k++) _view(outs[k], size(entries[k]))];
     } finally {
       malloc.free(idx);
       malloc.free(outs);

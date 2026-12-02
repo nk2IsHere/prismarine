@@ -155,3 +155,81 @@ external int writerFinish(int w);
   symbol: 'prismarine_archive_writer_abort',
 )
 external void writerAbort(int w);
+
+/// The `Done` of native/src/lib.rs.
+typedef NativeDone = ffi.Void Function(ffi.Uint64, NativeBytes, ffi.Int64);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Uint64,
+    ffi.Uint64,
+    ffi.Uint64,
+    ffi.Uint64,
+    ffi.Pointer<ffi.NativeFunction<NativeDone>>,
+    ffi.Uint64,
+  )
+>(symbol: 'prismarine_archive_read_async')
+external int archiveReadAsync(
+  int h,
+  int i,
+  int start,
+  int len,
+  ffi.Pointer<ffi.NativeFunction<NativeDone>> done,
+  int token,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    ffi.Uint64,
+    ffi.Pointer<ffi.Uint32>,
+    ffi.Size,
+    ffi.Pointer<NativeBytes>,
+    ffi.Pointer<ffi.Uint64>,
+    ffi.Pointer<ffi.NativeFunction<NativeDone>>,
+    ffi.Uint64,
+  )
+>(symbol: 'prismarine_archive_read_many_async')
+external int archiveReadManyAsync(
+  int h,
+  ffi.Pointer<ffi.Uint32> entries,
+  int n,
+  ffi.Pointer<NativeBytes> outs,
+  ffi.Pointer<ffi.Uint64> lens,
+  ffi.Pointer<ffi.NativeFunction<NativeDone>> done,
+  int token,
+);
+
+@ffi.Native<
+  NativeBytes Function(
+    ffi.Uint64,
+    NativeBytes,
+    ffi.Size,
+    ffi.Pointer<ffi.Uint64>,
+  )
+>(symbol: 'prismarine_archive_list')
+external NativeBytes archiveList(
+  int h,
+  NativeBytes path,
+  int pathLen,
+  ffi.Pointer<ffi.Uint64> len,
+);
+
+@ffi.Native<
+  NativeBytes Function(ffi.Uint64, ffi.Uint64, ffi.Pointer<ffi.Uint64>)
+>(symbol: 'prismarine_archive_name', isLeaf: true)
+external NativeBytes archiveName(int h, int i, ffi.Pointer<ffi.Uint64> len);
+
+@ffi.Native<ffi.Int32 Function(ffi.Uint64, NativeBytes, ffi.Size)>(
+  symbol: 'prismarine_archive_has_folder',
+)
+external int archiveHasFolder(int h, NativeBytes path, int len);
+
+@ffi.Native<ffi.Int32 Function(NativeBytes, ffi.Size, NativeBytes, ffi.Size)>(
+  symbol: 'prismarine_archive_holds',
+)
+external int archiveHolds(
+  NativeBytes path,
+  int pathLen,
+  NativeBytes name,
+  int nameLen,
+);

@@ -1,4 +1,3 @@
-import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:prismarine_archive/prismarine_archive.dart';
@@ -39,8 +38,7 @@ final class ArchiveSource implements FileSource {
   Uint8List read(String rel) => archive.read(_entry(rel));
 
   @override
-  Future<Uint8List> readAsync(String rel) =>
-      Isolate.run(reader(rel), debugName: 'archive read');
+  Future<Uint8List> readAsync(String rel) => archive.readAsync(_entry(rel));
 
   // The bytes of an archive's read are freed when the reading isolate ends:
   // the reader copies them into the Dart heap.
