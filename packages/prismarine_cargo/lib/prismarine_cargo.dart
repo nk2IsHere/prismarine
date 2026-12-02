@@ -23,6 +23,10 @@ import 'dart:io';
 import 'package:code_assets/code_assets.dart';
 import 'package:hooks/hooks.dart';
 
+import 'src/visual_studio.dart';
+
+export 'src/visual_studio.dart';
+
 /// Builds [crate] in release mode for the hook with [input] and [output].
 ///
 /// [crate] is the directory that holds `Cargo.toml`, as a path relative to
@@ -111,8 +115,11 @@ Future<void> buildCargoLibrary(
         (Platform.isLinux && !_onPath('make') && _onPath('ninja')
             ? 'Ninja'
             : Platform.isWindows
-            ? _visualStudioGenerator()
+            ? _visualStudio?.generator
             : null)),
+    // Without it MSBuild, which the CMake of a crate runs on Windows, keeps
+    // its worker nodes running after the build.
+    if (Platform.isWindows) 'MSBUILDDISABLENODEREUSE': '1',
     // Git dependencies are fetched with the git command line. It reads the
     // machine's git config, with its URL mappings and credentials.
     'CARGO_NET_GIT_FETCH_WITH_CLI': 'true',
@@ -269,53 +276,19 @@ String _findCargo() {
   throw StateError('cargo not found (set CARGO, or install rustup)');
 }
 
-/// Returns the bin directory of the CMake bundled with the newest Visual
-/// Studio, found with vswhere.
-String? _visualStudioCmakeDir() {
-  final pf =
-      Platform.environment['ProgramFiles(x86)'] ?? r'C:\Program Files (x86)';
-  final vswhere = '$pf\\Microsoft Visual Studio\\Installer\\vswhere.exe';
-  if (!File(vswhere).existsSync()) return null;
-  try {
-    final r = Process.runSync(vswhere, [
-      '-latest',
-      '-products',
-      '*',
-      '-property',
-      'installationPath',
-    ]);
-    final root = '${r.stdout}'.trim().split('\n').first.trim();
-    if (r.exitCode != 0 || root.isEmpty) return null;
-    return '$root\\Common7\\IDE\\CommonExtensions\\Microsoft\\CMake\\CMake\\bin';
-  } on ProcessException {
-    return null;
-  }
-}
+/// The newest Visual Studio with the C++ build tools on Windows, or null.
+final VisualStudio? _visualStudio = Platform.isWindows
+    ? VisualStudio.find(
+        _readCommand,
+        Platform.environment,
+        exists: (p) => File(p).existsSync(),
+      )
+    : null;
 
-/// Returns the CMake generator of the newest Visual Studio, such as "Visual
-/// Studio 17 2022", found with vswhere. Returns null without Visual Studio.
-String? _visualStudioGenerator() {
-  final pf =
-      Platform.environment['ProgramFiles(x86)'] ?? r'C:\Program Files (x86)';
-  final vswhere = '$pf\\Microsoft Visual Studio\\Installer\\vswhere.exe';
-  if (!File(vswhere).existsSync()) return null;
+String? _readCommand(List<String> command) {
   try {
-    String? query(String property) {
-      final r = Process.runSync(vswhere, [
-        '-latest',
-        '-products',
-        '*',
-        '-property',
-        property,
-      ]);
-      final v = '${r.stdout}'.trim().split('\n').first.trim();
-      return r.exitCode == 0 && v.isNotEmpty ? v : null;
-    }
-
-    final version = query('installationVersion');
-    final year = query('catalog_productLineVersion');
-    if (version == null || year == null) return null;
-    return 'Visual Studio ${version.split('.').first} $year';
+    final r = Process.runSync(command.first, command.sublist(1));
+    return r.exitCode == 0 ? '${r.stdout}' : null;
   } on ProcessException {
     return null;
   }
@@ -336,16 +309,15 @@ bool _onPath(String exe) {
 /// with the newest Visual Studio, then from `PATH`, then from Homebrew and the
 /// CMake app on macOS. Returns null when none is found.
 ///
-/// On Windows the generator is that of the newest Visual Studio, and only
-/// its own CMake surely knows it: CMake 3.31 on `PATH` has no generator for
-/// Visual Studio 2026, so beside it the build of a CMake crate failed.
+/// On Windows the generator is that of the newest Visual Studio. Its own
+/// CMake knows that generator, while an older CMake on `PATH` may not.
 String? _findCmake() {
   final env = Platform.environment['CMAKE'];
   if (env != null && File(env).existsSync()) return env;
+  if (_visualStudio?.cmake case final c? when File(c).existsSync()) return c;
   final exe = Platform.isWindows ? 'cmake.exe' : 'cmake';
   final sep = Platform.isWindows ? ';' : ':';
   for (final dir in [
-    if (Platform.isWindows) ?_visualStudioCmakeDir(),
     ...(Platform.environment['PATH'] ?? '').split(sep),
     if (Platform.isMacOS) ...[
       '/opt/homebrew/bin',
