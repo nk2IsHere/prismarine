@@ -95,6 +95,7 @@ void main() {
     });
     expect(h, a.handle);
     expect(bytes, _text(100));
+    expect(Archive.ofHandle(out, h).read(0), _text(100));
   });
 
   test('fails on a file that is not a zip', () {

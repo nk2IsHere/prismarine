@@ -99,6 +99,11 @@ final class Archive {
     return Archive._(path, h);
   }
 
+  /// The archive of [handle], which this or another isolate of the process
+  /// opened. It stays valid while an opening of it is not closed, and it
+  /// needs no [close] of its own.
+  Archive.ofHandle(this.path, this.handle);
+
   void close() => archiveClose(handle);
 
   int get count {
