@@ -234,6 +234,13 @@ packages:
       url: "https://pub.dev"
     source: hosted
     version: "6.5.4"
+  prismarine_archive:
+    dependency: transitive
+    description:
+      path: "../../packages/prismarine_archive"
+      relative: true
+    source: path
+    version: "0.0.0"
   prismarine_assets:
     dependency: "direct main"
     description:

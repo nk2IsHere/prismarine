@@ -52,7 +52,10 @@ renderer fills follow, such as an object's light set and a batch's bounding sphe
 
 `CookedScene` is the data model of a cooked scene as `cooked.json` describes it: its geometry pools, its texture
 arrays as KTX2 files and the place of each mesh batch and texture. `pulledDir` finds the cooked directory of some
-content, its own `cooked/`; no setting names another or turns the pulled passes off.
+content, its own `cooked/`; no setting names another or turns the pulled passes off. `pulledSource` does the same in a
+`FileSource`, the files of one folder by their paths in it. `FolderSource` reads a folder on disk. Your application
+gives a source of its own to read the cooked data from another store, such as `prismarine_render`'s `ArchiveSource`
+over a zip archive or a stack of folders and archives with loose files over the entries.
 
 `ShaderRecord` is the interface of one shader: its constant blocks, textures, samplers, vertex inputs and storage
 resources, read from the JSON form of the shader's reflection. `StencilValues` follows the values that a depth target's

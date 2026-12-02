@@ -1,5 +1,6 @@
 import 'package:flutter_gpu/gpu.dart' as gpu;
-import 'package:prismarine_frame/prismarine_frame.dart' show ShaderRecord;
+import 'package:prismarine_frame/prismarine_frame.dart'
+    show FileSource, ShaderRecord;
 
 import 'load_tally.dart';
 
@@ -66,8 +67,8 @@ abstract interface class RenderAssets {
   /// when it was known.
   bool dropInput(String shaderId, String name);
 
-  /// Returns the assets of the directory [dir], with the same shaders.
-  RenderAssets atDirectory(String dir);
+  /// Returns the assets of the directory [files], with the same shaders.
+  RenderAssets atSource(FileSource files);
 
   /// The CPU time spent on loads so far, in ms.
   double get loadMs;

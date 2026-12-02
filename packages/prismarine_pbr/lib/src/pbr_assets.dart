@@ -135,7 +135,7 @@ class PbrAssets implements RenderAssets {
   }
 
   @override
-  RenderAssets atDirectory(String dir) =>
+  RenderAssets atSource(FileSource files) =>
       throw UnsupportedError('the renderer has no asset directories');
 
   @override

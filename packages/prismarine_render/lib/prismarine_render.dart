@@ -2,6 +2,7 @@
 /// from a RenderAssets of the application.
 library;
 
+export 'src/archive_source.dart';
 export 'src/frame_runner.dart';
 export 'src/gpu_state.dart';
 export 'src/gpu_submit.dart' show onGpuSubmit;

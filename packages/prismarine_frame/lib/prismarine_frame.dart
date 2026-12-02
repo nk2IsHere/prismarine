@@ -4,6 +4,7 @@ library;
 
 export 'src/cook/cooked.dart';
 export 'src/cook/cooked_dir.dart';
+export 'src/cook/file_source.dart';
 export 'src/cook/glb.dart';
 export 'src/keep/draw_keep.dart';
 export 'src/keep/frame_slots.dart';

@@ -6,12 +6,13 @@ part of 'frame_runner.dart';
 /// the programs in `shaders/` and per scene its pools, texture arrays and
 /// `cooked.json`, loaded on first use.
 class Pulled {
-  Pulled(this.root, this.shaders, this.layout, {this.merged = const {}});
+  Pulled(this.files, this.shaders, this.layout, {this.merged = const {}});
 
   /// The merged forms of draws' programs, by the draw's pixel program.
   final Map<String, MergedForm> merged;
 
-  final String root;
+  /// The cooked directory.
+  final FileSource files;
 
   /// The names of the parts of a draw and the rows that the pulled passes
   /// fill.
@@ -36,13 +37,11 @@ class Pulled {
   /// same bytes in both.
   late final (Map<String, List<String>>, Map<String, String>) _cooked = () {
     final out = <String, List<String>>{}, names = <String, String>{};
-    for (final d in Directory(root).listSync().whereType<Directory>()) {
-      final f = File('${d.path}/cooked.json');
-      if (!f.existsSync()) continue;
-      final j = jsonDecode(f.readAsStringSync()) as Map<String, Object?>;
+    for (final name in files.folders('')) {
+      final f = '$name/cooked.json';
+      if (!files.exists(f)) continue;
+      final j = _json(files.read(f));
       if (j['version'] != cookVersion) continue;
-      // By the segments of the URI, since Windows lists with backslashes.
-      final name = d.uri.pathSegments.lastWhere((s) => s.isNotEmpty);
       names[name.toLowerCase()] = name;
       for (final stem in (j['meshes']! as Map).keys) {
         (out[stem as String] ??= []).add(name);
@@ -94,9 +93,8 @@ class Pulled {
     final name = _sceneFor(stem, scene);
     if (name == null) return null;
     final s = _scenes[name] ??= _CookedSceneGpu(
-      '$root/$name',
-      jsonDecode(File('$root/$name/cooked.json').readAsStringSync())
-          as Map<String, Object?>,
+      files.at(name),
+      _json(files.read('$name/cooked.json')),
       shaders,
     );
     final list = s.scene.meshes[stem];
@@ -113,16 +111,11 @@ class Pulled {
   /// when it is stored so. Returns true when it is all read or has no cooked
   /// data.
   Future<bool> sceneAhead(String name) async {
-    final dir = '$root/$name';
     if (!_cooked.$2.containsValue(name)) return true;
     final s = _scenes[name];
     if (s == null) {
-      final text = await File('$dir/cooked.json').readAsString();
-      _scenes[name] ??= _CookedSceneGpu(
-        dir,
-        jsonDecode(text) as Map<String, Object?>,
-        shaders,
-      );
+      final bytes = await files.readAsync('$name/cooked.json');
+      _scenes[name] ??= _CookedSceneGpu(files.at(name), _json(bytes), shaders);
       return false;
     }
     final step = _aheadAt[name] ?? 0;
@@ -175,18 +168,18 @@ class Pulled {
     final name = _sceneFor(stem, scene);
     if (name == null) return;
     if (_scenes[name] == null) {
-      final text = await File('$root/$name/cooked.json').readAsString();
-      _scenes[name] ??= _CookedSceneGpu(
-        '$root/$name',
-        jsonDecode(text) as Map<String, Object?>,
-        shaders,
-      );
+      final bytes = await files.readAsync('$name/cooked.json');
+      _scenes[name] ??= _CookedSceneGpu(files.at(name), _json(bytes), shaders);
     }
     final found = batch(stem, start, count, shadow: shadow, scene: scene);
     if (found == null) return;
     final (s, b) = found;
     await s.poolAhead(b.pool);
   }
+
+  // alloc-cold: a cooked scene's first read.
+  static Map<String, Object?> _json(Uint8List bytes) =>
+      jsonDecode(utf8.decode(bytes)) as Map<String, Object?>;
 }
 
 /// The names of the parts of a plan's draws and the rows that the pulled
@@ -303,11 +296,12 @@ class PulledLayout {
 /// pools and its texture arrays, made on first use.
 class _CookedSceneGpu {
   // alloc-cold: a cooked scene's first use.
-  _CookedSceneGpu(this.dir, Map<String, Object?> json, RenderAssets shaders)
+  _CookedSceneGpu(this.files, Map<String, Object?> json, RenderAssets shaders)
     : scene = CookedScene.fromJson(json),
-      textures = shaders.atDirectory(dir);
+      textures = shaders.atSource(files);
 
-  final String dir;
+  /// The cooked scene's directory.
+  final FileSource files;
   final CookedScene scene;
 
   /// The last run in which one of its buckets drew, set by the prepare of
@@ -342,16 +336,18 @@ class _CookedSceneGpu {
   /// ([Pulled.readAhead]).
   Future<void> poolAhead(int i) async {
     if (_pools.containsKey(i)) return;
-    final path = '$dir/${scene.pools[i].file}';
-    // A compressed pool is inflated on a worker, its bytes handed back
-    // without a copy: a large pool takes most of a second.
-    final bytes = path.endsWith('.gz')
-        ? (await Isolate.run(
-            () => TransferableTypedData.fromList([
-              _inflated(File(path).readAsBytesSync()),
-            ]),
-          )).materialize().asUint8List()
-        : await File(path).readAsBytes();
+    final path = scene.pools[i].file;
+    // A compressed pool is read and inflated on a worker, its bytes handed
+    // back without a copy: a large pool takes most of a second.
+    final Uint8List bytes;
+    if (path.endsWith('.gz')) {
+      final read = files.reader(path);
+      bytes = (await Isolate.run(
+        () => TransferableTypedData.fromList([_inflated(read())]),
+      )).materialize().asUint8List();
+    } else {
+      bytes = await files.readAsync(path);
+    }
     _pools[i] ??= _makePool(i, bytes);
   }
 
@@ -365,12 +361,12 @@ class _CookedSceneGpu {
   // the key would allocate a context on every call.
   // alloc-cold: a pool's first use.
   _PoolGpu _makePool(int i, [Uint8List? read]) {
-    final path = '$dir/${scene.pools[i].file}';
+    final path = scene.pools[i].file;
     final parts = cookedPoolParts(
       read ??
           (path.endsWith('.gz')
-              ? _inflated(File(path).readAsBytesSync())
-              : File(path).readAsBytesSync()),
+              ? _inflated(files.read(path))
+              : files.read(path)),
     );
     gpu.BufferView view(Uint8List b) {
       gpu.GpuMemory.tag = 'buffer.pulledPool';

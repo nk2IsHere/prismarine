@@ -384,7 +384,7 @@ extension _RunnerPulled on FrameRunner {
       _pulledVertexOf(p, d),
       pixelId,
       skin?.$1.buffer,
-      scene.dir,
+      scene.files.label,
       batch.pool,
       d.stencilRef,
       _stateKey(d.state),
