@@ -27,7 +27,9 @@ sudo apt install git curl xz-utils clang cmake ninja-build pkg-config libgtk-3-d
 ```
 
 On Windows, install Git and Visual Studio 2022 with the workload "Desktop development with C++". The workload includes
-the MSVC compiler and CMake.
+the MSVC compiler and CMake. The Rust crates build their C code with the newest Visual Studio on your computer. When
+that is a second one, such as the Build Tools of Visual Studio 2026, it needs its component "C++ CMake tools for
+Windows" too, and `prismarine doctor` says so when it is missing.
 
 Install Rust with rustup into its default folders, `~/.rustup` and `~/.cargo`. Build hooks do not receive
 `RUSTUP_HOME` or `CARGO_HOME`, so other folders do not work. On macOS and Linux, run the installer of rustup.

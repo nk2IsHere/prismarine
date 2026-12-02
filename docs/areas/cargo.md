@@ -11,7 +11,12 @@ await buildCargoLibrary(input, output,
 
 Cargo comes from `PATH` or `~/.cargo/bin`. Each target needs its Rust standard library. A macOS app build needs both
 `aarch64-apple-darwin` and `x86_64-apple-darwin`. Windows builds use the MSVC toolchain. Crates that build C with CMake
-need CMake, which comes from `PATH`, Homebrew or the CMake app on macOS and Visual Studio on Windows.
+need CMake, which comes from `PATH`, Homebrew or the CMake app on macOS.
+
+On Windows the CMake of a crate uses the newest Visual Studio with the C++ tools that `vswhere` finds, with its generator,
+such as `Visual Studio 18 2026` for Visual Studio 2026, and the CMake that this Visual Studio bundles. Without that CMake
+it takes the one on `PATH`, which must know the generator. `prismarine doctor` checks that it does. MSBuild keeps no
+worker nodes after the build of a crate.
 
 A build hook gets only some variables of the environment of the build, such as `PATH` and `HOME`. `CARGO`, `CMAKE`,
 `RUSTUP_HOME` and `CARGO_HOME` do not reach it. rustup must therefore have its default folders, `~/.rustup` and
@@ -32,5 +37,5 @@ the machine.
 
 ## Checks
 
-Run `dart test` in `packages/prismarine_cargo` for the choice of the target directory. A build of `prismarine_pad` or
-of the sample app runs the rest.
+Run `dart test` in `packages/prismarine_cargo` for the choice of the target directory and of the generator of Visual
+Studio. A build of `prismarine_pad` or of the sample app runs the rest.

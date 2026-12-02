@@ -67,8 +67,9 @@ The last two come from the arm64 build. The result has an ad hoc signature.
 | Rust | `cargo --version` on `PATH` or in `~/.cargo/bin`, `rustup target list --installed` and a `RUSTUP_HOME` outside `~/.rustup`. Build hooks do not receive that variable |
 | Xcode and Metal | `xcodebuild -version` and `xcrun -sdk macosx -f metal` |
 | Linux packages | `clang++`, `ninja`, `pkg-config`, `xz` and `pkg-config --exists` of `gtk+-3.0`, `alsa` and `liblzma` |
-| Visual Studio | `vswhere` with the component of the C++ tools for x64 |
-| CMake, git | their `--version` |
+| Visual Studio | `vswhere` with the component of the C++ tools for x64, the newest such installation |
+| CMake | on Windows `cmake --help` of the CMake of that Visual Studio, else of the one on `PATH`, for the generator of that Visual Studio, such as `Visual Studio 18 2026`. Elsewhere `cmake --version` |
+| git | `git --version` |
 | Engine | the search of the engine locator, the parts of the out folder and the engine revision of a fetched engine against the SDK |
 | Download | `gh --version`, `gh auth status` or `GH_TOKEN` and the release repository, when the engine is missing |
 | App | the package config and the stamps of the cook |
