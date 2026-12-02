@@ -1,0 +1,467 @@
+//! Zip archives with zstd entries for every isolate of a process.
+//!
+//! An archive opens once per file in the process and is found by a handle,
+//! a number that every isolate and isolate group of the process can use.
+//! The `zip` crate reads the central directory and the entries and writes new
+//! archives. A read returns memory of this library that the caller frees with
+//! `prismarine_archive_free`. A call that fails returns its failure value and
+//! keeps a message for `prismarine_archive_error` on the calling thread.
+
+mod archive;
+mod times;
+mod writer;
+
+use std::alloc::{alloc, dealloc, Layout};
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
+
+pub use archive::{Archive, EntryInfo};
+pub use writer::{Job, Writer};
+
+thread_local! {
+    static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+fn fail<T>(e: String, value: T) -> T {
+    ERROR.with(|m| *m.borrow_mut() = e);
+    value
+}
+
+struct Open {
+    archive: Arc<Archive>,
+    refs: usize,
+    /// The size and time of the file when it was opened.
+    stamp: (u64, Option<SystemTime>),
+}
+
+#[derive(Default)]
+struct Registry {
+    next: u64,
+    open: HashMap<u64, Open>,
+    by_path: HashMap<String, u64>,
+    writers: HashMap<u64, Arc<Writer>>,
+}
+
+static REGISTRY: Mutex<Option<Registry>> = Mutex::new(None);
+
+fn registry() -> MutexGuard<'static, Option<Registry>> {
+    REGISTRY.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn with_registry<T>(f: impl FnOnce(&mut Registry) -> T) -> T {
+    f(registry().get_or_insert_with(Registry::default))
+}
+
+fn stamp(path: &str) -> (u64, Option<SystemTime>) {
+    std::fs::metadata(path).map_or((0, None), |m| (m.len(), m.modified().ok()))
+}
+
+/// Opens the archive at `path`, or returns the handle of the one open
+/// already when the file did not change since. A file written again opens
+/// anew, while the holders of the old handle keep reading the old file.
+pub fn open(path: &str) -> Result<u64, String> {
+    let now = stamp(path);
+    let had = with_registry(|r| {
+        let h = *r.by_path.get(path)?;
+        let o = r.open.get_mut(&h)?;
+        (o.stamp == now).then(|| {
+            o.refs += 1;
+            h
+        })
+    });
+    if let Some(h) = had {
+        return Ok(h);
+    }
+    let archive = Arc::new(Archive::open(path)?);
+    Ok(with_registry(|r| {
+        r.next += 1;
+        let h = r.next;
+        r.open.insert(
+            h,
+            Open {
+                archive,
+                refs: 1,
+                stamp: now,
+            },
+        );
+        r.by_path.insert(path.to_string(), h);
+        h
+    }))
+}
+
+/// Gives back one opening of the handle. The archive closes after the last.
+pub fn close(h: u64) {
+    with_registry(|r| {
+        let Some(o) = r.open.get_mut(&h) else { return };
+        o.refs -= 1;
+        if o.refs == 0 {
+            let path = o.archive.path.clone();
+            r.open.remove(&h);
+            if r.by_path.get(&path) == Some(&h) {
+                r.by_path.remove(&path);
+            }
+        }
+    })
+}
+
+pub fn archive(h: u64) -> Result<Arc<Archive>, String> {
+    with_registry(|r| r.open.get(&h).map(|o| o.archive.clone()))
+        .ok_or_else(|| format!("no open archive has the handle {h}"))
+}
+
+fn writer(w: u64) -> Result<Arc<Writer>, String> {
+    with_registry(|r| r.writers.get(&w).cloned())
+        .ok_or_else(|| format!("no writer has the handle {w}"))
+}
+
+/// Bytes before each returned buffer that hold its length.
+const HEAD: usize = 16;
+
+fn layout(len: usize) -> Option<Layout> {
+    Layout::from_size_align(len.checked_add(HEAD)?, HEAD).ok()
+}
+
+/// A buffer of `len` bytes aligned to 16 for the caller, or null.
+fn alloc_out(len: usize) -> *mut u8 {
+    let Some(l) = layout(len) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: the layout has a size of at least HEAD bytes.
+    let base = unsafe { alloc(l) };
+    if base.is_null() {
+        return base;
+    }
+    // SAFETY: the allocation holds HEAD bytes before the caller's part, and
+    // its alignment of 16 suits a u64.
+    unsafe {
+        (base as *mut u64).write(len as u64);
+        base.add(HEAD)
+    }
+}
+
+/// Frees a buffer that a read returned. Null does nothing.
+///
+/// # Safety
+/// `p` is null or a buffer of this library's reads, freed once.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_free(p: *mut u8) {
+    if p.is_null() {
+        return;
+    }
+    // SAFETY: the caller passes a pointer that alloc_out returned, which is
+    // HEAD bytes after the allocation that holds its length.
+    unsafe {
+        let base = p.sub(HEAD);
+        let len = (base as *const u64).read() as usize;
+        if let Some(l) = layout(len) {
+            dealloc(base, l);
+        }
+    }
+}
+
+/// The UTF-8 string of `len` bytes at `p`.
+///
+/// # Safety
+/// `p` points to `len` readable bytes.
+unsafe fn text<'a>(p: *const u8, len: usize) -> Result<&'a str, String> {
+    if len == 0 {
+        return Ok("");
+    }
+    // SAFETY: the caller passes `len` readable bytes at `p`.
+    let b = unsafe { std::slice::from_raw_parts(p, len) };
+    std::str::from_utf8(b).map_err(|e| format!("a name that is not UTF-8: {e}"))
+}
+
+/// Copies the calling thread's last message into `buf` and returns its full
+/// length in bytes.
+///
+/// # Safety
+/// `buf` points to `cap` writable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_error(buf: *mut u8, cap: usize) -> usize {
+    ERROR.with(|m| {
+        let m = m.borrow();
+        let n = m.len().min(cap);
+        // SAFETY: the caller passes `cap` writable bytes at `buf`. n is at
+        // most cap.
+        unsafe { std::ptr::copy_nonoverlapping(m.as_ptr(), buf, n) };
+        m.len()
+    })
+}
+
+/// Opens the archive at the UTF-8 path. Returns its handle, or 0.
+///
+/// # Safety
+/// `path` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_open(path: *const u8, len: usize) -> u64 {
+    // SAFETY: the caller's contract.
+    match unsafe { text(path, len) }.and_then(open) {
+        Ok(h) => h,
+        Err(e) => fail(e, 0),
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn prismarine_archive_close(h: u64) {
+    close(h)
+}
+
+/// The count of entries, or -1.
+#[no_mangle]
+pub extern "C" fn prismarine_archive_count(h: u64) -> i64 {
+    archive(h).map_or_else(|e| fail(e, -1), |a| a.count() as i64)
+}
+
+/// The entry of a name compared without case, -1 for none, -2 on a failure.
+///
+/// # Safety
+/// `name` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_find(h: u64, name: *const u8, len: usize) -> i64 {
+    // SAFETY: the caller's contract.
+    let r = archive(h).and_then(|a| Ok(a.find(unsafe { text(name, len) }?)));
+    match r {
+        Ok(Some(i)) => i as i64,
+        Ok(None) => -1,
+        Err(e) => fail(e, -2),
+    }
+}
+
+/// Fills `out` with entry `i`'s numbers. Returns 0, or -1.
+///
+/// # Safety
+/// `out` points to a writable `EntryInfo`.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_info(h: u64, i: u64, out: *mut EntryInfo) -> i32 {
+    match archive(h).and_then(|a| a.info(i as usize)) {
+        Ok(info) => {
+            // SAFETY: the caller passes a writable EntryInfo.
+            unsafe { out.write(info) };
+            0
+        }
+        Err(e) => fail(e, -1),
+    }
+}
+
+/// The offset of entry `i`'s data in the archive file, or -1.
+#[no_mangle]
+pub extern "C" fn prismarine_archive_data_offset(h: u64, i: u64) -> i64 {
+    archive(h)
+        .and_then(|a| a.data_offset(i as usize))
+        .map_or_else(|e| fail(e, -1), |o| o as i64)
+}
+
+/// Every name in entry order, each followed by a zero byte. The bytes stay
+/// valid while the handle is open. Null on a failure.
+///
+/// # Safety
+/// `len` points to a writable u64.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_names(h: u64, len: *mut u64) -> *const u8 {
+    match archive(h) {
+        Ok(a) => {
+            // SAFETY: the caller passes a writable u64.
+            unsafe { len.write(a.names.len() as u64) };
+            a.names.as_ptr()
+        }
+        Err(e) => fail(e, std::ptr::null()),
+    }
+}
+
+/// Reads `len` bytes of entry `i` from byte `start` of its file into a new
+/// buffer, or returns null. A read of the whole entry checks its CRC.
+#[no_mangle]
+pub extern "C" fn prismarine_archive_read(h: u64, i: u64, start: u64, len: u64) -> *mut u8 {
+    let a = match archive(h) {
+        Ok(a) => a,
+        Err(e) => return fail(e, std::ptr::null_mut()),
+    };
+    let p = alloc_out(len as usize);
+    if p.is_null() {
+        return fail(format!("{}: no memory for {len} bytes", a.path), p);
+    }
+    // SAFETY: alloc_out returned `len` writable bytes at p.
+    let out = unsafe { std::slice::from_raw_parts_mut(p, len as usize) };
+    match a.read(i as usize, start, out) {
+        Ok(()) => p,
+        Err(e) => {
+            // SAFETY: p came from alloc_out and is freed once.
+            unsafe { prismarine_archive_free(p) };
+            fail(e, std::ptr::null_mut())
+        }
+    }
+}
+
+/// Reads `n` whole entries into new buffers, one per entry in `outs`, reading
+/// entries close to each other in one run. Returns 0, or -1 with every
+/// buffer null.
+///
+/// # Safety
+/// `entries` points to `n` readable u32 and `outs` to `n` writable pointers.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_read_many(
+    h: u64,
+    entries: *const u32,
+    n: usize,
+    outs: *mut *mut u8,
+) -> i32 {
+    // SAFETY: the caller's contract.
+    let (entries, outs) = unsafe {
+        (
+            std::slice::from_raw_parts(entries, n),
+            std::slice::from_raw_parts_mut(outs, n),
+        )
+    };
+    outs.fill(std::ptr::null_mut());
+    let r = archive(h).and_then(|a| {
+        let mut bufs = Vec::with_capacity(n);
+        for (k, &i) in entries.iter().enumerate() {
+            let size = a.info(i as usize)?.size as usize;
+            outs[k] = alloc_out(size);
+            if outs[k].is_null() {
+                return Err(format!("{}: no memory for {size} bytes", a.path));
+            }
+            // SAFETY: alloc_out returned `size` writable bytes. Each
+            // buffer is a separate allocation.
+            bufs.push(unsafe { std::slice::from_raw_parts_mut(outs[k], size) });
+        }
+        a.read_many(entries, &mut bufs)
+    });
+    match r {
+        Ok(()) => 0,
+        Err(e) => {
+            for p in outs.iter_mut() {
+                // SAFETY: each pointer is null or came from alloc_out.
+                unsafe { prismarine_archive_free(*p) };
+                *p = std::ptr::null_mut();
+            }
+            fail(e, -1)
+        }
+    }
+}
+
+/// Starts a new archive at the UTF-8 path, written to `<path>.new` until it
+/// finishes. An ordered writer writes its entries at the end in the order
+/// they were added, on `threads` threads. Returns its handle, or 0.
+///
+/// # Safety
+/// `path` points to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_writer_new(
+    path: *const u8,
+    len: usize,
+    level: i32,
+    ordered: u8,
+    threads: u32,
+) -> u64 {
+    // SAFETY: the caller's contract.
+    let w = unsafe { text(path, len) }
+        .and_then(|p| Writer::new(p, level as i64, ordered != 0, threads as usize));
+    match w {
+        Ok(w) => with_registry(|r| {
+            r.next += 1;
+            r.writers.insert(r.next, Arc::new(w));
+            r.next
+        }),
+        Err(e) => fail(e, 0),
+    }
+}
+
+fn status(r: Result<(), String>) -> i32 {
+    r.map_or_else(|e| fail(e, -1), |()| 0)
+}
+
+/// Adds the file at `path` as the entry `name`, stored when `store` is 1.
+///
+/// # Safety
+/// `name` and `path` point to their lengths of readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_writer_add_file(
+    w: u64,
+    name: *const u8,
+    name_len: usize,
+    path: *const u8,
+    path_len: usize,
+    store: u8,
+) -> i32 {
+    status((|| {
+        // SAFETY: the caller's contract.
+        let (name, path) = unsafe { (text(name, name_len)?, text(path, path_len)?) };
+        writer(w)?.add(Job::File {
+            name: name.to_string(),
+            path: path.to_string(),
+            store: store != 0,
+        })
+    })())
+}
+
+/// Adds `len` bytes at `data` as the entry `name` with the time `time` in
+/// seconds since 1970, stored when `store` is 1. The bytes are copied.
+///
+/// # Safety
+/// `name` points to `name_len` and `data` to `len` readable bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_archive_writer_add_bytes(
+    w: u64,
+    name: *const u8,
+    name_len: usize,
+    data: *const u8,
+    len: usize,
+    time: i64,
+    store: u8,
+) -> i32 {
+    status((|| {
+        // SAFETY: the caller's contract.
+        let name = unsafe { text(name, name_len)? };
+        let data = if len == 0 {
+            Vec::new()
+        } else {
+            // SAFETY: the caller passes `len` readable bytes at `data`.
+            unsafe { std::slice::from_raw_parts(data, len) }.to_vec()
+        };
+        writer(w)?.add(Job::Bytes {
+            name: name.to_string(),
+            data,
+            time,
+            store: store != 0,
+        })
+    })())
+}
+
+/// Adds entry `i` of the open archive `h` with its packed bytes, its name and
+/// its time.
+#[no_mangle]
+pub extern "C" fn prismarine_archive_writer_copy(w: u64, h: u64, i: u64) -> i32 {
+    status((|| {
+        let from = archive(h)?;
+        if i as usize >= from.count() {
+            return Err(format!("{}: no entry {i}", from.path));
+        }
+        writer(w)?.add(Job::Copy {
+            from,
+            index: i as usize,
+        })
+    })())
+}
+
+fn take_writer(w: u64) -> Result<Arc<Writer>, String> {
+    with_registry(|r| r.writers.remove(&w)).ok_or_else(|| format!("no writer has the handle {w}"))
+}
+
+/// Writes the rest and the central directory and renames the archive over
+/// its path. The handle ends. Returns 0, or -1.
+#[no_mangle]
+pub extern "C" fn prismarine_archive_writer_finish(w: u64) -> i32 {
+    status(take_writer(w).and_then(|w| w.finish()))
+}
+
+/// Deletes the archive written so far. The handle ends.
+#[no_mangle]
+pub extern "C" fn prismarine_archive_writer_abort(w: u64) {
+    if let Ok(w) = take_writer(w) {
+        w.abort();
+    }
+}

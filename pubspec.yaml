@@ -13,6 +13,7 @@ workspace:
   - packages/prismarine_jobs
   - packages/prismarine_cargo
   - packages/prismarine_pad
+  - packages/prismarine_archive
   - packages/prismarine_frame
   - packages/prismarine_audio
   - packages/prismarine_audio_out

@@ -44,6 +44,7 @@ The README of each linked package gives its use, a short example and its platfor
 | [`prismarine_audio`](packages/prismarine_audio/README.md) | Audio interfaces and an engine of events and buses |
 | [`prismarine_audio_out`](packages/prismarine_audio_out/README.md) | Audio output, decoding of MP3 and Vorbis and a cache of decoded sounds |
 | [`prismarine_pad`](packages/prismarine_pad/README.md) | Gamepads through SDL3 |
+| [`prismarine_archive`](packages/prismarine_archive/README.md) | Zip archives with zstd entries, read by every isolate of a process |
 | [`prismarine_loop`](packages/prismarine_loop/README.md) | Frame pacing, GC pacing, a frame limiter, window focus, cursor capture and mouse look |
 | [`prismarine_debug`](packages/prismarine_debug/README.md) | Frame history, a profiler per frame, a log of GPU passes, glitch capture and a debug panel |
 | [`prismarine_cargo`](packages/prismarine_cargo/README.md) | A build hook that compiles the Rust crate of a package |

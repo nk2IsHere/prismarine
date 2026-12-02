@@ -1,0 +1,36 @@
+[package]
+name = "prismarine_archive"
+version = "0.1.0"
+edition = "2021"
+# The toolchain the project builds with (rustup on the Mac, the Linux
+# image and the Windows VM): dependencies resolve to versions it builds.
+rust-version = "1.88"
+resolver = "3"
+publish = false
+description = "The native library of prismarine_archive. Reads and writes zip archives with zstd entries for every isolate of a process."
+
+[lib]
+name = "prismarine_archive"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# The zip format with its central directory, entries, zip64, raw copies of
+# entries and the writer. MIT. 9.7.3 is the last release that builds with
+# Rust 1.88. Only zstd (through the zstd crate, BSD-3, which builds the C
+# library libzstd from the source that zstd-sys ships, BSD) and deflate (zlib-rs, a Rust
+# port of zlib, Zlib licence) are read and written.
+zip = { version = "=9.7.3", default-features = false, features = ["zstd", "deflate-flate2-zlib-rs", "time"] }
+# The entries' times in UTC from and to seconds since 1970. MIT or Apache-2.0.
+time = { version = "0.3.47", default-features = false, features = ["std"] }
+
+[profile.release]
+# No strip pass (Xcode 27's strip leaves dylibs dyld refuses).
+strip = "none"
+opt-level = 3
+debug = false
+
+[profile.release.build-override]
+strip = "none"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
