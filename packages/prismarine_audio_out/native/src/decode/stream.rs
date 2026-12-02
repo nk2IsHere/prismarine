@@ -123,7 +123,7 @@ fn feeder() {
 
 /// Reads and opens the file and decodes the head on the feeder thread.
 fn init(f: &mut Fed) -> bool {
-    let Some(data) = std::fs::read(&f.s.path).ok().filter(|d| !d.is_empty()) else {
+    let Some(data) = super::files::read(&f.s.path).filter(|d| !d.is_empty()) else {
         return false;
     };
     let Some(mut v) = Vorbis::open(data.into_boxed_slice()) else {

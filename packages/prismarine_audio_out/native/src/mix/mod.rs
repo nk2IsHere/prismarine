@@ -28,7 +28,6 @@ pub mod surround;
 
 use std::ffi::{c_char, CStr};
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -144,7 +143,7 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 fn exists(path: &str) -> bool {
-    Path::new(path).exists()
+    crate::decode::files::exists(path)
 }
 
 /// Makes a source for waveform [w] of generation [gen], on a poster.

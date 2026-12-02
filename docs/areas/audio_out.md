@@ -13,6 +13,11 @@ ready. `StreamingPcmSource` decodes an Ogg Vorbis file as it plays. Opening it d
 feeder thread keeps decoded frames ahead of each reader. Frames that the feeder has not reached read as silence and are
 counted.
 
+Every read of a sound goes through one table of the process. `mapSoundRange` maps a path to a range of bytes of
+another file, such as a stored entry of a zip archive, and the decoders, the cache, the streams and the native engine
+then read that range for the path. A path that is not mapped is read as a file. Paths compare without case.
+`soundExists` looks a path up in the same way.
+
 The decoded bits are the same on macOS, Linux and Windows, on arm64 and x86-64. The C code compiles without fused
 multiply-adds, and stb_vorbis takes `sin`, `cos`, `exp`, `log` and `pow` from the Rust `libm` crate in place of the
 maths of the platform. The checksum test of the crate holds the bits of two synthetic files.

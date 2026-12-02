@@ -1,11 +1,11 @@
 import 'dart:ffi' as ffi;
-import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
 import 'package:prismarine_audio/prismarine_audio.dart';
 
 import '../native.dart';
+import 'files.dart';
 
 /// An Ogg Vorbis file decoded incrementally by the native feeder. Opening
 /// decodes only a head. Reads copy decoded frames, with silence where the
@@ -31,7 +31,7 @@ class StreamingPcmSource implements LoadingPcmSource {
     required int sampleRate,
     required int frames,
   }) {
-    if (!File(path).existsSync()) {
+    if (!soundExists(path)) {
       throw FormatException('$path: missing audio file');
     }
     return StreamingPcmSource._(

@@ -14,4 +14,6 @@ dependencies:
     path: ../prismarine_cargo
 dev_dependencies:
   lints: ^6.1.0
+  prismarine_archive:
+    path: ../prismarine_archive
   test: ^1.33.0

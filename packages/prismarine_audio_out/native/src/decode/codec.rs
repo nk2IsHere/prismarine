@@ -250,7 +250,7 @@ pub fn decode_ogg(data: &[u8]) -> Option<Pcm> {
 /// Decodes a whole .ogg file, or an .mp3 file by its extension. Returns None
 /// when the file cannot be read or decoded.
 pub fn decode_file(path: &str) -> Option<Pcm> {
-    let data = std::fs::read(path).ok().filter(|d| !d.is_empty())?;
+    let data = super::files::read(path).filter(|d| !d.is_empty())?;
     if path.len() > 4 && (path.ends_with(".mp3") || path.ends_with(".MP3")) {
         decode_mp3(&data)
     } else {

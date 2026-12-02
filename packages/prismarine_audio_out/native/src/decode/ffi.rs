@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use super::cache::{self, Held};
 use super::codec::{self, Pcm};
+use super::files;
 use super::jobs::{self, Job};
 use super::stream::Stream;
 
@@ -354,4 +355,63 @@ pub unsafe extern "C" fn prismarine_stream_close(s: *mut Stream) {
         // it.
         drop(unsafe { Box::from_raw(s) });
     }
+}
+
+// ---------------------------------------------------------------- files
+
+/// Maps the sound [p] to [len] bytes of the file [file] from [offset].
+///
+/// # Safety
+/// [p] and [file] are NUL-terminated strings.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_sound_map(
+    p: *const c_char,
+    file: *const c_char,
+    offset: i64,
+    len: i64,
+) {
+    // SAFETY: the caller's contract.
+    let (p, file) = unsafe { (path(p), path(file)) };
+    files::map(p, file, offset as u64, len as u64);
+}
+
+/// Forgets every mapped sound.
+#[no_mangle]
+pub extern "C" fn prismarine_sound_unmap_all() {
+    files::clear();
+}
+
+/// Returns 1 when the sound [p] is mapped or is a file on disk, else 0.
+///
+/// # Safety
+/// [p] is a NUL-terminated string.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_sound_exists(p: *const c_char) -> i32 {
+    // SAFETY: the caller's contract.
+    i32::from(files::exists(unsafe { path(p) }))
+}
+
+/// Reads the sound [p] whole into a malloc'd buffer that
+/// prismarine_audio_free releases. Returns null when it cannot be read.
+///
+/// # Safety
+/// [p] is a NUL-terminated string. [len] is writable.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_sound_read(p: *const c_char, len: *mut i64) -> *mut u8 {
+    // SAFETY: the caller's contract.
+    let Some(data) = files::read(unsafe { path(p) }) else {
+        return std::ptr::null_mut();
+    };
+    // SAFETY: a plain allocation of at least one byte.
+    let buf = unsafe { malloc(data.len().max(1)) }.cast::<u8>();
+    if buf.is_null() {
+        return std::ptr::null_mut();
+    }
+    // SAFETY: `buf` has room for data.len() bytes and does not overlap the
+    // Vec. [len] is writable by the contract of the caller.
+    unsafe {
+        std::ptr::copy_nonoverlapping(data.as_ptr(), buf, data.len());
+        *len = data.len() as i64;
+    }
+    buf
 }

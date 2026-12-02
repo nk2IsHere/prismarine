@@ -37,6 +37,39 @@ external int oggDecode(
 )
 external void audioFree(ffi.Pointer<ffi.Void> p);
 
+// Sound files and the ranges mapped to their paths
+// (native/src/decode/files.rs).
+@ffi.Native<
+  ffi.Void Function(
+    ffi.Pointer<ffi.Char>,
+    ffi.Pointer<ffi.Char>,
+    ffi.Int64,
+    ffi.Int64,
+  )
+>(symbol: 'prismarine_sound_map')
+external void soundMap(
+  ffi.Pointer<ffi.Char> path,
+  ffi.Pointer<ffi.Char> file,
+  int offset,
+  int len,
+);
+
+@ffi.Native<ffi.Void Function()>(symbol: 'prismarine_sound_unmap_all')
+external void soundUnmapAll();
+
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<ffi.Char>)>(
+  symbol: 'prismarine_sound_exists',
+)
+external int soundExistsNative(ffi.Pointer<ffi.Char> path);
+
+@ffi.Native<
+  ffi.Pointer<ffi.Uint8> Function(ffi.Pointer<ffi.Char>, ffi.Pointer<ffi.Int64>)
+>(symbol: 'prismarine_sound_read')
+external ffi.Pointer<ffi.Uint8> soundRead(
+  ffi.Pointer<ffi.Char> path,
+  ffi.Pointer<ffi.Int64> len,
+);
+
 // Streamed Ogg Vorbis (native/src/decode/stream.rs).
 final class NativeStream extends ffi.Opaque {}
 
