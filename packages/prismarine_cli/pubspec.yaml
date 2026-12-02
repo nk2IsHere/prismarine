@@ -9,6 +9,8 @@ executables:
 dependencies:
   args: ^2.7.0
   crypto: ^3.0.6
+  prismarine_cargo:
+    path: ../prismarine_cargo
   prismarine_cook:
     path: ../prismarine_cook
 dev_dependencies:

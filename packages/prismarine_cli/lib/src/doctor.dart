@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:prismarine_cargo/prismarine_cargo.dart'
+    show VisualStudio, cmakeHasGenerator;
 import 'package:prismarine_cook/prismarine_cook.dart';
 
 import 'engine_fetch.dart';
@@ -179,6 +181,7 @@ class ToolchainChecks {
   }
 
   Finding cmake() {
+    if (os == 'windows') return _windowsCmake();
     final v = read(['cmake', '--version']);
     if (v != null) {
       return Finding.ok(
@@ -186,15 +189,49 @@ class ToolchainChecks {
         v.split('\n').first.replaceFirst('cmake version ', ''),
       );
     }
-    if (os == 'windows' && _visualStudio != null) {
-      return Finding.ok('CMake', 'the CMake of Visual Studio');
-    }
     return Finding.problem('CMake', 'no cmake on PATH', switch (os) {
       'macos' => 'brew install cmake',
-      'linux' => 'sudo apt install cmake',
-      _ =>
-        'install the workload "Desktop development with C++" of Visual Studio 2022',
+      _ => 'sudo apt install cmake',
     });
+  }
+
+  /// Checks the CMake that build hooks use on Windows, the CMake of the
+  /// newest Visual Studio or else the one on `PATH`, against the generator of
+  /// that Visual Studio.
+  Finding _windowsCmake() {
+    final vs = _visualStudio;
+    if (vs == null) {
+      return Finding.problem(
+        'CMake',
+        'no Visual Studio with its C++ tools, which provides CMake',
+        _vsFix,
+      );
+    }
+    final generator = vs.generator;
+    if (generator == null) {
+      return Finding.problem(
+        'CMake',
+        'prismarine knows no CMake generator for Visual Studio ${vs.version} in ${vs.root}',
+        'install Visual Studio 2022 or 2026 with the workload "Desktop development with C++"',
+      );
+    }
+    final cmake = exists(vs.cmake) ? vs.cmake : 'cmake';
+    final help = read([cmake, '--help']);
+    if (help == null) {
+      return Finding.problem(
+        'CMake',
+        'no CMake in ${vs.root} and none on PATH',
+        'add the component "C++ CMake tools for Windows" to ${vs.root} in the Visual Studio Installer',
+      );
+    }
+    if (!cmakeHasGenerator(help, generator)) {
+      return Finding.problem(
+        'CMake',
+        'the CMake at $cmake has no generator "$generator" for ${vs.root}',
+        'add the component "C++ CMake tools for Windows" to ${vs.root} in the Visual Studio Installer',
+      );
+    }
+    return Finding.ok('CMake', '$cmake with "$generator"');
   }
 
   List<Finding> xcode() {
@@ -266,22 +303,11 @@ class ToolchainChecks {
     ];
   }
 
-  String? get _visualStudio {
-    final pf = env['ProgramFiles(x86)'] ?? r'C:\Program Files (x86)';
-    final vswhere = '$pf\\Microsoft Visual Studio\\Installer\\vswhere.exe';
-    if (!exists(vswhere)) return null;
-    final p = read([
-      vswhere,
-      '-latest',
-      '-products',
-      '*',
-      '-requires',
-      'Microsoft.VisualStudio.Component.VC.Tools.x86.x64',
-      '-property',
-      'installationPath',
-    ]);
-    return p == null || p.isEmpty ? null : p.split('\n').first.trim();
-  }
+  VisualStudio? get _visualStudio =>
+      VisualStudio.find((c) => read(c), env, exists: exists);
+
+  static const _vsFix =
+      'install the workload "Desktop development with C++" of Visual Studio 2022';
 
   Finding visualStudio() {
     final vs = _visualStudio;
@@ -289,10 +315,10 @@ class ToolchainChecks {
       return Finding.problem(
         'Visual Studio',
         'no Visual Studio 2022 with its C++ tools',
-        'install the workload "Desktop development with C++" of Visual Studio 2022',
+        _vsFix,
       );
     }
-    return Finding.ok('Visual Studio', vs);
+    return Finding.ok('Visual Studio', '${vs.version} in ${vs.root}');
   }
 }
 

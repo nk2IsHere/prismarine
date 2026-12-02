@@ -35,6 +35,32 @@ void main() {
     expect(problems['CMake'], 'brew install cmake');
   });
 
+  test('a CMake without the generator of Visual Studio is a problem', () {
+    const vswhere =
+        r'C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe';
+    const root = r'C:\VS\18\BuildTools';
+    const query =
+        '$vswhere -latest -products * -requires '
+        'Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property';
+    ToolchainChecks windows(String help) => ToolchainChecks(
+      toolchain,
+      fake({
+        '$query installationPath': root,
+        '$query installationVersion': '18.11.12402.416',
+        'cmake --help': help,
+      }),
+      os: 'windows',
+      env: {'HOME': tmp, 'USERPROFILE': tmp},
+      exists: (p) => p == vswhere,
+    );
+    final old = windows('  Visual Studio 17 2022 = Generates').cmake();
+    expect(old.problem, true);
+    expect(old.detail, contains('"Visual Studio 18 2026"'));
+    expect(old.fix, contains('C++ CMake tools for Windows'));
+    final ok = windows('* Visual Studio 18 2026 = Generates').cmake();
+    expect(ok.problem, false);
+  });
+
   test('a missing Rust target gives the rustup line', () {
     final f = checks('macos', {
       'cargo --version': 'cargo 1.88.0',
