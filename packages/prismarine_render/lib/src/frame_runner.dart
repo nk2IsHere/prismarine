@@ -22,10 +22,12 @@ import 'uniform_ring.dart';
 
 part 'runner_cascades.dart';
 part 'runner_compute.dart';
+part 'runner_draw_cache.dart';
 part 'runner_first_uses.dart';
 part 'runner_kept.dart';
 part 'runner_passes.dart';
 part 'runner_present.dart';
+part 'runner_programs.dart';
 part 'runner_prepare.dart';
 part 'runner_pulled.dart';
 part 'runner_pulled_data.dart';
@@ -81,6 +83,10 @@ class FrameRunner {
 
   /// The frame of each pulled pass (runner_pulled.dart).
   final _pulledFrames = <String, _PulledFrame>{};
+
+  /// Receives the programs of each draw recorded, when set
+  /// (runner_programs.dart).
+  ProgramUse? onProgram;
 
   /// Prints each draw as it is recorded (`PRISMARINE_RENDER_TRACE=1`).
   static final trace = envVar('RENDER_TRACE') == '1';
@@ -574,6 +580,7 @@ class FrameRunner {
     final prepared = pulled?.pulls(r.name) ?? false
         ? _pulledPrepare(cb, r.name, r.allDraws, host, r.rows)
         : null;
+    if (onProgram case final use?) _usePrograms(use, r, prepared);
     if (r.allDraws.length == 1) _stencilDraw(cb, r.allDraws[0], host);
     final pass = cb.createRenderPass(_renderTarget(p, r, store));
     _warm.shape = p.shape;
@@ -958,40 +965,6 @@ class FrameRunner {
   /// copy opens a compute pass of its own.
   int _copies = 0;
 }
-
-/// The state that a runner keeps with a draw, its setup once recorded and
-/// the targets that it reads.
-final class _DrawCache {
-  _DrawCache(this.runner);
-  final FrameRunner runner;
-  _DrawSetup? setup;
-
-  /// The targets that it samples, by name (runner_stores.dart).
-  List<String>? reads;
-
-  /// The state and geometry of the draw as the engine binds them
-  /// (runner_record.dart).
-  _DrawFixed? fixed;
-
-  /// True when a run loaded its shaders and textures (FrameRunner._newLoads).
-  bool loaded = false;
-
-  /// The setup and fixed state of the draw as the first draw of a pulled
-  /// bucket (runner_pulled.dart).
-  _DrawSetup? pulled;
-  _DrawFixed? pulledFixed;
-}
-
-/// The shaders, pipeline and vertex sources of a recorded draw. Once its
-/// pipeline is made they depend on its shaders and geometry alone.
-typedef _DrawSetup = ({
-  gpu.Shader vs,
-  gpu.Shader? fs,
-  gpu.RenderPipeline pipeline,
-  RenderMesh? mesh,
-  List<gpu.DeviceBuffer> slots,
-  Uint8List? inlineVertices,
-});
 
 /// The texel buffer of zeros for an input that the plan leaves out.
 final _zeroTexel = Uint8List(16);

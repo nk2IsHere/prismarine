@@ -1,0 +1,35 @@
+part of 'frame_runner.dart';
+
+/// The state that a runner keeps with a draw, its setup once recorded and
+/// the targets that it reads.
+final class _DrawCache {
+  _DrawCache(this.runner);
+  final FrameRunner runner;
+  _DrawSetup? setup;
+
+  /// The targets that it samples, by name (runner_stores.dart).
+  List<String>? reads;
+
+  /// The state and geometry of the draw as the engine binds them
+  /// (runner_record.dart).
+  _DrawFixed? fixed;
+
+  /// True when a run loaded its shaders and textures (FrameRunner._newLoads).
+  bool loaded = false;
+
+  /// The setup and fixed state of the draw as the first draw of a pulled
+  /// bucket (runner_pulled.dart).
+  _DrawSetup? pulled;
+  _DrawFixed? pulledFixed;
+}
+
+/// The shaders, pipeline and vertex sources of a recorded draw. Once its
+/// pipeline is made they depend on its shaders and geometry alone.
+typedef _DrawSetup = ({
+  gpu.Shader vs,
+  gpu.Shader? fs,
+  gpu.RenderPipeline pipeline,
+  RenderMesh? mesh,
+  List<gpu.DeviceBuffer> slots,
+  Uint8List? inlineVertices,
+});
