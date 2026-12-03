@@ -248,6 +248,30 @@ assets:
       expect(File('$tmp/data/cook-game.json').existsSync(), false);
     });
 
+    test('a relative program runs from the app folder', () async {
+      write('app/prismarine.yaml', '''
+assets:
+  game:
+    run: [build/bin/tool, game]
+    current: [build/bin/tool, game, --check]
+    out: $tmp/data
+''');
+      final p = Project.load('$tmp/app')!;
+      final programs = <String>[];
+      Future<int> run(List<String> c, String d) async {
+        programs.add(c.first);
+        return 1;
+      }
+
+      await expectLater(
+        cookAsset(p, p.assets.single, run: run),
+        throwsA(isA<AssetStepError>()),
+      );
+      final want = resolveProgram('build/bin/tool', appDir: p.dir);
+      expect(programs, [want, want]);
+      expect(want, startsWith(p.dir.replaceAll('/', Platform.pathSeparator)));
+    });
+
     test('a failed step leaves no stamp', () async {
       write(
         'app/prismarine.yaml',

@@ -1,6 +1,7 @@
 import 'dart:io';
 
 import 'hashing.dart';
+import 'program.dart';
 import 'project.dart';
 import 'stamp.dart';
 
@@ -47,6 +48,7 @@ Stamp assetStamp(AssetStep step, String out) =>
 /// process environment by default. [run] runs a command in a folder and
 /// returns its exit code; [check] runs the current command the same way
 /// without treating a code other than 0 as a failure ([run] by default).
+/// A command's program is resolved by [resolveProgram] before it runs.
 /// Throws an [AssetStepError] when the command fails.
 Future<AssetCook> cookAsset(
   Project project,
@@ -60,12 +62,15 @@ Future<AssetCook> cookAsset(
     environment ?? Platform.environment,
     appDir: project.dir,
   );
+  List<String> resolved(List<String> c) =>
+      resolveCommand(c, appDir: project.dir);
   if (step.current.isNotEmpty) {
     if (!force &&
-        await (check ?? run)(step.currentCommand(out), project.dir) == 0) {
+        await (check ?? run)(resolved(step.currentCommand(out)), project.dir) ==
+            0) {
       return AssetCook(step, out, current: true);
     }
-    final code = await run(step.command(out), project.dir);
+    final code = await run(resolved(step.command(out)), project.dir);
     if (code != 0) throw AssetStepError(step, code);
     return AssetCook(step, out, current: false);
   }
@@ -84,7 +89,7 @@ Future<AssetCook> cookAsset(
     return AssetCook(step, out, current: true, adopted: true);
   }
   stamp.delete();
-  final code = await run(step.command(out), project.dir);
+  final code = await run(resolved(step.command(out)), project.dir);
   if (code != 0) throw AssetStepError(step, code);
   stamp.write(key);
   return AssetCook(step, out, current: false);

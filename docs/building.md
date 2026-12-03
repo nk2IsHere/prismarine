@@ -134,12 +134,12 @@ assets:
 | `shaders.<id>.backends` | The backends of the bundles, `metal` and `vulkan` by default |
 | `shaders.<id>.shard` | The number of shaders in one bundle file, 25 by default |
 | `shaders.<id>.impellerc-args` | Extra arguments for every impellerc run |
-| `assets.<id>.run` | The command of the step, run in the folder of the app. `{out}` is its output folder |
+| `assets.<id>.run` | The command of the step, run in the folder of the app. `{out}` is its output folder. A program with a folder in it, such as `build/tool/bin/tool`, uses `/` on every platform and is relative to the folder of the app. On Windows `.exe` is added when that file exists. A program without a folder, such as `dart`, is found on `PATH` |
 | `assets.<id>.out` | The output folder. `{data}` is `~/.prismarine`, or `%LOCALAPPDATA%\prismarine` on Windows, and a relative folder is in the folder of the app |
 | `assets.<id>.out-env` | An environment variable that sets the output folder in place of `out` |
 | `assets.<id>.inputs` | Files and folders of the app and `package:<name>` for the code of a package |
 | `assets.<id>.exists` | Files that a complete output holds. An output folder that holds them counts as current, also when the command did not prepare it |
-| `assets.<id>.current` | A command that exits with 0 when the output is current, run before `run`. The step then keeps no stamp: its own tool knows what is stale, for inputs too large to hash on every run. `{out}` becomes the output folder |
+| `assets.<id>.current` | A command that exits with 0 when the output is current, run before `run`. The step then keeps no stamp: its own tool knows what is stale, for inputs too large to hash on every run. `{out}` becomes the output folder, and its program is found as the one of `run` |
 
 A step runs again only when one of its inputs changed. A plain `flutter build` also compiles the shaders when your app
 has a build hook. Add `prismarine_cook` and `hooks` to the dependencies of your app and this file as

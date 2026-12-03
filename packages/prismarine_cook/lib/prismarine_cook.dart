@@ -7,6 +7,7 @@ export 'src/engine.dart';
 export 'src/hashing.dart';
 export 'src/hook.dart';
 export 'src/host.dart';
+export 'src/program.dart';
 export 'src/project.dart';
 export 'src/shader_cook.dart';
 export 'src/stamp.dart';

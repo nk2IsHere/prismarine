@@ -30,6 +30,11 @@ exits with another code than 0, or with `--force`. This suits a step whose input
 and whose own tool tracks what is stale, such as a game's assets made from an install. A step that runs for hours is
 safe to stop: it runs again from the start, and its command skips what it finished.
 
+`resolveProgram` turns the program of an asset step's command into the path that the platform starts. A program with
+a folder in it is joined to the folder of the app. On Windows its `/` become `\` and `.exe` is added to a name without
+an extension when that file exists, since `cmd` does not start `build/tool/bin/tool` as it is. A program without a
+folder, such as `dart`, is left to `PATH`.
+
 An asset step's commands run with the engine of the app's release: `PRISMARINE_IMPELLERC` and `PRISMARINE_ENGINE_DIR`,
 as `prismarine env` prints them, so a step can compile shaders or cook with the engine's tools. `prismarine cook`
 fetches the engine before the asset steps, as `prismarine run` does, so a fresh computer runs them in either order.
