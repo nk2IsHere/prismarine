@@ -91,8 +91,8 @@ pub struct PushStream {
 }
 
 impl PushStream {
-    /// Opens the default output at 48 kHz f32 stereo, with buffers of
-    /// [period] frames when the device allows it, fed from a new ring.
+    /// Opens the chosen output ([device]), with buffers of [period] frames
+    /// when the device allows it, fed from a new ring.
     pub fn start(period: u32) -> Result<PushStream, StartError> {
         let (tx, rx) = rtrb::RingBuffer::new(CAPACITY_FRAMES * CHANNELS);
         let sh = Arc::new(Shared::default());

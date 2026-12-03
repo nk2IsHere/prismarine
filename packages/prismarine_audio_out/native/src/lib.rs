@@ -14,7 +14,7 @@ pub mod push;
 
 use std::panic::catch_unwind;
 
-/// Opens the default output device fed from a new PCM ring ([push]).
+/// Opens the chosen output device fed from a new PCM ring ([push]).
 /// Returns null when no device opens. [err], when not null, gets the code
 /// of the [device::StartError], or −7 when the start panicked.
 ///
@@ -100,4 +100,74 @@ pub unsafe extern "C" fn prismarine_push_set_muted(s: *const push::PushStream, m
 pub unsafe extern "C" fn prismarine_push_underruns(s: *const push::PushStream) -> i64 {
     // SAFETY: the caller's contract.
     unsafe { &*s }.take_underruns()
+}
+
+/// Copies [text] into [out] with a NUL at its end when it fits in [cap]
+/// bytes. Returns the length of [text] in bytes.
+///
+/// # Safety
+/// [out] is null or has room for [cap] bytes.
+unsafe fn copy_text(text: &str, out: *mut u8, cap: i32) -> i32 {
+    let n = text.len();
+    if !out.is_null() && n < cap.max(0) as usize {
+        // SAFETY: the caller's contract, n + 1 ≤ cap bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(text.as_ptr(), out, n);
+            *out.add(n) = 0;
+        }
+    }
+    n as i32
+}
+
+/// Writes the output devices as a JSON array into [out]
+/// ([device::choice::list_json]). Returns the length of the text. A length
+/// of [cap] or more means that [out] was too small and holds nothing.
+///
+/// # Safety
+/// [out] is null or has room for [cap] bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_audio_devices(out: *mut u8, cap: i32) -> i32 {
+    let text = catch_unwind(device::choice::list_json).unwrap_or_else(|_| "[]".into());
+    // SAFETY: the caller's contract.
+    unsafe { copy_text(&text, out, cap) }
+}
+
+/// Writes the device that opened last as a JSON object, or `null`, into
+/// [out] as [prismarine_audio_devices] does.
+///
+/// # Safety
+/// [out] is null or has room for [cap] bytes.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_audio_opened(out: *mut u8, cap: i32) -> i32 {
+    let text = device::choice::opened_json();
+    // SAFETY: the caller's contract.
+    unsafe { copy_text(&text, out, cap) }
+}
+
+/// Chooses the output device by its id, or the system default when [id] is
+/// null, and the layout by its channels, 2, 6 or 8, or 0 for the layout of
+/// the device. Running devices open again on a change.
+///
+/// # Safety
+/// [id] is null or a NUL-terminated UTF-8 string.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_audio_choose(id: *const std::ffi::c_char, channels: i32) {
+    let device = if id.is_null() {
+        None
+    } else {
+        // SAFETY: the caller's contract.
+        let s = unsafe { std::ffi::CStr::from_ptr(id) };
+        Some(s.to_string_lossy().into_owned())
+    };
+    device::choice::set_choice(device::choice::Choice {
+        device,
+        layout: device::negotiate::Layout::from_channels(channels),
+    });
+}
+
+/// Turns the upmix of stereo to the centre and surrounds of 5.1 and 7.1
+/// outputs on or off, at once on running devices.
+#[no_mangle]
+pub extern "C" fn prismarine_audio_set_upmix(on: i32) {
+    device::choice::UPMIX.store(on != 0, std::sync::atomic::Ordering::Release);
 }

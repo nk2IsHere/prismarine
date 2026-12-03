@@ -1,7 +1,7 @@
 # prismarine_audio_out
 
 The package plays audio on the desktop. It decodes MP3 and Ogg Vorbis files outside the Dart heap, keeps decoded files
-in a cache that every isolate shares, streams long files and pushes PCM into the default output device. Its native
+in a cache that every isolate shares, streams long files and pushes PCM into the output device. Its native
 library is a Rust crate in `native/`, which the build hook builds through `prismarine_cargo`. The vendored C decoders
 minimp3 and stb_vorbis are in `third_party/`, unmodified.
 
@@ -33,10 +33,34 @@ that nobody holds are dropped while the cache is over its budget. The default bu
 
 ## Output
 
-`PcmPushStream` opens the default output device through cpal, at 48 kHz stereo float32, and drains a ring of two
-seconds in the callback of the device. Any isolate reaches a stream by its address. Its clock is the frames that the
+`PcmPushStream` opens the chosen output device through cpal and drains a ring of two seconds of 48 kHz stereo float32
+in the callback of the device. Any isolate reaches a stream by its address. Its clock is the frames of the mix that the
 device has taken. A paused stream takes nothing, a muted one plays silence and a ring that runs dry plays silence until
 50 ms are queued again. The output fades in and out over 10 ms.
+
+`AudioDevices.list` gives each output device with its id, its name, its name without the adapter that Windows adds,
+whether it is the system default, its default format and the layouts that it opens. `AudioDevices.choose` sets the
+device by its id, or the system default without one, and the layout as 2, 6 or 8 channels, or 0 for the layout of the
+device. The choice holds for every output of the process, and a running output fades out and opens again on a change.
+`AudioDevices.opened` gives the device that an output opened last, with its format and the error of an open that
+failed.
+
+A device opens at the rate and in the sample format of its default config. The channels are those of the chosen
+layout where the device opens them, else those of its default config. WASAPI in shared mode opens any channel count
+and converts it. The mix reaches a 48 kHz stereo float32 device bit for bit. For any other device the FFT resampler of
+`rubato` converts the rate, and the two sides go to the front left and right channels while the other channels stay
+silent. A mono device gets the mean of both sides. Integer formats are clipped to the full scale.
+
+`AudioDevices.upmix` also feeds the centre and the surrounds of a 5.1 or 7.1 output, as the passive decoder of Dolby
+Surround does. The centre gets the sum of both sides 3 dB down, each surround pair gets their difference 3 dB down,
+delayed by 15 ms and low-passed at 7 kHz, and the right surround is the negated left one. The fronts are not changed
+and the LFE stays silent. The channels follow the order of WAVEFORMATEXTENSIBLE, FL FR FC LFE BL BR SL SR. The upmix is
+off by default.
+
+A thread of each output checks four times a second for a new choice, a lost device and, while the output plays the
+system default, a new default. It then opens the output again. A chosen device that is not there plays the system
+default until it is back. The `device_probe` example lists the devices, then opens the output in each layout and on
+each device id that you pass, and prints what opened.
 
 `RenderIsolate` runs an `IsolateRenderer` on its own isolate. You pass a function that makes the renderer there. With a
 stream, the isolate keeps the ring filled a given lead ahead of the device, and pauses of the main isolate do not
@@ -66,7 +90,7 @@ same bits.
 | Variable | Effect |
 |---|---|
 | `PRISMARINE_STREAM_HOLD` | `off` reads silence until the stream feeder reaches a start in place of holding the start. |
-| `PRISMARINE_AUDIO_TAP` | A file that gets every sample of the device as raw float32 stereo at 48 kHz. |
+| `PRISMARINE_AUDIO_TAP` | A file that gets every sample of the mix as raw float32 stereo at 48 kHz, before the conversion to the format of the device. |
 | `PRISMARINE_MIX_DEBUG` | Set, the reader of the model logs its counts. |
 
 ## Native code of an app
@@ -98,7 +122,8 @@ Each variable also reads its `MCSM_` form when the `PRISMARINE_` form is not set
 - `dart test` in `packages/prismarine_audio_out` decodes the synthetic files and runs the cache, a stream and a
   render isolate.
 - `cargo test` in `packages/prismarine_audio_out/native` checks the decoded bits, the cache, the ring, the thread roles
-  of each OS and the DSPs of the engine.
+  of each OS, the DSPs of the engine, the choice of a device's format, the resampler, the channel map and the upmix.
+- `cargo run --release --example device_probe -- [--silent] [<device id> …]` opens the real devices.
 - `cargo run --release --example parity -- <dir>` replays a parity session of the engine.
 - `cargo +nightly miri test` in the same directory runs the unit tests that call no C.
 - `cargo clippy --all-targets` denies an undocumented `unsafe` block and the maths of the platform.

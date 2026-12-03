@@ -1,7 +1,7 @@
 # prismarine_audio_out
 
 prismarine_audio_out plays audio on the desktop. It decodes MP3 and Ogg Vorbis files outside the Dart heap, keeps
-decoded files in a cache that every isolate shares, streams long files and pushes PCM into the default output device.
+decoded files in a cache that every isolate shares, streams long files and pushes PCM into the output device that you choose.
 It also holds the native render of the audio engine of [prismarine_audio](../prismarine_audio/README.md), which plays
 in the callback of the device.
 Its native library is a Rust crate in `native/`, which the build hook builds through
@@ -21,8 +21,9 @@ source exists. `PcmCache.sceneChanged` lets the cache drop the entries that nobo
 time and `NativeMixerPort` posts commands to it from any isolate. In lockstep `render` renders on the calling thread
 with the same bits as the Dart `AudioEngine`.
 
-`PcmPushStream.start` opens the default output device at 48 kHz stereo and throws a `StateError` on a machine without
-one, such as a container. `RenderIsolate.spawn` runs your `IsolateRenderer` on an isolate of its own, which keeps the
+`PcmPushStream.start` opens the chosen output device and throws a `StateError` on a machine without one, such as a
+container. `AudioDevices.list` lists the output devices of the system, and `AudioDevices.choose` picks the device and
+its speaker layout for every output of the process, the system default when you pass no id. `RenderIsolate.spawn` runs your `IsolateRenderer` on an isolate of its own, which keeps the
 stream filled ahead of the device. A pause of the main isolate then does not starve the device.
 
 ## Example

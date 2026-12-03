@@ -27,6 +27,9 @@ crossbeam-utils = "0.8"
 rtrb = "0.3"
 # The output device on every desktop platform (CoreAudio, WASAPI, ALSA).
 cpal = "0.18"
+# The sample rate converter from the 48 kHz mix to a device of another rate,
+# its FFT resampler at a fixed ratio. It does not allocate while it runs.
+rubato = "5.1"
 # sin, cos, exp, log and pow in portable Rust (musl's fdlibm code) for
 # stb_vorbis's tables and the engine's maths (mix/dmath.rs): the same bits on
 # every target, where the platform's C maths differ. Pinned, so that the

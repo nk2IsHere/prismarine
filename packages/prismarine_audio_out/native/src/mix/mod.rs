@@ -720,9 +720,9 @@ pub unsafe extern "C" fn prismarine_mix_problem(e: *const Engine, out: *mut u8, 
 }
 
 /// Starts the service thread and the output device for real time. Returns
-/// 0, or −1 without an output device, −3 without a service thread, −4 when
-/// started already, −5 when the stream does not open and −6 when it does
-/// not play. The engine is silent after an error and its problems give the
+/// 0, or −1 without an output device, −2 when the device gives no config,
+/// −3 without a service thread, −4 when started already, −5 when the stream
+/// does not open and −6 when it does not play. The engine is silent after an error and its problems give the
 /// cause.
 ///
 /// # Safety

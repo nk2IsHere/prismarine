@@ -6,7 +6,7 @@ import 'package:ffi/ffi.dart';
 import 'native.dart';
 
 /// Real-time output of PCM rendered in Dart, as f32 48 kHz interleaved stereo
-/// pushed into a ring that the default output device of the system drains
+/// pushed into a ring that the chosen output device drains ([AudioDevices])
 /// (native/src/push.rs). Its audio clock counts the frames that the device has
 /// taken. A paused stream takes nothing. A muted stream takes and plays
 /// silence. A ring that runs dry plays silence without advancing the clock
@@ -21,7 +21,7 @@ class PcmPushStream {
   /// [dispose].
   PcmPushStream.at(this.address);
 
-  /// Opens the default output device. Throws a [StateError] when none opens,
+  /// Opens the chosen output device. Throws a [StateError] when none opens,
   /// such as in a VM or a container without a sound device.
   factory PcmPushStream.start() {
     final err = malloc<ffi.Int32>();

@@ -275,3 +275,22 @@ external void pushSetMuted(ffi.Pointer<NativePushStream> s, int muted);
   isLeaf: true,
 )
 external int pushUnderruns(ffi.Pointer<NativePushStream> s);
+
+// The output devices and the choice of one (native/src/device/choice.rs).
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<ffi.Uint8>, ffi.Int32)>(
+  symbol: 'prismarine_audio_devices',
+)
+external int audioDevices(ffi.Pointer<ffi.Uint8> out, int cap);
+
+@ffi.Native<ffi.Int32 Function(ffi.Pointer<ffi.Uint8>, ffi.Int32)>(
+  symbol: 'prismarine_audio_opened',
+)
+external int audioOpened(ffi.Pointer<ffi.Uint8> out, int cap);
+
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Char>, ffi.Int32)>(
+  symbol: 'prismarine_audio_choose',
+)
+external void audioChoose(ffi.Pointer<ffi.Char> id, int channels);
+
+@ffi.Native<ffi.Void Function(ffi.Int32)>(symbol: 'prismarine_audio_set_upmix')
+external void audioSetUpmix(int on);
