@@ -32,7 +32,8 @@ Future<int> runPrismarine(List<String> args) async {
   } on UsageException catch (e) {
     stderr.writeln('${e.message}\n\n${e.usage}');
     return 64;
-  } on Failure {
+  } on Failure catch (f) {
+    if (!f.printed) Ui(out: stderr).printFailure(f);
     return 1;
   }
 }

@@ -58,7 +58,7 @@ abstract class BaseCommand extends Command<int> {
           fix: 'cd into the folder of the app, or pass --app=<folder>',
         ),
       );
-      throw Failure('no app');
+      throw Failure('no app')..printed = true;
     }
     try {
       final p = Project.load(Directory(dir).absolute.path);
@@ -69,12 +69,12 @@ abstract class BaseCommand extends Command<int> {
             fix: 'pass the folder of an app',
           ),
         );
-        throw Failure('no app');
+        throw Failure('no app')..printed = true;
       }
       return p;
     } on ProjectError catch (e) {
       ui.printFailure(Failure('$e', fix: 'edit $dir/prismarine.yaml'));
-      throw Failure('bad project');
+      throw Failure('bad project')..printed = true;
     }
   }
 
@@ -89,7 +89,7 @@ abstract class BaseCommand extends Command<int> {
         fix: [for (final r in rel) 'prismarine $name --app=$r'].join('\n'),
       ),
     );
-    throw Failure('several apps');
+    throw Failure('several apps')..printed = true;
   }
 
   AppSteps steps(Project? project) {
@@ -120,6 +120,6 @@ abstract class BaseCommand extends Command<int> {
         fix: Toolchain.installCommand(Platform.environment),
       ),
     );
-    throw Failure('no flutter');
+    throw Failure('no flutter')..printed = true;
   }
 }

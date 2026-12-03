@@ -13,6 +13,10 @@ class Failure implements Exception {
   /// The log file of the tool that failed.
   final String? log;
 
+  /// The failure was printed, by [Ui.printFailure] or by the code that threw
+  /// it.
+  bool printed = false;
+
   @override
   String toString() => cause;
 }
@@ -86,6 +90,7 @@ class Ui {
   }
 
   void printFailure(Failure f) {
+    f.printed = true;
     out.writeln('  ${f.cause}');
     if (f.log != null) out.writeln('  log: ${f.log}');
     // A fix of several commands prints one per line, under the first.

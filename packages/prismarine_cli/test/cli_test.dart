@@ -173,8 +173,9 @@ void main() {
         'engine',
         () async => throw Failure('No engine.', fix: 'prismarine engine'),
       ),
-      throwsA(isA<Failure>()),
+      throwsA(isA<Failure>().having((f) => f.printed, 'printed', isTrue)),
     );
+    expect(Failure('No app.').printed, isFalse);
     expect(out.text, contains('engine failed after'));
     expect(out.text, contains('  No engine.\n  fix: prismarine engine'));
     await out.close();
