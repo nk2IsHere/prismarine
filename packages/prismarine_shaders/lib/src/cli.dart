@@ -38,7 +38,7 @@ ArgParser bundleArgParser() => ArgParser()
   )
   ..addOption(
     'cache',
-    help: 'The directory of the shard cache. The default is no cache.',
+    help: 'The directory of the entry cache. The default is no cache.',
   )
   ..addMultiOption(
     'effects',

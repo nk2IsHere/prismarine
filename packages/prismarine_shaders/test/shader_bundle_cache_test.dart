@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:prismarine_shaders/prismarine_shaders.dart';
@@ -69,6 +70,46 @@ void main() {
       for (final k in out[0].keys) {
         expect(out[1][k], out[0][k], reason: k);
       }
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  }, skip: imp == null ? 'needs PRISMARINE_IMPELLERC' : null);
+
+  test('entries of one text compile once and their shard is the bundle '
+      'that impellerc writes for it', () async {
+    final dir = Directory.systemTemp.createTempSync('shader_entry_cache');
+    try {
+      final root = '${dir.path}/tree';
+      final ids = <String>[];
+      for (var i = 0; i < 6; i++) {
+        final id = 'X/0123456789abcdef.q$i.s000000000${i % 2}.frag';
+        File('$root/programs/$id')
+          ..createSync(recursive: true)
+          ..writeAsStringSync(_glsl(i < 4 ? 'wzyx' : 'yxwz'));
+        ids.add(id);
+      }
+      // The bundle that impellerc writes for the whole shard.
+      final direct = '${dir.path}/direct.shaderbundle';
+      final r = await Process.run(imp!, [
+        '--sl=$direct',
+        '--shader-bundle=${jsonEncode({for (final id in ids) id: _settings.entry('$root/programs/$id', 'frag')})}',
+        ..._settings.impellercArgs,
+      ]);
+      expect(r.exitCode, 0, reason: '${r.stderr}');
+      final report = await buildShaderBundles(
+        root,
+        _settings,
+        impellerc: imp,
+        cacheDir: '${dir.path}/cache',
+      );
+      expect(report.bundled, 6);
+      expect(report.compiled, 2);
+      expect(
+        gzip.decode(
+          File('$root/bundle/vulkan/X.0.shaderbundle.gz').readAsBytesSync(),
+        ),
+        keepShaderBundleBackends(File(direct).readAsBytesSync(), {'vulkan'}),
+      );
     } finally {
       dir.deleteSync(recursive: true);
     }

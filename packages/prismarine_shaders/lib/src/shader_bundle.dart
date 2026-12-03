@@ -3,9 +3,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'impellerc_order.dart';
 import 'metal_compile.dart';
 import 'shader_bundle_cache.dart';
 import 'shader_bundle_split.dart';
+import 'shader_entry_compile.dart';
 
 /// The settings of a bundle build. [backends] maps each impellerc backend,
 /// such as `metal_desktop` or `vulkan`, to the directory of its bundles.
@@ -75,11 +77,24 @@ const shardEntries = 25;
 
 /// The result of [buildShaderBundles].
 class ShaderBundleReport {
-  ShaderBundleReport(this.bundled, this.failed, this.bytes, {this.cached = 0});
+  ShaderBundleReport(
+    this.bundled,
+    this.failed,
+    this.bytes, {
+    this.cached = 0,
+    this.compiled = 0,
+    this.metalCompiled = 0,
+  });
   final int bundled;
 
-  /// The entries of [bundled] whose shard came from the cache.
+  /// The entries of [bundled] whose compiled text came from the cache.
   final int cached;
+
+  /// The distinct entry texts that impellerc compiled.
+  final int compiled;
+
+  /// The Metal libraries that the Metal compiler made.
+  final int metalCompiled;
 
   /// The message of impellerc for each failed entry id.
   final Map<String, String> failed;
@@ -91,13 +106,13 @@ class ShaderBundleReport {
 /// Builds the bundles of the program tree in [root] with [impellerc] and
 /// [settings]. Each `<root>/programs/<effect>/<file>` outside a `bodies`
 /// folder is one entry. Each effect is built in shards of [shard] entries
-/// with [jobs] impellerc runs at a time. A shard gives one gzip-compressed
+/// with [jobs] compiler runs at a time. A shard gives one gzip-compressed
 /// bundle per backend at
 /// `<root>/bundle/<directory>/<effect>.<k>.shaderbundle.gz` and its sources
-/// move to `<root>/programs/<effect>/<k>/`. The failures go
-/// to `<root>/build.log`. With [effects], only the shards of these effects
-/// are built again. With [cacheDir], a shard whose sources and tools have
-/// not changed comes from the [ShaderShardCache] in that directory.
+/// move to `<root>/programs/<effect>/<k>/`. The failures go to
+/// `<root>/build.log`. With [effects], only the shards of these effects are
+/// built again. Entries of one text compile once ([ShaderEntryCache]). With
+/// [cacheDir], the compiled texts and Metal libraries stay for later builds.
 Future<ShaderBundleReport> buildShaderBundles(
   String root,
   ShaderBundleSettings settings, {
@@ -116,7 +131,7 @@ Future<ShaderBundleReport> buildShaderBundles(
     // Programs include the files of a bodies folder. They are not entries.
     if (rel.split('/').contains('bodies')) continue;
     if (effects != null && !effects.contains(rel.split('/').first)) continue;
-    entries[rel] = (f.path, rel.split('.').last);
+    entries[rel] = (f.path.replaceAll(r'\', '/'), rel.split('.').last);
   }
   final out = Directory('$root/bundle');
   if (effects == null) {
@@ -134,7 +149,7 @@ Future<ShaderBundleReport> buildShaderBundles(
   for (final d in settings.backends.values) {
     Directory('${out.path}/$d').createSync(recursive: true);
   }
-  final failed = <String, String>{};
+  final work = Directory('${out.path}/.work')..createSync(recursive: true);
   final byEffect = <String, List<String>>{};
   for (final e in entries.keys.toList()..sort()) {
     (byEffect[e.split('/').first] ??= []).add(e);
@@ -147,183 +162,126 @@ Future<ShaderBundleReport> buildShaderBundles(
           all.sublist(i, (i + shard).clamp(0, all.length)),
         ),
   ];
-  var next = 0;
-
-  Future<String?> build(List<String> ids, String file) async {
-    final spec = {
-      for (final e in ids) e: settings.entry(entries[e]!.$1, entries[e]!.$2),
-    };
-    final r = await Process.run(impellerc, [
-      '--sl=$file',
-      '--shader-bundle=${jsonEncode(spec)}',
-      '--include=${tree.path}',
-      ...settings.impellercArgs,
-    ]);
-    if (r.exitCode == 0) return null;
-    final msg = '${r.stdout}\n${r.stderr}'
-        .split('\n')
-        .where(
-          (l) =>
-              l.trim().isNotEmpty &&
-              !l.startsWith('Frame ') &&
-              !l.contains('backtrace'),
-        )
-        .take(3)
-        .join(' | ');
-    return msg.isEmpty ? 'impellerc exit ${r.exitCode}' : msg;
-  }
 
   final metal = MetalCompiler.find();
+  final flags = metalCompileFlags(settings.entryOptions);
+  final cache = ShaderEntryCache.open(
+    cacheDir ?? '${work.path}/cache',
+    impellerc,
+    metal?.metal,
+    {
+      'args': settings.impellercArgs,
+      'options': '${settings.entryOptions}',
+      'metalFlags': flags,
+      'sdk': metal?.sdk,
+    },
+  );
+
+  // The key of each entry and the texts that the cache lacks.
+  final keyOf = <String, String>{};
+  final stemOf = <String, String>{};
+  final missing = <String, EntryText>{};
+  for (final MapEntry(key: e, value: (file, stage)) in entries.entries) {
+    final name = e.substring(e.lastIndexOf('/') + 1);
+    final stem = stemOf[e] = name.substring(0, name.length - stage.length - 1);
+    final shape = ShaderEntryCache.shape(stem);
+    final spec = {...settings.entry(file, stage)}..remove('file');
+    final key = keyOf[e] = cache.key(
+      spec,
+      shape ?? 'stem $stem',
+      file,
+      tree.path,
+    );
+    if (!missing.containsKey(key) && !cache.has(key)) {
+      missing[key] = (id: e, file: file, stage: stage, shape: shape);
+    }
+  }
+  final compile = await compileEntryTexts(
+    missing,
+    settings,
+    cache: cache,
+    impellerc: impellerc,
+    includeRoot: tree.path,
+    scratch: work.path,
+    jobs: jobs,
+  );
+
+  final failed = <String, String>{};
   final metalErrors = <String, String>{};
-  var bundled = 0, cached = 0;
-  final cache = ShaderShardCache.open(cacheDir, impellerc, metal?.metal, {
-    'args': settings.impellercArgs,
-    'options': '${settings.entryOptions}',
-    'metalFlags': metalCompileFlags(settings.entryOptions),
-    'sdk': metal?.sdk,
-  });
+  var bundled = 0, cached = 0, metalCompiled = 0, next = 0;
 
-  // Moves the sources into the folder of their shard.
-  void move(String k, List<String> ids) {
-    final shardDir = k.substring(k.lastIndexOf('.') + 1);
-    for (final e in ids) {
-      final (file, _) = entries[e]!;
-      final effect = e.substring(0, e.indexOf('/'));
-      final name = e.substring(e.indexOf('/') + 1);
-      final to = File('${tree.path}/$effect/$shardDir/$name')
-        ..parent.createSync(recursive: true);
-      File(file).renameSync(to.path);
-    }
-    bundled += ids.length;
-  }
-
-  Future<void> split(
-    String full,
-    String k,
-    List<String> ids, {
-    String? key,
-  }) async {
-    var bytes = File(full).readAsBytesSync();
-    // The sources lose the blocks that the compiler dropped and the shard
-    // is built again from them. The sources and the bundle then agree.
-    var rewrote = false;
-    for (final MapEntry(key: e, value: msl) in metalSources(bytes).entries) {
-      final bound = metalBoundBlocks(msl).toSet();
-      final f = File(entries[e]!.$1);
-      final text = f.readAsStringSync();
-      final kept = unboundBlocksAsStructs(text, bound);
-      if (kept != text) {
-        f.writeAsStringSync(kept);
-        rewrote = true;
-      }
-    }
-    if (rewrote && await build(ids, full) == null) {
-      bytes = File(full).readAsBytesSync();
-    }
-    // Compiles the MSL of each entry ahead of time. The engine then loads a
-    // library and compiles no source at run time. An entry that the Metal
-    // compiler refuses keeps only its source and the compile of the engine
-    // at run time reports the error.
-    final libs = <String, Uint8List>{};
-    if (metal != null) {
-      final flags = metalCompileFlags(settings.entryOptions);
-      for (final MapEntry(key: e, value: msl) in metalSources(bytes).entries) {
-        final (lib, err) = await metal.compile(
-          msl,
-          '${out.path}/$k.metal',
-          flags,
-        );
-        if (lib != null) libs[e] = lib;
-        if (err != null) metalErrors[e] = err;
-      }
-      final m = Directory('${out.path}/$k.metal');
-      if (m.existsSync()) m.deleteSync(recursive: true);
-    }
-    final gz = <String, Uint8List>{};
-    for (final MapEntry(key: backend, value: d) in settings.backends.entries) {
-      final one = keepShaderBundleBackends(bytes, {
-        backend,
-      }, metalCompiled: backend == 'metal_desktop' ? libs : const {});
-      // The gzip header's OS byte set to unknown (RFC 1952): dart:io writes
-      // the host's, and a bundle made on Linux or macOS must be one file.
-      final z = gz[d] = Uint8List.fromList(gzip.encode(one))..[9] = 255;
-      File('${out.path}/$d/$k.shaderbundle.gz').writeAsBytesSync(z);
-    }
-    File(full).deleteSync();
-    if (key != null) {
-      cache!.store(
-        key,
-        gz,
-        {for (final e in ids) e: File(entries[e]!.$1).readAsStringSync()},
-        {
-          for (final e in ids)
-            if (metalErrors.containsKey(e)) e: metalErrors[e]!,
-        },
-      );
-    }
-    move(k, ids);
-  }
-
-  Future<void> worker() async {
+  Future<void> worker(int w) async {
     while (next < groups.length) {
       final (k, ids) = groups[next++];
-      final full = '${out.path}/$k.shaderbundle';
-      final key = cache?.key(
-        ids,
-        {
-          for (final e in ids)
-            e: {...settings.entry(entries[e]!.$1, entries[e]!.$2)}
-              ..remove('file'),
-        },
-        {for (final e in ids) e: entries[e]!.$1},
-        tree.path,
-      );
-      if (key != null) {
-        if (cache!.lookup(key) case final hit?) {
-          for (final MapEntry(key: d, value: z) in hit.bundles.entries) {
-            // A shard cached before the OS byte was fixed gets it here.
-            File(
-              '${out.path}/$d/$k.shaderbundle.gz',
-            ).writeAsBytesSync(z.length > 9 ? (z..[9] = 255) : z);
-          }
-          for (final e in ids) {
-            File(entries[e]!.$1).writeAsStringSync(hit.sources[e]!);
-          }
-          metalErrors.addAll(hit.metalErrors);
-          move(k, ids);
-          cached += ids.length;
-          continue;
-        }
-      }
-      if (await build(ids, full) == null) {
-        await split(full, k, ids, key: key);
-        continue;
-      }
-      // Find the entries that fail, then bundle the rest of the shard.
       final good = <String>[];
       for (final e in ids) {
-        final one = await build([e], '${out.path}/$k.probe.shaderbundle');
-        if (one == null) {
-          good.add(e);
+        if (compile.failed[keyOf[e]] case (final msg, final id)?) {
+          final under = id.substring(id.indexOf('/') + 1);
+          failed[e] = msg.replaceAll(under, e.substring(e.indexOf('/') + 1));
+          File(entries[e]!.$1).deleteSync();
         } else {
-          failed[e] = one;
+          good.add(e);
+          if (!missing.containsKey(keyOf[e])) cached++;
         }
       }
-      final probe = File('${out.path}/$k.probe.shaderbundle');
-      if (probe.existsSync()) probe.deleteSync();
-      if (good.isNotEmpty && await build(good, full) == null) {
-        await split(full, k, good);
+      if (good.isEmpty) continue;
+      final items = <(Uint8List, String)>[];
+      final libs = <String, Uint8List>{};
+      for (final e in impellercBundleOrder(good)) {
+        final entry = cache.entry(keyOf[e]!)!;
+        final bytes = replaceBytes(
+          entry.bundle,
+          ShaderEntryCache.functionName(entry.stem),
+          ShaderEntryCache.functionName(stemOf[e]!),
+        );
+        final src = File(entries[e]!.$1);
+        if (src.readAsStringSync() != entry.source) {
+          src.writeAsStringSync(entry.source);
+        }
+        // Compiles the MSL of each entry ahead of time. The engine then
+        // loads a library and compiles no source at run time. An entry that
+        // the Metal compiler refuses keeps only its source and the compile
+        // of the engine at run time reports the error.
+        if (metal != null) {
+          for (final msl in metalSources(bytes).values) {
+            final mk = cache.metalKey(msl, flags);
+            var hit = cache.metal(mk);
+            if (hit == null) {
+              hit = await metal.compile(msl, '${work.path}/metal$w', flags);
+              cache.storeMetal(mk, hit.$1, hit.$2);
+              metalCompiled++;
+            }
+            if (hit.$1 != null) libs[e] = hit.$1!;
+            if (hit.$2 != null) metalErrors[e] = hit.$2!;
+          }
+        }
+        items.add((bytes, e));
       }
-      // Deletes the sources that did not bundle. The tree then holds no
-      // source without a bundle.
-      for (final e in failed.keys) {
-        final f = File(entries[e]!.$1);
-        if (f.existsSync()) f.deleteSync();
+      for (final MapEntry(key: backend, value: d)
+          in settings.backends.entries) {
+        final one = assembleShaderBundle(items, {
+          backend,
+        }, metalCompiled: backend == 'metal_desktop' ? libs : const {});
+        // The gzip header's OS byte set to unknown (RFC 1952): dart:io writes
+        // the host's, and a bundle made on Linux or macOS must be one file.
+        final z = Uint8List.fromList(gzip.encode(one))..[9] = 255;
+        File('${out.path}/$d/$k.shaderbundle.gz').writeAsBytesSync(z);
       }
+      // Moves the sources into the folder of their shard.
+      final shardDir = k.substring(k.lastIndexOf('.') + 1);
+      for (final e in good) {
+        final effect = e.substring(0, e.indexOf('/'));
+        final name = e.substring(e.indexOf('/') + 1);
+        final to = File('${tree.path}/$effect/$shardDir/$name')
+          ..parent.createSync(recursive: true);
+        File(entries[e]!.$1).renameSync(to.path);
+      }
+      bundled += good.length;
     }
   }
 
-  await Future.wait([for (var j = 0; j < jobs; j++) worker()]);
+  await Future.wait([for (var j = 0; j < jobs; j++) worker(j)]);
+  work.deleteSync(recursive: true);
   final bytes = {
     for (final d in settings.backends.values)
       d: Directory(
@@ -334,11 +292,41 @@ Future<ShaderBundleReport> buildShaderBundles(
     [
       'impellerc $impellerc; ${entries.length} entries, $bundled bundled, '
           '${failed.length} failed, Metal compiled: ${metal != null}',
+      if (compile.orderMismatches > 0)
+        'order: ${compile.orderMismatches} impellerc runs ordered their '
+            'shaders unlike libc++; the bundles keep libc++\'s order',
       for (final MapEntry(:key, :value) in failed.entries)
         'failed $key: $value',
       for (final MapEntry(:key, :value) in metalErrors.entries)
         'metal $key: $value',
     ].join('\n'),
   );
-  return ShaderBundleReport(bundled, failed, bytes, cached: cached);
+  return ShaderBundleReport(
+    bundled,
+    failed,
+    bytes,
+    cached: cached,
+    compiled: compile.compiled,
+    metalCompiled: metalCompiled,
+  );
+}
+
+/// Returns [bytes] with each occurrence of [from] replaced by [to], which has
+/// the same length.
+Uint8List replaceBytes(Uint8List bytes, String from, String to) {
+  if (from == to) return bytes;
+  final f = utf8.encode(from), t = utf8.encode(to);
+  assert(f.length == t.length);
+  for (var i = 0; i + f.length <= bytes.length; i++) {
+    if (bytes[i] != f[0]) continue;
+    var j = 1;
+    while (j < f.length && bytes[i + j] == f[j]) {
+      j++;
+    }
+    if (j == f.length) {
+      bytes.setRange(i, i + f.length, t);
+      i += f.length - 1;
+    }
+  }
+  return bytes;
 }

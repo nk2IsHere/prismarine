@@ -26,7 +26,7 @@ void main() { colour = texture(baseColor, uv); }
 ''';
 
 /// Builds a program tree with one effect, `Mesh`, into a bundle for Metal
-/// and one for Vulkan. A second run takes the shard from the cache.
+/// and one for Vulkan. A second run takes the entries from the cache.
 Future<void> main() async {
   final root = Directory.systemTemp.createTempSync('shaders').path;
   File('$root/programs/Mesh/unlit.vert')

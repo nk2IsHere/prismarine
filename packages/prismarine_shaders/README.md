@@ -14,8 +14,8 @@ A program tree has a folder for each effect under `programs/`, such as `programs
 `programs/Mesh/0/`. On macOS each Metal entry also carries a Metal library that Xcode compiles. The engine then compiles
 no shader at run time.
 
-`findImpellerc` returns the impellerc in `PRISMARINE_IMPELLERC`. With a `cacheDir`, a shard whose sources and tools have
-not changed comes from the cache.
+`findImpellerc` returns the impellerc in `PRISMARINE_IMPELLERC`. Each distinct entry text compiles once. With a
+`cacheDir`, a text whose source and tools have not changed comes from the cache.
 
 `shaderInterface` reads the interface of a GLSL source, its uniform blocks, textures, samplers and vertex inputs, in the
 JSON form that `ShaderRecord` of prismarine_frame reads.
@@ -28,7 +28,7 @@ dart run prismarine_shaders bundle <root> --cache=<cache folder>
 
 ## Example
 
-The example builds a tree with one effect for Metal and Vulkan. A second run takes the shard from the cache. It is
+The example builds a tree with one effect for Metal and Vulkan. A second run takes the entries from the cache. It is
 [`example/example.dart`](example/example.dart):
 
 ```dart
@@ -60,7 +60,7 @@ void main() { colour = texture(baseColor, uv); }
 ''';
 
 /// Builds a program tree with one effect, `Mesh`, into a bundle for Metal
-/// and one for Vulkan. A second run takes the shard from the cache.
+/// and one for Vulkan. A second run takes the entries from the cache.
 Future<void> main() async {
   final root = Directory.systemTemp.createTempSync('shaders').path;
   File('$root/programs/Mesh/unlit.vert')

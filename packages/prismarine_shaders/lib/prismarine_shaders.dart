@@ -1,7 +1,8 @@
-/// Shader bundles built with impellerc, a cache of compiled shards and
+/// Shader bundles built with impellerc, a cache of compiled entries and
 /// precompiled Metal libraries.
 library;
 
+export 'src/impellerc_order.dart';
 export 'src/metal_compile.dart';
 export 'src/program_records.dart';
 export 'src/shader_bundle.dart';

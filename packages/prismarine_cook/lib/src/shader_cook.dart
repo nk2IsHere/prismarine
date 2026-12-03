@@ -28,7 +28,7 @@ class ShaderCook {
   /// The shaders in the bundles.
   final int shaders;
 
-  /// The shaders whose shard came from the cache.
+  /// The shaders whose compiled text came from the cache.
   final int cached;
 }
 
@@ -85,8 +85,8 @@ bool shadersCurrent(Project project, ShaderEntry entry, String impellerc) =>
 /// Cooks the program tree of [entry] in [project] with [impellerc] into its
 /// output folder when its stamp is stale or [force] is set. The bundles go to
 /// `<out>/bundle/<backend>/<effect>.<n>.shaderbundle.gz` and the interfaces
-/// to `<out>/records.json`. Shards come from the cache in [cacheDir]. Throws
-/// a [ShaderCookError] when a shader does not compile.
+/// to `<out>/records.json`. Compiled entries come from the cache in [cacheDir].
+/// Throws a [ShaderCookError] when a shader does not compile.
 Future<ShaderCook> cookShaders(
   Project project,
   ShaderEntry entry, {

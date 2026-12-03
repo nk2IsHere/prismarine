@@ -1,5 +1,5 @@
 name: prismarine_shaders
-description: Builds impellerc shader bundles in shards per backend, keeps compiled shards in a cache and adds precompiled Metal libraries on macOS. A Dart library with a command line.
+description: Builds impellerc shader bundles in shards per backend, keeps compiled entries in a cache and adds precompiled Metal libraries on macOS. A Dart library with a command line.
 publish_to: none
 environment:
   sdk: ^3.10.0

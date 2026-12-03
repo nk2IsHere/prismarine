@@ -72,6 +72,6 @@ String engineDir(Map<String, String> env, {bool? windows}) {
       : dir;
 }
 
-/// The folder of the cache of compiled shader shards.
+/// The folder of the cache of compiled shader entries.
 String shaderCacheDir(Map<String, String> env) =>
     '${prismarineHome(env)}/cache/shaders';

@@ -139,6 +139,95 @@ Uint8List keepShaderBundleBackends(
   return b.buffer;
 }
 
+/// Returns one bundle of the shaders of [shaders] with only the backends in
+/// [keep], as [keepShaderBundleBackends] returns it for an impellerc bundle
+/// of these shaders in this order. Each item is a bundle and the name that
+/// its shaders take. [metalCompiled] maps the names to Metal libraries.
+Uint8List assembleShaderBundle(
+  List<(Uint8List, String)> shaders,
+  Set<String> keep, {
+  Map<String, Uint8List> metalCompiled = const {},
+}) {
+  final b = fb.Builder(
+    initialSize: shaders.fold(0, (n, s) => n + s.$1.length) ~/ 2,
+  );
+  final drop = {
+    for (final MapEntry(key: k, value: v) in shaderBundleBackends.entries)
+      if (!keep.contains(k)) v,
+  };
+  bool skip(String table, int field) =>
+      table == 'Shader' && drop.contains(field);
+  final items = <int>[];
+  int? version;
+  for (final (bytes, name) in shaders) {
+    final r = _Reader(ByteData.sublistView(bytes));
+    if (r.field(r.root, 1) case final at?) version ??= r.u32(at);
+    final at = r.field(r.root, 0);
+    if (at == null) continue;
+    final v = r.deref(at);
+    for (var k = 0; k < r.u32(v); k++) {
+      items.add(
+        _copy(
+          r,
+          b,
+          r.deref(v + 4 + 4 * k),
+          'Shader',
+          skip,
+          metalCompiled: metalCompiled,
+          name: name,
+        ),
+      );
+    }
+  }
+  final list = b.writeList(items);
+  b
+    ..startTable(_schema['ShaderBundle']!.length)
+    ..addOffset(0, list);
+  if (version != null) b.addUint32(1, version);
+  b.finish(b.endTable(), 'IPSB');
+  return b.buffer;
+}
+
+/// Returns each shader of [bundle] as a bundle of its own with all its
+/// backends, in the order of [bundle].
+List<Uint8List> splitShaderBundle(Uint8List bundle) {
+  final r = _Reader(ByteData.sublistView(bundle));
+  final at = r.field(r.root, 0);
+  if (at == null) return const [];
+  final version = switch (r.field(r.root, 1)) {
+    final v? => r.u32(v),
+    null => null,
+  };
+  final v = r.deref(at);
+  return [
+    for (var k = 0; k < r.u32(v); k++)
+      () {
+        final b = fb.Builder(initialSize: bundle.length ~/ r.u32(v) + 1024);
+        final list = b.writeList([
+          _copy(r, b, r.deref(v + 4 + 4 * k), 'Shader', (_, _) => false),
+        ]);
+        b
+          ..startTable(_schema['ShaderBundle']!.length)
+          ..addOffset(0, list);
+        if (version != null) b.addUint32(1, version);
+        b.finish(b.endTable(), 'IPSB');
+        return b.buffer;
+      }(),
+  ];
+}
+
+/// Returns the name of each shader of [bundle] in its order.
+List<String> shaderBundleNames(Uint8List bundle) {
+  final r = _Reader(ByteData.sublistView(bundle));
+  final at = r.field(r.root, 0);
+  if (at == null) return const [];
+  final v = r.deref(at);
+  return [
+    for (var k = 0; k < r.u32(v); k++)
+      _string(r, r.deref(r.field(r.deref(v + 4 + 4 * k), 0)!)),
+  ];
+}
+
 class _Reader {
   _Reader(this.d);
   final ByteData d;
@@ -180,6 +269,7 @@ int _copy(
   Map<String, Uint8List> metalSource = const {},
   Uint8List? compiled,
   Uint8List? source,
+  String? name,
 }) {
   final fields = _schema[table]!;
   // A field that this schema lacks would be dropped without notice. [_schema]
@@ -195,9 +285,9 @@ int _copy(
       (metalCompiled.isNotEmpty || metalSource.isNotEmpty)) {
     final at = r.field(t, 0);
     if (at != null) {
-      final name = _string(r, r.deref(at));
-      metalLib = metalCompiled[name];
-      metalSrc = metalSource[name];
+      final shader = name ?? _string(r, r.deref(at));
+      metalLib = metalCompiled[shader];
+      metalSrc = metalSource[shader];
     }
   }
   // Children are written before the table that points at them.
@@ -214,7 +304,11 @@ int _copy(
     final (kind, child) = fields[i];
     switch (kind) {
       case _F.str:
-        offs[i] = b.writeString(_string(r, r.deref(at)));
+        offs[i] = b.writeString(
+          name != null && table == 'Shader' && i == 0
+              ? name
+              : _string(r, r.deref(at)),
+        );
       case _F.bytes:
         final v = r.deref(at);
         offs[i] = b.writeListUint8(

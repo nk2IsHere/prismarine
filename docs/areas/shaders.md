@@ -35,11 +35,19 @@ std140 size. A texture has the form `uniform texture2D baseColor; // t0` with a 
 has the form `layout(location = 0) in vec3 vsi0_POSITION0;`, with its register, semantic and index in its name.
 `std140Rows` gives the rows of a block's members.
 
-## Shard cache
+## Entry cache
 
-With a cache folder, a shard whose sources, includes, settings and tools have not changed is copied from the cache
-and not compiled again. A new impellerc or a new Xcode compiles every shard once. You choose the folder. A folder
-shared by several builds on one machine saves the most time.
+A build compiles each distinct entry text once, in runs of 25 texts for each impellerc, and puts each shard's bundle
+together from its compiled entries. Entries of one text under different file names share the compile when their names
+keep the same count of letters and digits, as `Mesh/0123456789abcdef.q0.s1.frag` and `Mesh/fedcba9876543210.q0.s2.frag`
+do: impellerc names an entry's function after its file name and only that name differs in the compiled code. The
+bundles are byte for byte those that impellerc writes for each shard, with the shaders in impellerc's order. A Metal
+library compiles once for each Metal source.
+
+With a cache folder, the compiled texts and Metal libraries stay for later builds. A text whose source, includes,
+settings and tools have not changed is not compiled again, in another program tree too. A new impellerc or a new
+Xcode compiles every text once. You choose the folder. A folder shared by several builds on one machine saves the
+most time.
 
 ## Command line
 
@@ -53,7 +61,7 @@ shared by several builds on one machine saves the most time.
 | `--option` | An entry option and its value, such as `spirv_optimize=true`. |
 | `--jobs` | The impellerc runs at a time. The default is 4. |
 | `--shard` | The entries in a shard. The default is 25. |
-| `--cache` | The folder of the shard cache. The default is no cache. |
+| `--cache` | The folder of the entry cache. The default is no cache. |
 | `--effects` | Builds only the shards of these effects again and keeps the other bundles. |
 
 ## Checks
