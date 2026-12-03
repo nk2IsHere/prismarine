@@ -1,2 +1,5 @@
+# Text files keep LF line ends on every OS. Git for Windows checks out CRLF by default, which the readers of
+# shader programs and records do not expect.
+* text=auto eol=lf
 # cmd reads batch files with Windows line ends.
 *.bat text eol=crlf
