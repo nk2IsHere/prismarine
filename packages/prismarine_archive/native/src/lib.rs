@@ -11,6 +11,7 @@ mod archive;
 mod decode;
 mod folders;
 mod pool;
+mod port;
 mod times;
 mod writer;
 
@@ -27,7 +28,7 @@ thread_local! {
     static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
-fn fail<T>(e: String, value: T) -> T {
+pub(crate) fn fail<T>(e: String, value: T) -> T {
     ERROR.with(|m| *m.borrow_mut() = e);
     value
 }
@@ -159,7 +160,7 @@ fn layout(len: usize) -> Option<Layout> {
 }
 
 /// A buffer of `len` bytes aligned to 16 for the caller, or null.
-fn alloc_out(len: usize) -> *mut u8 {
+pub(crate) fn alloc_out(len: usize) -> *mut u8 {
     let Some(l) = layout(len) else {
         return std::ptr::null_mut();
     };
@@ -471,121 +472,6 @@ pub unsafe extern "C" fn prismarine_archive_read_many(
     }
 }
 
-/// The function that receives the end of an asynchronous read. It gets the
-/// read's token, then the bytes and their count. A failed read gives a
-/// message of `-len` bytes in place of the bytes, which the receiver frees
-/// as it frees bytes.
-pub type Done = extern "C" fn(token: u64, data: *mut u8, len: i64);
-
-/// Calls `done` with the end of a read, the error as a message.
-fn finish(done: Done, token: u64, r: Result<(*mut u8, usize), String>) {
-    match r {
-        Ok((p, n)) => done(token, p, n as i64),
-        Err(e) => {
-            let p = alloc_out(e.len().max(1));
-            if !p.is_null() {
-                // SAFETY: alloc_out returned at least e.len() writable bytes.
-                unsafe { std::ptr::copy_nonoverlapping(e.as_ptr(), p, e.len()) };
-            }
-            done(token, p, -(e.len().max(1) as i64));
-        }
-    }
-}
-
-/// Reads `len` bytes of entry `i` from byte `start` on a thread of the
-/// pool, or the rest of the entry when `len` is `u64::MAX`, then calls
-/// `done` with `token` on that thread. Returns 0, or -1 when no archive has
-/// the handle.
-#[no_mangle]
-pub extern "C" fn prismarine_archive_read_async(
-    h: u64,
-    i: u64,
-    start: u64,
-    len: u64,
-    done: Done,
-    token: u64,
-) -> i32 {
-    let a = match archive(h) {
-        Ok(a) => a,
-        Err(e) => return fail(e, -1),
-    };
-    status(pool::spawn(move || {
-        let r = (|| {
-            let n = if len == u64::MAX {
-                a.info(i as usize)?.size.saturating_sub(start)
-            } else {
-                len
-            } as usize;
-            let p = alloc_out(n);
-            if p.is_null() {
-                return Err(format!("{}: no memory for {n} bytes", a.path));
-            }
-            // SAFETY: alloc_out returned `n` writable bytes at p.
-            let out = unsafe { std::slice::from_raw_parts_mut(p, n) };
-            match a.read(i as usize, start, out) {
-                Ok(()) => Ok((p, n)),
-                Err(e) => {
-                    // SAFETY: p came from alloc_out and is freed once.
-                    unsafe { prismarine_archive_free(p) };
-                    Err(e)
-                }
-            }
-        })();
-        finish(done, token, r);
-    }))
-}
-
-/// A pointer that the caller keeps valid until its read ends.
-struct Kept<T>(*mut T);
-
-// SAFETY: the caller of the asynchronous read keeps the memory valid and
-// does not touch it until `done` runs, so one thread at a time uses it.
-unsafe impl<T> Send for Kept<T> {}
-
-/// Reads `n` whole entries on a thread of the pool as
-/// `prismarine_archive_read_many` does, filling `outs` with the buffers and
-/// `lens` with their sizes, then calls `done` with `token` and a null
-/// pointer of length 0. Returns 0, or -1 when no archive has the handle.
-///
-/// # Safety
-/// `entries` points to `n` readable u32. `outs` and `lens` point to `n`
-/// writable items each and stay valid until `done` runs.
-#[no_mangle]
-pub unsafe extern "C" fn prismarine_archive_read_many_async(
-    h: u64,
-    entries: *const u32,
-    n: usize,
-    outs: *mut *mut u8,
-    lens: *mut u64,
-    done: Done,
-    token: u64,
-) -> i32 {
-    if let Err(e) = archive(h) {
-        return fail(e, -1);
-    }
-    // SAFETY: the caller passes `n` readable u32 at `entries`.
-    let list = unsafe { std::slice::from_raw_parts(entries, n) }.to_vec();
-    let (outs, lens) = (Kept(outs), Kept(lens));
-    status(pool::spawn(move || {
-        let (outs, lens) = (outs, lens);
-        // SAFETY: the caller keeps `n` writable pointers at outs.0 and
-        // entries for lens.0 until `done`.
-        let r = unsafe { prismarine_archive_read_many(h, list.as_ptr(), n, outs.0) };
-        let a = archive(h);
-        if let (0, Ok(a)) = (r, a) {
-            for (k, &i) in list.iter().enumerate() {
-                let size = a.info(i as usize).map_or(0, |e| e.size);
-                // SAFETY: k < n. The caller's lens holds n items.
-                unsafe { lens.0.add(k).write(size) };
-            }
-            finish(done, token, Ok((std::ptr::null_mut(), 0)));
-        } else {
-            let e = ERROR.with(|m| m.borrow().clone());
-            finish(done, token, Err(e));
-        }
-    }))
-}
-
 /// Starts a new archive at the UTF-8 path, written to `<path>.new` until it
 /// finishes. An ordered writer writes its entries at the end in the order
 /// they were added, on `threads` threads. Returns its handle, or 0.
@@ -613,7 +499,7 @@ pub unsafe extern "C" fn prismarine_archive_writer_new(
     }
 }
 
-fn status(r: Result<(), String>) -> i32 {
+pub(crate) fn status(r: Result<(), String>) -> i32 {
     r.map_or_else(|e| fail(e, -1), |()| 0)
 }
 

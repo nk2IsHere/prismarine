@@ -29,8 +29,24 @@ entry checks its CRC. Entries of other methods go through the crate's reader.
 most 64 MB. Each entry is then decoded from that buffer.
 
 `readAsync` and `readManyAsync` run on a pool of threads of the library, half the machine's processors and at least
-two. The isolate that asked gets the bytes through a listener of its own, which keeps the isolate alive while a read
-runs. The isolate's other work goes on meanwhile.
+two. The isolate's other work goes on meanwhile. Each isolate has one receive port for its reads, which keeps the
+isolate alive while a read runs. A finished read posts its bytes to that port with `Dart_PostCObject` as external typed
+data. The VM frees them after the isolate drops the list.
+
+An isolate can end with reads in flight, when it is killed or when a test runner ends it. A read must then not call
+into the VM. A `NativeCallable.listener` does not allow this: a call after the callable is closed is undefined
+behaviour by the dart:ffi docs of `NativeCallable.listener`. The VM of Dart 3.13.5 then aborts in
+`DLRT_GetFfiCallbackMetadata` of `runtime/vm/runtime_entry.cc` with "Callback invoked after it has been deleted", or
+with a pthread error at the exit of the process. `Dart_PostCObject` drops a message to a closed port and returns
+false, by its docs in `dart_native_api.h` and `PortMap::PostMessage` in `runtime/vm/port.cc`. The read then frees its
+bytes itself.
+
+`Dart_PostCObject` may be called only while the VM runs, before `Dart_Cleanup`. The library stops the posts to an
+isolate's port in a native finalizer of the isolate. By the dart:ffi docs of `NativeFinalizer` it runs at the latest
+when the isolate group shuts down. `Dart_Cleanup` shuts the groups down first. An exit handler of the library stops
+all posts when the process calls `exit` without `Dart_Cleanup`. It runs before the VM's static destructors on macOS and
+Linux. On Windows the exit handler of a library runs when the library unloads, after those of the program. Each post
+holds a lock for reading and each stop holds it for writing. No post is in flight after a stop returns.
 
 The bytes of a read are native memory that a finalizer frees with the list. The finalizer also runs when the isolate
 ends. A list that goes to another isolate is copied first.
@@ -56,7 +72,8 @@ but do not extract them.
 
 ## Checks
 
-- `dart test` in `packages/prismarine_archive`, with Python 3.14 for the test against `zipfile`.
+- `dart test` in `packages/prismarine_archive`, with Python 3.14 for the test against `zipfile`. It kills isolates
+  and ends processes with reads in flight.
 - `cargo test` in `packages/prismarine_archive/native`.
 - `cargo test --release -- --ignored` with `PRISMARINE_ARCHIVE_BIG` set to a folder with 6 GB free writes an archive
   of 196,004 entries and one past 4 GB.

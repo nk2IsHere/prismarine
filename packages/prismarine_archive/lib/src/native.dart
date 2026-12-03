@@ -156,8 +156,26 @@ external int writerFinish(int w);
 )
 external void writerAbort(int w);
 
-/// The `Done` of native/src/lib.rs.
-typedef NativeDone = ffi.Void Function(ffi.Uint64, NativeBytes, ffi.Int64);
+/// The `Port` of native/src/port.rs.
+final class NativePort extends ffi.Opaque {}
+
+typedef NativePost =
+    ffi.NativeFunction<
+      ffi.Int8 Function(ffi.Int64, ffi.Pointer<ffi.Dart_CObject>)
+    >;
+
+@ffi.Native<
+  ffi.Pointer<NativePort> Function(ffi.Pointer<NativePost>, ffi.Int64)
+>(symbol: 'prismarine_archive_port_new')
+external ffi.Pointer<NativePort> archivePortNew(
+  ffi.Pointer<NativePost> post,
+  int port,
+);
+
+@ffi.Native<ffi.Void Function(ffi.Pointer<ffi.Void>)>(
+  symbol: 'prismarine_archive_port_close',
+)
+external void archivePortClose(ffi.Pointer<ffi.Void> port);
 
 @ffi.Native<
   ffi.Int32 Function(
@@ -165,7 +183,7 @@ typedef NativeDone = ffi.Void Function(ffi.Uint64, NativeBytes, ffi.Int64);
     ffi.Uint64,
     ffi.Uint64,
     ffi.Uint64,
-    ffi.Pointer<ffi.NativeFunction<NativeDone>>,
+    ffi.Pointer<NativePort>,
     ffi.Uint64,
   )
 >(symbol: 'prismarine_archive_read_async')
@@ -174,7 +192,7 @@ external int archiveReadAsync(
   int i,
   int start,
   int len,
-  ffi.Pointer<ffi.NativeFunction<NativeDone>> done,
+  ffi.Pointer<NativePort> port,
   int token,
 );
 
@@ -183,9 +201,7 @@ external int archiveReadAsync(
     ffi.Uint64,
     ffi.Pointer<ffi.Uint32>,
     ffi.Size,
-    ffi.Pointer<NativeBytes>,
-    ffi.Pointer<ffi.Uint64>,
-    ffi.Pointer<ffi.NativeFunction<NativeDone>>,
+    ffi.Pointer<NativePort>,
     ffi.Uint64,
   )
 >(symbol: 'prismarine_archive_read_many_async')
@@ -193,9 +209,7 @@ external int archiveReadManyAsync(
   int h,
   ffi.Pointer<ffi.Uint32> entries,
   int n,
-  ffi.Pointer<NativeBytes> outs,
-  ffi.Pointer<ffi.Uint64> lens,
-  ffi.Pointer<ffi.NativeFunction<NativeDone>> done,
+  ffi.Pointer<NativePort> port,
   int token,
 );
 

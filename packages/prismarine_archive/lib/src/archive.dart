@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
+import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
@@ -136,35 +137,38 @@ final class _Scratch implements Finalizable {
 
 final class _Holder implements Finalizable {}
 
-/// The reads of this isolate that native threads run. Each ends through
-/// one listener of the isolate, which keeps the isolate alive while a read
-/// runs.
+/// The reads of this isolate that native threads run. Each ends with a
+/// message to one receive port of the isolate, which keeps the isolate alive
+/// while a read runs. The library posts to the port until the isolate group
+/// frees [_holder].
 final class _Reads {
   static final _one = <int, Completer<Uint8List>>{};
-  static final _many =
-      <
-        int,
-        (
-          Completer<List<Uint8List>>,
-          Pointer<Pointer<Uint8>>,
-          Pointer<Uint64>,
-          Pointer<Uint32>,
-          int,
-        )
-      >{};
+  static final _many = <int, Completer<List<Uint8List>>>{};
   static var _next = 0;
-  static NativeCallable<NativeDone>? _callable;
+  static RawReceivePort? _receive;
+  static Pointer<NativePort> _native = nullptr;
+  static final _holder = _Holder();
+  static final _finalizer = NativeFinalizer(
+    Native.addressOf<NativeFunction<Void Function(Pointer<Void>)>>(
+      archivePortClose,
+    ),
+  );
 
-  static Pointer<NativeFunction<NativeDone>> _done() {
-    final c = _callable ??= NativeCallable<NativeDone>.listener(_land);
-    c.keepIsolateAlive = true;
-    return c.nativeFunction;
+  static Pointer<NativePort> _port() {
+    var r = _receive;
+    if (r == null) {
+      r = _receive = RawReceivePort(_land, 'prismarine_archive reads');
+      _native = archivePortNew(NativeApi.postCObject, r.sendPort.nativePort);
+      _finalizer.attach(_holder, _native.cast());
+    }
+    r.keepIsolateAlive = true;
+    return _native;
   }
 
   static Future<Uint8List> one(int handle, int i, int start, int length) {
     final token = ++_next;
     final c = _one[token] = Completer<Uint8List>();
-    if (archiveReadAsync(handle, i, start, length, _done(), token) != 0) {
+    if (archiveReadAsync(handle, i, start, length, _port(), token) != 0) {
       _one.remove(token);
       _idle();
       return Future.error(ArchiveException(_message()));
@@ -176,56 +180,43 @@ final class _Reads {
     final n = entries.length;
     if (n == 0) return Future.value(const []);
     final idx = malloc<Uint32>(n);
-    final outs = malloc<Pointer<Uint8>>(n);
-    final lens = malloc<Uint64>(n);
-    idx.asTypedList(n).setAll(0, entries);
-    final token = ++_next;
-    final c = Completer<List<Uint8List>>();
-    _many[token] = (c, outs, lens, idx, n);
-    final r = archiveReadManyAsync(handle, idx, n, outs, lens, _done(), token);
-    if (r != 0) {
-      _many.remove(token);
-      _freeAll(outs, lens, idx);
-      _idle();
-      return Future.error(ArchiveException(_message()));
+    try {
+      idx.asTypedList(n).setAll(0, entries);
+      final token = ++_next;
+      final c = _many[token] = Completer<List<Uint8List>>();
+      if (archiveReadManyAsync(handle, idx, n, _port(), token) != 0) {
+        _many.remove(token);
+        _idle();
+        return Future.error(ArchiveException(_message()));
+      }
+      return c.future;
+    } finally {
+      malloc.free(idx);
     }
-    return c.future;
   }
 
-  static void _freeAll(Pointer a, Pointer b, Pointer c) {
-    malloc.free(a);
-    malloc.free(b);
-    malloc.free(c);
-  }
-
-  static void _land(int token, Pointer<Uint8> p, int len) {
-    final failure = len < 0
-        ? ArchiveException(
-            utf8.decode(p.asTypedList(-len), allowMalformed: true),
-          )
-        : null;
-    if (failure != null) archiveFree(p.cast());
+  /// Receives `[token, bytes]`, `[token, [bytes, ...]]` or `[token, error]`.
+  static void _land(Object? message) {
+    final m = message as List<Object?>;
+    final token = m[0] as int;
+    final payload = m[1];
+    final failure = payload is String ? ArchiveException(payload) : null;
     if (_one.remove(token) case final c?) {
-      failure == null ? c.complete(_view(p, len)) : c.completeError(failure);
-    } else if (_many.remove(token) case (
-      final c,
-      final outs,
-      final lens,
-      final idx,
-      final n,
-    )) {
+      failure == null
+          ? c.complete(payload as Uint8List)
+          : c.completeError(failure);
+    } else if (_many.remove(token) case final c?) {
       if (failure != null) {
         c.completeError(failure);
       } else {
-        c.complete([for (var k = 0; k < n; k++) _view(outs[k], lens[k])]);
+        c.complete([for (final b in payload as List<Object?>) b as Uint8List]);
       }
-      _freeAll(outs, lens, idx);
     }
     _idle();
   }
 
   static void _idle() {
-    if (_one.isEmpty && _many.isEmpty) _callable?.keepIsolateAlive = false;
+    if (_one.isEmpty && _many.isEmpty) _receive?.keepIsolateAlive = false;
   }
 }
 
