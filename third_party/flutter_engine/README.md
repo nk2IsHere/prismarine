@@ -406,11 +406,14 @@ first release with the patch.
 - `0039-gpu-pipeline-specialization-constants.patch` adds
   `InternalFlutterGpu_RenderPipeline_PrismarineSetConstants(pipeline, constants)`. A `Float32List` gives a render
   pipeline its specialization constants by constant id, which a shader declares as `layout(constant_id = n) const float
-  name = default;`. Its pipeline descriptors carry them to both stages. Metal specializes the vertex function too when
-  it declares function constants, and the fragment function as before. Vulkan gives them to every stage as before. The
-  descriptor's hash covers them. The patch changes `lib/gpu` and Impeller's Metal pipeline library on every target and
-  no embedder. Compute pipelines take no constants. flutter_gpu's G19 and the checks of gpu_smoke's
-  `release_prismarine5.dart` use it.
+  name = default;`. Its pipeline descriptors carry them to both stages. On Metal a stage whose function declares
+  function constants is always specialized, with no constants given too, which takes the shader's defaults, since
+  Metal builds no pipeline from such a function unspecialized. The fragment function is also specialized whenever
+  constants are given, as before. A function is specialized by its own MSL name, since Flutter GPU registers its
+  functions under scoped names that name no function of the library. Vulkan gives the constants to every stage as
+  before. The descriptor's hash covers them. The patch changes `lib/gpu` and Impeller's Metal pipeline library and
+  shader functions on every target and no embedder. Compute pipelines take no constants. flutter_gpu's G19 and the
+  checks of gpu_smoke's `release_prismarine5.dart` use it.
 
 ## Checks of the current release
 

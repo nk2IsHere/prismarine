@@ -177,6 +177,6 @@ holds the list and throws otherwise.
   `InternalFlutterGpu_RenderPipeline_PrismarineSetConstants` of engine patch 0039, and `prismarineConstantsSupported`.
 - `createRenderPipeline` of `context.dart` takes `constants`, a `Float32List` of the specialization constants of both
   shaders by constant id. A shader declares one as `layout(constant_id = n) const float name = default;` and the
-  driver compiles the pipeline with the value in place, which removes the code of a disabled feature. On Metal the
-  vertex stage is specialized when it declares constants. A pipeline is one combination of values, so two
+  driver compiles the pipeline with the value in place, which removes the code of a disabled feature. Without
+  `constants` a pipeline takes the shaders' defaults. A pipeline is one combination of values, so two
   combinations need two pipelines. Other engines throw an `UnsupportedError`.

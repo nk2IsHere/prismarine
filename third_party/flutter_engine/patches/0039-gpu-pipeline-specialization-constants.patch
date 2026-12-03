@@ -1,4 +1,4 @@
-From b2bee0d9662986c8de469008b41099541a483e07 Mon Sep 17 00:00:00 2001
+From 2e622b9e5994ad07b636cda9b44a115746ad3b68 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 3 Dec 2026 23:22:29 +0100
 Subject: [PATCH] flutter_gpu, impeller (prismarine): specialization constants
@@ -6,19 +6,24 @@ Subject: [PATCH] flutter_gpu, impeller (prismarine): specialization constants
 
 InternalFlutterGpu_RenderPipeline_PrismarineSetConstants gives a pipeline
 its specialization constants by constant id as floats, which its pipeline
-descriptors carry to both stages. On Metal the vertex function is
-specialized too when it declares function constants; the fragment stage
-is specialized as before. Vulkan gives the constants to every stage as
-before. The pipeline descriptor's hash covers the constants.
+descriptors carry to both stages. On Metal a stage whose function declares
+function constants is always specialized, with no constants given too,
+which takes the shader's defaults: Metal builds no pipeline from such a
+function unspecialized. The fragment stage is also specialized whenever
+constants are given, as before. A function is specialized by its own MSL
+name, since Flutter GPU registers its functions under scoped names that
+name no function of the library. Vulkan gives the constants to every
+stage as before. The pipeline descriptor's hash covers the constants.
 ---
- .../backend/metal/pipeline_library_mtl.mm     | 56 +++++++++++++------
+ .../backend/metal/pipeline_library_mtl.mm     | 62 +++++++++++++------
+ .../backend/metal/shader_function_mtl.mm      |  6 +-
  .../impeller/renderer/pipeline_descriptor.cc  |  3 +
- engine/src/flutter/lib/gpu/render_pipeline.cc | 23 ++++++++
- engine/src/flutter/lib/gpu/render_pipeline.h  | 13 +++++
- 4 files changed, 77 insertions(+), 18 deletions(-)
+ engine/src/flutter/lib/gpu/render_pipeline.cc | 23 +++++++
+ engine/src/flutter/lib/gpu/render_pipeline.h  | 13 ++++
+ 5 files changed, 87 insertions(+), 20 deletions(-)
 
 diff --git a/engine/src/flutter/impeller/renderer/backend/metal/pipeline_library_mtl.mm b/engine/src/flutter/impeller/renderer/backend/metal/pipeline_library_mtl.mm
-index 3df89ff12e7..c6af919ad88 100644
+index 3df89ff12e7..6b718c9422f 100644
 --- a/engine/src/flutter/impeller/renderer/backend/metal/pipeline_library_mtl.mm
 +++ b/engine/src/flutter/impeller/renderer/backend/metal/pipeline_library_mtl.mm
 @@ -51,7 +51,6 @@ static void GetMTLRenderPipelineDescriptor(const PipelineDescriptor& desc,
@@ -29,7 +34,7 @@ index 3df89ff12e7..c6af919ad88 100644
  
    if (const auto& vertex_descriptor = desc.GetVertexDescriptor()) {
      VertexDescriptorMTL vertex_descriptor_mtl;
-@@ -74,32 +73,53 @@ static void GetMTLRenderPipelineDescriptor(const PipelineDescriptor& desc,
+@@ -74,32 +73,57 @@ static void GetMTLRenderPipelineDescriptor(const PipelineDescriptor& desc,
        ToMTLPixelFormat(desc.GetStencilPixelFormat());
  
    const auto& constants = desc.GetSpecializationConstants();
@@ -64,21 +69,26 @@ index 3df89ff12e7..c6af919ad88 100644
    }
 -
 -  if (!created_specialized_function) {
-+  if (constants.empty()) {
-     callback(descriptor);
-+    return;
-+  }
-+
-+  // prismarine: the fragment stage is specialized as before. The vertex
-+  // stage is specialized too when its function declares function constants,
-+  // which leaves the pipelines of the engine's own shaders as they were. The
-+  // two compiles run one after the other.
-+  const bool vertex_constants =
-+      vertex != nullptr && ShaderFunctionMTL::Cast(*vertex)
-+                                   .GetMTLFunction()
-+                                   .functionConstantsDictionary.count > 0;
-+  auto specialize_fragment = [callback, descriptor, fragment, constants]() {
-+    if (fragment == nullptr) {
+-    callback(descriptor);
++  // prismarine: Metal builds no pipeline from a function that declares
++  // function constants until it is specialized, so such a stage is
++  // specialized even without constants, which takes the shader's defaults.
++  // The fragment stage is also specialized whenever constants are given, as
++  // before. The engine's own shaders declare constants only where they pass
++  // them, so their pipelines stay as they were. The two compiles run one
++  // after the other.
++  auto declares = [](const std::shared_ptr<const ShaderFunction>& function) {
++    return function != nullptr &&
++           ShaderFunctionMTL::Cast(*function)
++                   .GetMTLFunction()
++                   .functionConstantsDictionary.count > 0;
++  };
++  const bool vertex_constants = declares(vertex);
++  const bool fragment_constants =
++      fragment != nullptr && (!constants.empty() || declares(fragment));
++  auto specialize_fragment = [callback, descriptor, fragment, constants,
++                              fragment_constants]() {
++    if (!fragment_constants) {
 +      callback(descriptor);
 +      return;
 +    }
@@ -100,6 +110,23 @@ index 3df89ff12e7..c6af919ad88 100644
  }
  
  static MTLComputePipelineDescriptor* GetMTLComputePipelineDescriptor(
+diff --git a/engine/src/flutter/impeller/renderer/backend/metal/shader_function_mtl.mm b/engine/src/flutter/impeller/renderer/backend/metal/shader_function_mtl.mm
+index 39910a6301c..135fcade0ba 100644
+--- a/engine/src/flutter/impeller/renderer/backend/metal/shader_function_mtl.mm
++++ b/engine/src/flutter/impeller/renderer/backend/metal/shader_function_mtl.mm
+@@ -31,7 +31,11 @@
+     index++;
+   }
+   CompileCallback callback_value = callback;
+-  [library_ newFunctionWithName:@(GetName().data())
++  // prismarine: the function's own MSL name. A Flutter GPU function is
++  // registered under a scoped name (`re:<library>:<entry>`) that names no
++  // function of its library.
++  NSString* name = function_ != nil ? function_.name : @(GetName().data());
++  [library_ newFunctionWithName:name
+                  constantValues:constantValues
+               completionHandler:^(id<MTLFunction> _Nullable function,
+                                   NSError* _Nullable error) {
 diff --git a/engine/src/flutter/impeller/renderer/pipeline_descriptor.cc b/engine/src/flutter/impeller/renderer/pipeline_descriptor.cc
 index d6bd93e2885..4b8b1c1f906 100644
 --- a/engine/src/flutter/impeller/renderer/pipeline_descriptor.cc
