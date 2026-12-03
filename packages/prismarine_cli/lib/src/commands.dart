@@ -383,15 +383,18 @@ class _DoctorCommand extends BaseCommand {
     } on Object {
       release = null;
     }
+    final checks = ToolchainChecks(
+      toolchain,
+      read,
+      os: hostPlatform(),
+      env: env,
+      flutterWant: project?.flutter,
+    );
     final groups = <String, List<Finding>>{
       'toolchain': [
-        ...ToolchainChecks(
-          toolchain,
-          read,
-          os: hostPlatform(),
-          env: env,
-          flutterWant: project?.flutter,
-        ).all(release),
+        ...checks.all(release),
+        // The shell's own PATH, which the environment of the tools extends.
+        ?checks.flutterOnPath(Platform.environment['PATH'] ?? ''),
         ?releaseProblem,
       ],
     };

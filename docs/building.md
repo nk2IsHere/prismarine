@@ -13,6 +13,20 @@ the Flutter SDK in `~/.prismarine/flutter` first. Clone it there at its tag.
 git clone --branch 3.47.7 https://github.com/flutter/flutter.git ~/.prismarine/flutter
 ```
 
+On Windows, the Flutter SDK must be in a folder without a space in its path. Flutter builds the native assets of an app
+or a test through `cmd`, which splits the path of its `dart` at the space. `flutter test` then stops with
+`'C:\Users\Ann' is not recognized`. A user folder with a space, such as `C:\Users\Ann Lee`, needs the SDK elsewhere.
+Clone it to a folder such as `C:\flutter` and set `PRISMARINE_FLUTTER` to that folder.
+
+```powershell
+git clone --branch 3.47.7 https://github.com/flutter/flutter.git C:\flutter
+setx PRISMARINE_FLUTTER C:\flutter
+```
+
+A link from `%USERPROFILE%\.prismarine` to a folder without a space works too. prismarine starts Flutter from the target
+of the link, as `prismarine flutter test` does. Put the `bin` of the target first on `PATH` to start `flutter` yourself.
+`prismarine doctor` reports a Flutter SDK or a `flutter` on `PATH` in a folder with a space.
+
 On macOS, install Xcode 27 from the App Store. Then install CMake and the Metal compiler of Xcode.
 
 ```sh

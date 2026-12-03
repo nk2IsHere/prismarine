@@ -22,7 +22,10 @@ for the release of the app: `--app`, else the app of the current folder, else th
 `PRISMARINE_IMPELLERC`, `PRISMARINE_ENGINE_ARGS` and, for each out folder of profile or debug that exists,
 `PRISMARINE_ENGINE_PROFILE_ARGS` and `PRISMARINE_ENGINE_DEBUG_ARGS`. `flutter run` and `flutter test -d <platform>` take the
 debug flags to run on the patched engine.
-The engine folder is given by its resolved path, as build caches store it.
+The engine folder is given by its resolved path, as build caches store it. The SDK is resolved too, through a link or a
+junction. On Windows doctor reports an SDK whose resolved path has a space, and a `flutter.bat` on the `PATH` of the shell
+in a folder with a space. Flutter's build hooks run `dart compile kernel` through `cmd`, which splits a quoted program at
+its space. The launchers quote the path of the Dart that they start, which works in such a folder.
 
 ## The app
 

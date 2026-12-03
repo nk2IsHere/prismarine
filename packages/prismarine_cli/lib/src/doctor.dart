@@ -78,6 +78,15 @@ class ToolchainChecks {
         'git -C "$root" fetch --tags && git -C "$root" checkout $flutterWant',
       );
     }
+    if (os == 'windows' && root.contains(' ')) {
+      return Finding.problem(
+        'Flutter',
+        'the SDK in $root has a space in its path, and Flutter does not build '
+            'the native assets of an app or a test from there',
+        r'move the SDK to a folder without a space, such as C:\flutter, and '
+            'set PRISMARINE_FLUTTER to that folder',
+      );
+    }
     final rev = toolchain.engineRevision;
     if (release != null && rev != null && !rev.startsWith(release.revision)) {
       return Finding.problem(
@@ -87,6 +96,30 @@ class ToolchainChecks {
       );
     }
     return Finding.ok('Flutter', '$v in $root');
+  }
+
+  /// Checks the first `flutter.bat` on [path], the `PATH` of the shell, on
+  /// Windows. A `flutter test` or `flutter build` started from a folder with
+  /// a space in its path fails to build native assets. Null on other
+  /// platforms.
+  Finding? flutterOnPath(String path) {
+    if (os != 'windows') return null;
+    final dir = path
+        .split(';')
+        .where((d) => d.isNotEmpty)
+        .firstWhere((d) => exists('$d\\flutter.bat'), orElse: () => '');
+    if (dir.isEmpty) return Finding.ok('flutter on PATH', 'none');
+    if (!dir.contains(' ')) return Finding.ok('flutter on PATH', 'in $dir');
+    final root = toolchain.flutterRoot;
+    return Finding.problem(
+      'flutter on PATH',
+      'the flutter in $dir has a space in its path, and `flutter test` or '
+          '`flutter build` started from it fails to build native assets',
+      root == null || root.contains(' ')
+          ? r'move the SDK to a folder without a space, such as C:\flutter'
+          : 'put $root\\bin first on PATH in place of $dir, or start Flutter '
+                'as prismarine flutter <arguments>',
+    );
   }
 
   Finding git() => read(['git', '--version']) == null

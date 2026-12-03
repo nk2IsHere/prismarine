@@ -61,6 +61,30 @@ void main() {
     expect(ok.problem, false);
   });
 
+  test(
+    'a flutter on PATH in a folder with a space is a problem on Windows',
+    () {
+      const spaced = r'C:\Users\A B\.prismarine\flutter\bin';
+      ToolchainChecks windows() => ToolchainChecks(
+        toolchain,
+        fake(const {}),
+        os: 'windows',
+        env: {'HOME': tmp, 'USERPROFILE': tmp},
+        exists: {
+          '$spaced\\flutter.bat',
+          r'F:\flutter\bin\flutter.bat',
+        }.contains,
+      );
+      final f = windows().flutterOnPath('C:/tools;$spaced;F:/x')!;
+      expect(f.problem, isTrue);
+      expect(f.detail, contains(spaced));
+      final first = windows().flutterOnPath(r'F:\flutter\bin;' + spaced)!;
+      expect(first.problem, isFalse);
+      expect(first.detail, r'in F:\flutter\bin');
+      expect(checks('macos', const {}).flutterOnPath(spaced), isNull);
+    },
+  );
+
   test('a missing Rust target gives the rustup line', () {
     final f = checks('macos', {
       'cargo --version': 'cargo 1.88.0',
