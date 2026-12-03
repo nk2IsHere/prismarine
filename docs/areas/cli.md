@@ -75,7 +75,7 @@ The last two come from the arm64 build. The result has an ad hoc signature.
 | git | `git --version` |
 | Engine | the search of the engine locator, the parts of the out folder and the engine revision of a fetched engine against the SDK |
 | Download | `gh --version`, `gh auth status` or `GH_TOKEN` and the release repository, when the engine is missing |
-| App | the package config and the stamps of the cook |
+| App | the package config, the stamps of the cook, and for an asset step with a `current` command that command, as the cook runs it |
 
 ## Engine actions
 

@@ -180,6 +180,37 @@ void main() {
     expect(out.text, contains('  No engine.\n  fix: prismarine engine'));
     await out.close();
   });
+
+  test('an asset step with a current command is judged by that command, '
+      'as the cook judges it, since such a step keeps no stamp', () {
+    File('$tmp/app/prismarine.yaml')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('''
+assets:
+  game:
+    run: [tool, update]
+    current: [tool, update, --check]
+    out: data
+''');
+    File('$tmp/app/pubspec.yaml').writeAsStringSync('name: demo\n');
+    File('$tmp/app/.dart_tool/package_config.json')
+      ..createSync(recursive: true)
+      ..writeAsStringSync('{}');
+    final project = Project.load('$tmp/app')!;
+    final asked = <List<String>>[];
+    Finding game(int code) => appChecks(
+      project,
+      null,
+      const {},
+      check: (c, _) {
+        asked.add(c);
+        return code;
+      },
+    ).singleWhere((f) => f.what == 'Assets game');
+    expect(game(0).problem, isFalse);
+    expect(game(1).problem, isTrue);
+    expect(asked.first.sublist(1), ['update', '--check']);
+  });
 }
 
 class _Lines implements IOSink {

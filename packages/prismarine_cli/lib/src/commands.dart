@@ -437,12 +437,22 @@ class _DoctorCommand extends BaseCommand {
 
 /// Checks that the packages of [project] are resolved, that its shaders are
 /// cooked for [engine] and that its assets are prepared in the folders that
-/// [env] sets.
+/// [env] sets. An asset step with a `current:` command is judged by that
+/// command, as `prismarine cook` judges it, through [check], which runs a
+/// command in a folder and returns its exit code; such a step keeps no stamp.
 List<Finding> appChecks(
   Project project,
   Engine? engine,
-  Map<String, String> env,
-) {
+  Map<String, String> env, {
+  int Function(List<String> command, String dir)? check,
+}) {
+  check ??= (c, dir) => Process.runSync(
+    c.first,
+    c.sublist(1),
+    workingDirectory: dir,
+    environment: env,
+    runInShell: Platform.isWindows,
+  ).exitCode;
   if (project.needsPubGet) {
     return [
       Finding.problem(
@@ -472,8 +482,15 @@ List<Finding> appChecks(
   for (final a in project.assets) {
     try {
       final o = a.outDir(env, appDir: project.dir);
+      final current = a.current.isNotEmpty
+          ? check(
+                  resolveCommand(a.currentCommand(o), appDir: project.dir),
+                  project.dir,
+                ) ==
+                0
+          : assetStamp(a, o).key == assetKey(project, a, o);
       out.add(
-        assetStamp(a, o).key == assetKey(project, a, o)
+        current
             ? Finding.ok('Assets ${a.id}', 'current in $o')
             : Finding.problem(
                 'Assets ${a.id}',
