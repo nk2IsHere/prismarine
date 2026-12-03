@@ -20,8 +20,9 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine1`. Its GitHub release holds the engine for six
-targets of 14 to 21 MB each. Each archive holds only what a release `flutter build … --local-engine` reads.
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine5`. Its GitHub release holds a release and a
+debug engine for each of six targets, of 14 to 44 MB each. Each archive holds only what a `flutter build …
+--local-engine` of its mode reads.
 
 | Target | Archive | Out dir for `--local-engine` |
 |---|---|---|
@@ -417,18 +418,20 @@ first release with the patch.
 
 ## Checks of the current release
 
-These checks ran on release prismarine1.
+These checks ran on release prismarine5.
 
-- gpu_smoke passes every check on Metal from the fetched macOS arm64 archive and on Vulkan on an RTX 4060 Ti under Linux
-  from the fetched Linux x64 archive. The checks of prismarine1 read the heap figures, start a mark and compact the old
-  space, which falls from 69 MB to 37 MB of capacity after 64 MB of small objects with every other one dropped.
-- The Windows archives are built in a VM, fetched there and checked for the exports. gpu_smoke builds on them. It ran on
-  no Windows machine with Vulkan for this release. The VM has no Vulkan device and on its ANGLE fallback gpu_smoke stops
-  at the `ScreenCopy` of `prismarine_scene`, which has no GLES shaders. On release mcsm11 the checks of release 11
-  passed on Vulkan and on ANGLE on an Intel UHD 620.
+- gpu_smoke passes every check on Metal from the fetched macOS arm64 archive and on Vulkan on an RTX 4060 Ti under a
+  headless GNOME Shell from the fetched Linux x64 archive. The checks of prismarine5 draw with a pipeline of the
+  shaders' default constants, with a fragment constant and with a vertex constant. The checks of prismarine1 compact
+  the old space from 69 MB to 37 MB of capacity after 64 MB of small objects with every other one dropped.
+- From the fetched macOS x64 archive, gpu_smoke as a universal app run as x86_64 under Rosetta passes the checks of
+  prismarine5 and every check but the gaps of the worker group, whose worst gap is 13 to 16 ms under the translation.
+- The Windows archives are built in a VM, fetched there and checked for the exports. gpu_smoke builds on them. The VM
+  has no Vulkan device, so gpu_smoke ran on no Windows machine for this release. On release mcsm11 the checks of release
+  11 passed on Vulkan and on ANGLE on an Intel UHD 620.
 - A scene-like draw in gpu_smoke, with 2 vertex buffers, 2 uniform blocks, 3 textures and cull and winding per draw,
   costs 2.0 µs on the stock engine and about 0.6 µs patched on an M2 Pro. A bare draw costs 0.07 µs.
-- macOS x64, Linux arm64 and Windows arm64 are built, packed and checksummed only, with no machine to run them.
+- Linux arm64 and Windows arm64 are built, packed and checksummed only, with no machine to run them.
 
 ## Reference
 
