@@ -293,17 +293,32 @@ base class GpuContext extends NativeFieldWrapperClass1 {
   RenderPass? _prismarineFreePass;
   ComputePass? _prismarineFreeCompute;
 
+  ///
+  /// prismarine G19: [constants] are the specialization constants of both
+  /// shaders by constant id, which a shader declares as
+  /// `layout(constant_id = n) const float name = default;`. An engine without
+  /// them, see [prismarineConstantsSupported], throws an [UnsupportedError].
   RenderPipeline createRenderPipeline(
     Shader vertexShader,
     Shader fragmentShader, {
     VertexLayout? vertexLayout,
+    Float32List? constants,
   }) {
-    return RenderPipeline._(
+    final RenderPipeline pipeline = RenderPipeline._(
       this,
       vertexShader,
       fragmentShader,
       vertexLayout: vertexLayout,
     );
+    if (constants != null) {
+      if (!_prismarineEngineConstants) {
+        throw UnsupportedError(
+          'This engine has no specialization constants (prismarine5 or later).',
+        );
+      }
+      pipeline._prismarineSetConstants(constants);
+    }
+    return pipeline;
   }
 
   /// Associates the default Impeller context with this Context.

@@ -403,6 +403,14 @@ first release with the patch.
   for the compositor to show the last frame, and mutter on a headless virtual monitor shows a subsurface's frames only
   when something else redraws the screen: the raster thread waited up to 21 s there. The engine paces its frames by
   its own timer at the monitor's refresh rate, so the subsurface still gets at most one frame a refresh.
+- `0039-gpu-pipeline-specialization-constants.patch` adds
+  `InternalFlutterGpu_RenderPipeline_PrismarineSetConstants(pipeline, constants)`. A `Float32List` gives a render
+  pipeline its specialization constants by constant id, which a shader declares as `layout(constant_id = n) const float
+  name = default;`. Its pipeline descriptors carry them to both stages. Metal specializes the vertex function too when
+  it declares function constants, and the fragment function as before. Vulkan gives them to every stage as before. The
+  descriptor's hash covers them. The patch changes `lib/gpu` and Impeller's Metal pipeline library on every target and
+  no embedder. Compute pipelines take no constants. flutter_gpu's G19 and the checks of gpu_smoke's
+  `release_prismarine5.dart` use it.
 
 ## Checks of the current release
 

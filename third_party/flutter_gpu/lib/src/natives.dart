@@ -62,6 +62,16 @@ final bool _prismarineEngineDetach = DynamicLibrary.process().providesSymbol(
   'InternalFlutterGpu_PrismarineDetach',
 );
 
+// prismarine G19: whether the engine specializes a pipeline's shaders with
+// constants (third_party/flutter_engine patch 0039, prismarine5).
+final bool _prismarineEngineConstants = DynamicLibrary.process().providesSymbol(
+  'InternalFlutterGpu_RenderPipeline_PrismarineSetConstants',
+);
+
+/// prismarine G19: whether [GpuContext.createRenderPipeline] takes
+/// specialization constants (a prismarine5 engine).
+bool get prismarineConstantsSupported => _prismarineEngineConstants;
+
 @Native<Void Function(Handle)>(symbol: 'InternalFlutterGpu_PrismarineDetach')
 external void _prismarineDetach(Object wrapper);
 

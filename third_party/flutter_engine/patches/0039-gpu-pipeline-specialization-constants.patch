@@ -1,0 +1,201 @@
+From b2bee0d9662986c8de469008b41099541a483e07 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Thu, 3 Dec 2026 23:22:29 +0100
+Subject: [PATCH] flutter_gpu, impeller (prismarine): specialization constants
+ for a RenderPipeline
+
+InternalFlutterGpu_RenderPipeline_PrismarineSetConstants gives a pipeline
+its specialization constants by constant id as floats, which its pipeline
+descriptors carry to both stages. On Metal the vertex function is
+specialized too when it declares function constants; the fragment stage
+is specialized as before. Vulkan gives the constants to every stage as
+before. The pipeline descriptor's hash covers the constants.
+---
+ .../backend/metal/pipeline_library_mtl.mm     | 56 +++++++++++++------
+ .../impeller/renderer/pipeline_descriptor.cc  |  3 +
+ engine/src/flutter/lib/gpu/render_pipeline.cc | 23 ++++++++
+ engine/src/flutter/lib/gpu/render_pipeline.h  | 13 +++++
+ 4 files changed, 77 insertions(+), 18 deletions(-)
+
+diff --git a/engine/src/flutter/impeller/renderer/backend/metal/pipeline_library_mtl.mm b/engine/src/flutter/impeller/renderer/backend/metal/pipeline_library_mtl.mm
+index 3df89ff12e7..c6af919ad88 100644
+--- a/engine/src/flutter/impeller/renderer/backend/metal/pipeline_library_mtl.mm
++++ b/engine/src/flutter/impeller/renderer/backend/metal/pipeline_library_mtl.mm
+@@ -51,7 +51,6 @@ static void GetMTLRenderPipelineDescriptor(const PipelineDescriptor& desc,
+       break;
+   }
+   descriptor.rasterSampleCount = static_cast<NSUInteger>(desc.GetSampleCount());
+-  bool created_specialized_function = false;
+ 
+   if (const auto& vertex_descriptor = desc.GetVertexDescriptor()) {
+     VertexDescriptorMTL vertex_descriptor_mtl;
+@@ -74,32 +73,53 @@ static void GetMTLRenderPipelineDescriptor(const PipelineDescriptor& desc,
+       ToMTLPixelFormat(desc.GetStencilPixelFormat());
+ 
+   const auto& constants = desc.GetSpecializationConstants();
++  std::shared_ptr<const ShaderFunction> vertex;
++  std::shared_ptr<const ShaderFunction> fragment;
+   for (const auto& entry : desc.GetStageEntrypoints()) {
+     if (entry.first == ShaderStage::kVertex) {
++      vertex = entry.second;
+       descriptor.vertexFunction =
+-          ShaderFunctionMTL::Cast(*entry.second).GetMTLFunction();
++          ShaderFunctionMTL::Cast(*vertex).GetMTLFunction();
+     }
+     if (entry.first == ShaderStage::kFragment) {
+-      if (constants.empty()) {
+-        descriptor.fragmentFunction =
+-            ShaderFunctionMTL::Cast(*entry.second).GetMTLFunction();
+-      } else {
+-        // This code only expects a single specialized function per pipeline.
+-        FML_CHECK(!created_specialized_function);
+-        created_specialized_function = true;
+-        ShaderFunctionMTL::Cast(*entry.second)
+-            .GetMTLFunctionSpecialized(
+-                constants, [callback, descriptor](id<MTLFunction> function) {
+-                  descriptor.fragmentFunction = function;
+-                  callback(descriptor);
+-                });
+-      }
++      fragment = entry.second;
++      descriptor.fragmentFunction =
++          ShaderFunctionMTL::Cast(*fragment).GetMTLFunction();
+     }
+   }
+-
+-  if (!created_specialized_function) {
++  if (constants.empty()) {
+     callback(descriptor);
++    return;
++  }
++
++  // prismarine: the fragment stage is specialized as before. The vertex
++  // stage is specialized too when its function declares function constants,
++  // which leaves the pipelines of the engine's own shaders as they were. The
++  // two compiles run one after the other.
++  const bool vertex_constants =
++      vertex != nullptr && ShaderFunctionMTL::Cast(*vertex)
++                                   .GetMTLFunction()
++                                   .functionConstantsDictionary.count > 0;
++  auto specialize_fragment = [callback, descriptor, fragment, constants]() {
++    if (fragment == nullptr) {
++      callback(descriptor);
++      return;
++    }
++    ShaderFunctionMTL::Cast(*fragment).GetMTLFunctionSpecialized(
++        constants, [callback, descriptor](id<MTLFunction> function) {
++          descriptor.fragmentFunction = function;
++          callback(descriptor);
++        });
++  };
++  if (!vertex_constants) {
++    specialize_fragment();
++    return;
+   }
++  ShaderFunctionMTL::Cast(*vertex).GetMTLFunctionSpecialized(
++      constants, [descriptor, specialize_fragment](id<MTLFunction> function) {
++        descriptor.vertexFunction = function;
++        specialize_fragment();
++      });
+ }
+ 
+ static MTLComputePipelineDescriptor* GetMTLComputePipelineDescriptor(
+diff --git a/engine/src/flutter/impeller/renderer/pipeline_descriptor.cc b/engine/src/flutter/impeller/renderer/pipeline_descriptor.cc
+index d6bd93e2885..4b8b1c1f906 100644
+--- a/engine/src/flutter/impeller/renderer/pipeline_descriptor.cc
++++ b/engine/src/flutter/impeller/renderer/pipeline_descriptor.cc
+@@ -47,6 +47,9 @@ std::size_t PipelineDescriptor::GetHash() const {
+   fml::HashCombineSeed(seed, primitive_type_);
+   fml::HashCombineSeed(seed, polygon_mode_);
+   fml::HashCombineSeed(seed, mcsm_viewport_count_);
++  for (const auto constant : specialization_constants_) {
++    fml::HashCombineSeed(seed, constant);
++  }
+   return seed;
+ }
+ 
+diff --git a/engine/src/flutter/lib/gpu/render_pipeline.cc b/engine/src/flutter/lib/gpu/render_pipeline.cc
+index 1ad701e8f27..e52d4b88ee2 100644
+--- a/engine/src/flutter/lib/gpu/render_pipeline.cc
++++ b/engine/src/flutter/lib/gpu/render_pipeline.cc
+@@ -19,6 +19,7 @@
+ #include "third_party/abseil-cpp/absl/status/statusor.h"
+ #include "third_party/abseil-cpp/absl/strings/str_cat.h"
+ #include "third_party/tonic/typed_data/dart_byte_data.h"
++#include "third_party/tonic/typed_data/typed_list.h"
+ 
+ namespace flutter {
+ namespace gpu {
+@@ -51,6 +52,15 @@ void RenderPipeline::BindToPipelineDescriptor(
+ 
+   desc.AddStageEntrypoint(vertex_shader_->GetFunctionFromLibrary(library));
+   desc.AddStageEntrypoint(fragment_shader_->GetFunctionFromLibrary(library));
++  if (!prismarine_constants_.empty()) {
++    desc.SetSpecializationConstants(prismarine_constants_);
++  }
++}
++
++void RenderPipeline::PrismarineSetConstants(
++    std::vector<impeller::Scalar> constants) {
++  prismarine_constants_ = std::move(constants);
++  mcsm_pipelines_.clear();
+ }
+ 
+ RenderPipeline::~RenderPipeline() = default;
+@@ -451,3 +461,16 @@ Dart_Handle InternalFlutterGpu_RenderPipeline_Initialize(
+ 
+   return Dart_Null();
+ }
++
++Dart_Handle InternalFlutterGpu_RenderPipeline_PrismarineSetConstants(
++    flutter::gpu::RenderPipeline* wrapper,
++    Dart_Handle constants_handle) {
++  std::vector<impeller::Scalar> constants;
++  {
++    // The typed data is released before any call back into the VM.
++    tonic::Float32List list(constants_handle);
++    constants.assign(list.data(), list.data() + list.num_elements());
++  }
++  wrapper->PrismarineSetConstants(std::move(constants));
++  return Dart_Null();
++}
+diff --git a/engine/src/flutter/lib/gpu/render_pipeline.h b/engine/src/flutter/lib/gpu/render_pipeline.h
+index ce8d0a96717..a4261fa47e2 100644
+--- a/engine/src/flutter/lib/gpu/render_pipeline.h
++++ b/engine/src/flutter/lib/gpu/render_pipeline.h
+@@ -86,12 +86,18 @@ class RenderPipeline : public RefCountedDartWrappable<RenderPipeline> {
+   void McsmAddPipeline(const McsmPipelineKey& key,
+                        std::shared_ptr<ImpellerPipeline> pipeline);
+ 
++  /// prismarine: the specialization constants of both stages, by constant
++  /// id, as floats. A shader declares one as `layout(constant_id = n) const
++  /// float name = default;`. Setting them drops the pipelines built before.
++  void PrismarineSetConstants(std::vector<impeller::Scalar> constants);
++
+  private:
+   struct McsmEntry {
+     McsmPipelineKey key;
+     std::shared_ptr<ImpellerPipeline> pipeline;
+   };
+   std::vector<McsmEntry> mcsm_pipelines_;
++  std::vector<impeller::Scalar> prismarine_constants_;
+   uint64_t mcsm_vertex_generation_ = 0;
+   uint64_t mcsm_fragment_generation_ = 0;
+ 
+@@ -131,6 +137,13 @@ extern Dart_Handle InternalFlutterGpu_RenderPipeline_Initialize(
+     Dart_Handle attributes_handle,
+     Dart_Handle attribute_names_handle);
+ 
++/// prismarine: sets the specialization constants of a pipeline from a
++/// Float32List, before its first draw. Returns null or an error string.
++FLUTTER_GPU_EXPORT
++extern Dart_Handle InternalFlutterGpu_RenderPipeline_PrismarineSetConstants(
++    flutter::gpu::RenderPipeline* wrapper,
++    Dart_Handle constants_handle);
++
+ }  // extern "C"
+ 
+ #endif  // FLUTTER_LIB_GPU_RENDER_PIPELINE_H_
+-- 
+2.54.0 (Apple Git-157)
+

@@ -170,3 +170,13 @@ holds the list and throws otherwise.
   last round moved and 7 the old-space capacity that it gave back. Other engines return -1 for them.
 - The pause of a round's finalize grows with the bytes moved, not with the heap. A caller runs several rounds ahead of
   a pause of its own, such as a scene switch, and the switch then needs no compaction of the whole old space.
+
+## G19: specialization constants
+
+- `natives.dart` has `_prismarineEngineConstants`, true when the process exports
+  `InternalFlutterGpu_RenderPipeline_PrismarineSetConstants` of engine patch 0039, and `prismarineConstantsSupported`.
+- `createRenderPipeline` of `context.dart` takes `constants`, a `Float32List` of the specialization constants of both
+  shaders by constant id. A shader declares one as `layout(constant_id = n) const float name = default;` and the
+  driver compiles the pipeline with the value in place, which removes the code of a disabled feature. On Metal the
+  vertex stage is specialized when it declares constants. A pipeline is one combination of values, so two
+  combinations need two pipelines. Other engines throw an `UnsupportedError`.

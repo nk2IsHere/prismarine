@@ -282,5 +282,21 @@
       "metal_desktop",
       "vulkan"
     ]
+  },
+  "SpecVertex": {
+    "type": "vertex",
+    "file": "shaders/features/spec.vert",
+    "targets": [
+      "metal_desktop",
+      "vulkan"
+    ]
+  },
+  "SpecFragment": {
+    "type": "fragment",
+    "file": "shaders/features/spec.frag",
+    "targets": [
+      "metal_desktop",
+      "vulkan"
+    ]
   }
 }

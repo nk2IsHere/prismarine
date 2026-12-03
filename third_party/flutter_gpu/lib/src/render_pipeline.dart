@@ -120,6 +120,18 @@ base class RenderPipeline extends NativeFieldWrapperClass1 {
     );
   }
 
+  /// prismarine G19: sets the specialization constants before the first draw.
+  @Native<Handle Function(Pointer<Void>, Handle)>(
+    symbol: 'InternalFlutterGpu_RenderPipeline_PrismarineSetConstants',
+  )
+  external static Object? _prismarineSetConstantsNative(
+    Pointer<Void> self,
+    Float32List constants,
+  );
+
+  void _prismarineSetConstants(Float32List constants) =>
+      _prismarineSetConstantsNative(_prismarineSelf, constants);
+
   /// Wrap with native counterpart.
   @Native<
     Handle Function(
