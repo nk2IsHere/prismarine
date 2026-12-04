@@ -435,13 +435,13 @@ class FrameRunner {
             for (final d in r.allDraws)
               if (_pulledVertexOf(p, d) case final v
                   when p.shaders.hasShader(v))
-                v,
+                _formIn(p.shaders, v, d),
         for (final r in plan.passes.whereType<RenderPassPlan>())
           if (p.pulls(r.name))
             for (final d in r.allDraws)
               if (_pulledPixelOf(p, d) case final px?
                   when p.shaders.hasShader(px))
-                px,
+                _formIn(p.shaders, px, d),
       });
     }
     final record = Stopwatch()..start();

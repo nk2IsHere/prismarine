@@ -383,6 +383,8 @@ extension _RunnerPulled on FrameRunner {
     final key = (
       _pulledVertexOf(p, d),
       pixelId,
+      // Draws with other constants take other pipelines.
+      d.constants?.join(','),
       skin?.$1.buffer,
       scene.files.label,
       batch.pool,
@@ -769,19 +771,27 @@ extension _RunnerPulled on FrameRunner {
   }
 
   // alloc-cold: the first draw of a bucket, or a warm-up.
-  /// Returns the shaders and pipeline of the draw of a pulled bucket.
+  /// Returns the shaders and pipeline of the draw of a pulled bucket. Its
+  /// stages are specialized with the draw's constants, or are the forms of
+  /// them that a cook with constants as defines made, as a recorded draw's.
   _DrawSetup _pulledSetup(Pulled p, DrawPlan d) {
     final v = _pulledVertexOf(p, d), f = _pulledPixelOf(p, d);
-    final vs = p.shaders.shader(v);
-    final fs = f == null ? assets.shader(_depthOnly(d)) : p.shaders.shader(f);
-    final pipeline = _pipelines[('pulled', v, f)] ??= gpu.gpuContext
-        .createRenderPipeline(
-          vs,
-          fs,
-          // A pulled vertex has no inputs. Its place in its cluster is
-          // gl_VertexIndex.
-          vertexLayout: const gpu.VertexLayout(buffers: []),
-        );
+    final vf = _formIn(p.shaders, v, d);
+    final ff = f == null ? null : _formIn(p.shaders, f, d);
+    final vs = p.shaders.shader(vf);
+    final fs = ff == null ? assets.shader(_depthOnly(d)) : p.shaders.shader(ff);
+    final constants = _constantsIn(p.shaders, v, f, d);
+    final key = constants == null || constants.isEmpty
+        ? ('pulled', vf, ff)
+        : ('pulled', vf, ff, constants.join(','));
+    final pipeline = _pipelines[key] ??= gpu.gpuContext.createRenderPipeline(
+      vs,
+      fs,
+      // A pulled vertex has no inputs. Its place in its cluster is
+      // gl_VertexIndex.
+      vertexLayout: const gpu.VertexLayout(buffers: []),
+      constants: constants,
+    );
     return (
       vs: vs,
       fs: fs,

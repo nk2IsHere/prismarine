@@ -264,7 +264,10 @@ extension RunnerWarm on FrameRunner {
     final shaders = p.shaders;
     if (!shaders.hasShader(v)) return null;
     if (f case final px? when !shaders.hasShader(px)) return null;
-    await p.shaders.loadShaders([v, ?f]);
+    await p.shaders.loadShaders([
+      _formIn(shaders, v, d),
+      if (f != null) _formIn(shaders, f, d),
+    ]);
     await p.readAhead(
       g.mesh,
       g.firstIndex,

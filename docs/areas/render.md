@@ -23,7 +23,8 @@ program's format, half floats by default.
 A draw with `constants` gets a pipeline for each combination of their values. A stage whose record declares
 specialization constants is specialized with the draw's constants, or with none for the defaults, which needs an engine
 with `prismarineConstantsSupported`; on another engine the draw is skipped with the fix. A stage that the cook made
-with its constants as defines is drawn as the form of the draw's constants (`constantFormId`).
+with its constants as defines is drawn as the form of the draw's constants (`constantFormId`). A draw of a pulled pass
+takes its constants the same way in its pulled form, and draws with other constants share no bucket.
 
 A draw's `frontCounterClockwise` counts the winding on the render target with y down, as Direct3D does. The
 counter-clockwise front faces of glTF and OpenGL in clip space are clockwise there and need `false`, the default.
