@@ -106,15 +106,15 @@ Future<EntryCompileReport> compileEntryTexts(
     for (var i = 0; i < names.length; i++) {
       singles[byName[names[i]]!] = split[i];
     }
-    final sources = <String, String>{};
+    final bound = <String, List<String>?>{};
     final again = <String>[];
     for (final k in ks) {
       final text = File(under[k]!.$2).readAsStringSync();
       var kept = text;
       for (final msl in metalSources(singles[k]!).values) {
-        kept = unboundBlocksAsStructs(text, metalBoundBlocks(msl).toSet());
+        bound[k] = metalBoundBlocks(msl);
+        kept = unboundBlocksAsStructs(text, bound[k]!.toSet());
       }
-      sources[k] = kept;
       if (kept != text) {
         File(under[k]!.$2).writeAsStringSync(kept);
         again.add(k);
@@ -135,7 +135,7 @@ Future<EntryCompileReport> compileEntryTexts(
         CompiledEntry(
           stem.substring(0, stem.length - texts[k]!.stage.length - 1),
           singles[k]!,
-          sources[k]!,
+          bound[k],
         ),
       );
       compiled++;

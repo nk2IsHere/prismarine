@@ -6,9 +6,9 @@ import 'package:crypto/crypto.dart';
 
 /// The compiled form of one entry text. It holds a bundle with this one
 /// shader for every backend, compiled with the file name [stem], with the
-/// final source of the entry.
+/// uniform blocks that the compiled shader binds.
 class CompiledEntry {
-  const CompiledEntry(this.stem, this.bundle, this.source);
+  const CompiledEntry(this.stem, this.bundle, this.bound);
 
   /// The file name without its extension at the compile of the entry.
   final String stem;
@@ -16,8 +16,10 @@ class CompiledEntry {
   /// The impellerc bundle of the one shader, uncompressed.
   final Uint8List bundle;
 
-  /// The source after the blocks that the compiler dropped became structs.
-  final String source;
+  /// The uniform blocks that the Metal source binds, or null without a Metal
+  /// source. The other blocks of an entry's file become structs
+  /// ([unboundBlocksAsStructs]).
+  final List<String>? bound;
 }
 
 /// Compiled shader entries and Metal libraries, kept by the inputs of their
@@ -54,13 +56,14 @@ class ShaderEntryCache {
       dir,
       // The version of the cached contents. A change to the processing of an
       // entry raises it.
-      'v2\n${identity(impellerc)}\n${identity(metal)}\n${jsonEncode(settings)}',
+      'v3\n${identity(impellerc)}\n${identity(metal)}\n${jsonEncode(settings)}',
     );
   }
 
   final String dir;
   final String _tools;
   final _texts = <String, String?>{};
+  final _expanded = <String, String>{};
 
   /// Returns the shape of an entry file name [stem], a part of the cache's
   /// key. Returns null when the entry compiles with its own name only.
@@ -102,34 +105,44 @@ class ShaderEntryCache {
   /// file, and its source in [file]. [shape] is [shape] of the file name
   /// without extension, else that name itself. An `#include "<path>"`
   /// resolves against [includeRoot].
+  ///
+  /// The key covers the source with every include in place of its line and
+  /// the uniform blocks that the file itself declares. Entries whose files
+  /// include the same code from different paths share a key.
   String key(Object? spec, String shape, String file, String includeRoot) {
+    final text = _read(file);
     final b = StringBuffer(_tools)
       ..write('\nentry ')
       ..write(shape)
       ..write(' ')
-      ..write(jsonEncode(spec));
-    final seen = <String>{};
-    void add(String path, bool included) {
-      if (!seen.add(path)) return;
-      final text = included
-          ? _texts.putIfAbsent(path, () => _read(path))
-          : _read(path);
-      if (text == null) {
-        b.write('\nmissing $path');
-        return;
+      ..write(jsonEncode(spec))
+      ..write('\nblocks');
+    if (text == null) {
+      b.write('\nmissing $file');
+    } else {
+      for (final m in uniformBlock.allMatches(text)) {
+        b
+          ..write(' ')
+          ..write(m[1]);
       }
       b
         ..write('\n')
-        ..write(text.length)
-        ..write('\n')
-        ..write(text);
-      for (final m in _include.allMatches(text)) {
-        add('$includeRoot/${m[1]}', true);
-      }
+        ..write(_expand(text, includeRoot, 0));
     }
-
-    add(file, false);
     return sha256.convert(utf8.encode(b.toString())).toString();
+  }
+
+  String _expand(String text, String includeRoot, int depth) {
+    if (depth > 32) return text;
+    return text.replaceAllMapped(_include, (m) {
+      final path = '$includeRoot/${m[1]}';
+      final cached = _expanded[path];
+      if (cached != null) return cached;
+      final t = _texts.putIfAbsent(path, () => _read(path));
+      return _expanded[path] = t == null
+          ? 'missing ${m[1]}'
+          : _expand(t, includeRoot, depth + 1);
+    });
   }
 
   /// Whether the cache has an entry under [key].
@@ -147,7 +160,7 @@ class ShaderEntryCache {
           File(_path('entries', key, 'shaderbundle.gz')).readAsBytesSync(),
         ),
       ),
-      j['source']! as String,
+      (j['bound'] as List?)?.cast<String>(),
     );
   }
 
@@ -157,7 +170,7 @@ class ShaderEntryCache {
     _write(_path('entries', key, 'shaderbundle.gz'), gzip.encode(entry.bundle));
     _write(
       _path('entries', key, 'json'),
-      utf8.encode(jsonEncode({'stem': entry.stem, 'source': entry.source})),
+      utf8.encode(jsonEncode({'stem': entry.stem, 'bound': entry.bound})),
     );
   }
 
@@ -195,6 +208,9 @@ class ShaderEntryCache {
 
 final _letter = RegExp('[A-Za-z]');
 final _include = RegExp(r'#include "([^"]+)"');
+
+/// A uniform block declaration, `uniform Name { … } instance;`.
+final uniformBlock = RegExp(r'uniform (\w+) \{([^}]*)\} (\w+);');
 
 String? _read(String path) {
   final f = File(path);

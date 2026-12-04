@@ -43,7 +43,7 @@ class ShaderBundleSettings {
 /// block still compiles and the shader asks for no binding that the
 /// compiled shader lacks.
 String unboundBlocksAsStructs(String glsl, Set<String> bound) =>
-    glsl.replaceAllMapped(RegExp(r'uniform (\w+) \{([^}]*)\} (\w+);'), (m) {
+    glsl.replaceAllMapped(uniformBlock, (m) {
       if (bound.contains(m[1])) return m[0]!;
       return 'struct ${m[1]}_unbound {${m[2]}};\n${m[1]}_unbound ${m[3]};';
     });
@@ -234,9 +234,13 @@ Future<ShaderBundleReport> buildShaderBundles(
           ShaderEntryCache.functionName(entry.stem),
           ShaderEntryCache.functionName(stemOf[e]!),
         );
-        final src = File(entries[e]!.$1);
-        if (src.readAsStringSync() != entry.source) {
-          src.writeAsStringSync(entry.source);
+        // The file loses the blocks that the compiler dropped. The source
+        // and the bundle then agree.
+        if (entry.bound case final bound?) {
+          final src = File(entries[e]!.$1);
+          final text = src.readAsStringSync();
+          final kept = unboundBlocksAsStructs(text, bound.toSet());
+          if (kept != text) src.writeAsStringSync(kept);
         }
         // Compiles the MSL of each entry ahead of time. The engine then
         // loads a library and compiles no source at run time. An entry that

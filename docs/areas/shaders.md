@@ -37,7 +37,7 @@ has the form `layout(location = 0) in vec3 vsi0_POSITION0;`, with its register, 
 
 ## Entry cache
 
-A build compiles each distinct entry text once, in runs of 25 texts for each impellerc, and puts each shard's bundle
+A build compiles each distinct entry text, with its includes in place, once, in runs of 25 texts for each impellerc, and puts each shard's bundle
 together from its compiled entries. Entries of one text under different file names share the compile when their names
 keep the same count of letters and digits, as `Mesh/0123456789abcdef.q0.s1.frag` and `Mesh/fedcba9876543210.q0.s2.frag`
 do: impellerc names an entry's function after its file name and only that name differs in the compiled code. The
