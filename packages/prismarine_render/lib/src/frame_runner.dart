@@ -22,6 +22,7 @@ import 'uniform_ring.dart';
 
 part 'runner_cascades.dart';
 part 'runner_compute.dart';
+part 'runner_constants.dart';
 part 'runner_draw_cache.dart';
 part 'runner_first_uses.dart';
 part 'runner_kept.dart';
@@ -692,8 +693,8 @@ class FrameRunner {
     if (_cacheOf(d).setup case final s?) {
       return _record(pass, d, host, s, state);
     }
-    final vs = assets.shader(d.vertex);
-    final fs = d.pixel == null ? null : assets.shader(d.pixel!);
+    final vs = assets.shader(_formOf(d.vertex, d));
+    final fs = d.pixel == null ? null : assets.shader(_formOf(d.pixel!, d));
     final g = d.geometry;
     _drawWith(pass, d, host, vs, fs, g, state);
   }
@@ -717,7 +718,7 @@ class FrameRunner {
     // The key of the pipeline is the shaders and the feed of the vertex
     // stage, the mesh and the registers fed from frame buffers or the inline
     // layout.
-    final Object key;
+    Object key;
     if (g is DrawMeshGeometry) {
       mesh = assets.mesh(g.mesh);
       final info = assets.shaderRecord(d.vertex)!;
@@ -756,6 +757,10 @@ class FrameRunner {
     }
     gpu.RenderPipeline pipeline;
     final tried = _clock.elapsedMicroseconds;
+    final constants = _pipelineConstants(d);
+    // A pipeline per combination of constants or per form, by their values:
+    // a read plan's draws hold lists of their own.
+    if (d.constants case final c?) key = (key, c.join(','));
     try {
       pipeline =
           _pipelines[key] ??
@@ -765,6 +770,7 @@ class FrameRunner {
               vs,
               fs ?? assets.shader(_depthOnly(d)),
               vertexLayout: layout,
+              constants: constants,
             );
             final ms = sw.elapsedMicroseconds / 1000;
             _pipelineMs += ms;

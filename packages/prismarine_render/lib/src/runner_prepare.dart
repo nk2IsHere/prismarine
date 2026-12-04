@@ -24,7 +24,10 @@ extension RunnerPrepare on FrameRunner {
     final loads0 = assets.loadMs;
     await assets.loadShaders({
       for (final d in draws)
-        if (_bundled(d)) ...[d.vertex, d.pixel ?? _depthOnly(d)],
+        if (_bundled(d)) ...[
+          _formOf(d.vertex, d),
+          d.pixel == null ? _depthOnly(d) : _formOf(d.pixel!, d),
+        ],
     });
     final pipelines0 = _pipelineMs;
     final layouts0 = _layoutMs, failed0 = _failedPipelineMs;
@@ -68,8 +71,8 @@ extension RunnerPrepare on FrameRunner {
     if (!_bundled(d)) return (0, true, null);
     final from = sw.elapsedMicroseconds;
     try {
-      final vs = assets.shader(d.vertex);
-      final fs = d.pixel == null ? null : assets.shader(d.pixel!);
+      final vs = assets.shader(_formOf(d.vertex, d));
+      final fs = d.pixel == null ? null : assets.shader(_formOf(d.pixel!, d));
       final setup = _drawWith(
         null,
         d,
