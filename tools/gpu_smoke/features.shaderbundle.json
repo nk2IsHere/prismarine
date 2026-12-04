@@ -298,5 +298,21 @@
       "metal_desktop",
       "vulkan"
     ]
+  },
+  "FetchFragment": {
+    "type": "fragment",
+    "file": "shaders/features/fetch.frag",
+    "targets": [
+      "metal_desktop",
+      "vulkan"
+    ]
+  },
+  "FetchUnusedBlockFragment": {
+    "type": "fragment",
+    "file": "shaders/features/fetch_unused_block.frag",
+    "targets": [
+      "metal_desktop",
+      "vulkan"
+    ]
   }
 }

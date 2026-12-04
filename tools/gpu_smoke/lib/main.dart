@@ -22,6 +22,7 @@ import 'release_7.dart';
 import 'release_9.dart';
 import 'release_prismarine1.dart';
 import 'release_prismarine5.dart';
+import 'release_prismarine7.dart';
 import 'worker_group.dart';
 
 // Each SMOKE line goes to stdout and also to the file of GPU_SMOKE_OUT, since a
@@ -189,6 +190,7 @@ Future<int> _smoke() async {
   final release11 = await release11Checks(_log);
   final releasePrismarine1 = releasePrismarine1Checks(_log);
   final releasePrismarine5 = await releasePrismarine5Checks(_log);
+  final releasePrismarine7 = await releasePrismarine7Checks(_log);
   final rounds = await oldSpaceRoundChecks(_log);
   final group = await workerGroupChecks(_log);
   if (firstEmpty) {
@@ -239,6 +241,7 @@ Future<int> _smoke() async {
           release11 &&
           releasePrismarine1 &&
           releasePrismarine5 &&
+          releasePrismarine7 &&
           rounds &&
           group
       ? 0
