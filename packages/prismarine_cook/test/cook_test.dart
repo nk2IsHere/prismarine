@@ -88,6 +88,7 @@ assets:
       expect(p.name, 'demo');
       expect(p.shaders.single.backends, ['metal', 'vulkan']);
       expect(p.shaders.single.shard, 25);
+      expect(p.shaders.single.constantsAsDefines, isFalse);
       final a = p.assets.single;
       expect(a.outDir({'DEMO_DATA': '/x'}), '/x');
 
@@ -95,6 +96,22 @@ assets:
       if (!Platform.isWindows) {
         expect(a.outDir({'HOME': '/h'}), '/h/.prismarine/demo');
       }
+    });
+
+    test('constants compile as defines by the setting, which the key holds', () {
+      write('app/pubspec.yaml', 'name: demo\n');
+      write(
+        'app/prismarine.yaml',
+        'shaders:\n  a:\n    programs: p\n    out: o\n    constants: defines\n',
+      );
+      final e = Project.load('$tmp/app')!.shaders.single;
+      expect(e.constantsAsDefines, isTrue);
+      expect(e.settings, contains('defines'));
+      write(
+        'app/prismarine.yaml',
+        'shaders:\n  a:\n    programs: p\n    out: o\n    constants: off\n',
+      );
+      expect(() => Project.load('$tmp/app'), throwsA(isA<ProjectError>()));
     });
 
     test('an unknown key fails with the keys of the section', () {

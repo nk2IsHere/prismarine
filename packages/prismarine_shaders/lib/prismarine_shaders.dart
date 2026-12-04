@@ -4,6 +4,7 @@ library;
 
 export 'src/impellerc_order.dart';
 export 'src/metal_compile.dart';
+export 'src/program_forms.dart';
 export 'src/program_records.dart';
 export 'src/shader_bundle.dart';
 export 'src/shader_bundle_cache.dart';

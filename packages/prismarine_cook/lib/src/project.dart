@@ -226,6 +226,7 @@ class ShaderEntry {
     this.backends,
     this.shard,
     this.impellercArgs,
+    this.constantsAsDefines,
   );
 
   factory ShaderEntry._parse(String id, Map m, String file) {
@@ -238,7 +239,12 @@ class ShaderEntry {
       'backends',
       'shard',
       'impellerc-args',
+      'constants',
     }, where);
+    final constants = _string(m, 'constants', where, or: 'specialize');
+    if (constants != 'specialize' && constants != 'defines') {
+      throw ProjectError('$where: constants is specialize or defines.');
+    }
     final backends = m.containsKey('backends')
         ? _strings(m, 'backends', where)
         : const ['metal', 'vulkan'];
@@ -266,6 +272,7 @@ class ShaderEntry {
       backends,
       shard,
       _strings(m, 'impellerc-args', where),
+      constants == 'defines',
     );
   }
 
@@ -290,6 +297,12 @@ class ShaderEntry {
   final List<String> backends;
   final int shard;
   final List<String> impellercArgs;
+
+  /// True when the specialization constants of the programs compile as
+  /// defines, one form for each combination of their values, for an engine
+  /// without specialization constants. The key `constants` is `specialize`
+  /// by default or `defines`.
+  final bool constantsAsDefines;
 
   /// The folder of the program tree. Throws a [ProjectError] when the
   /// package is not in the package config of [project].
@@ -336,6 +349,7 @@ class ShaderEntry {
     'backends': backends,
     'shard': shard,
     'impellerc-args': impellercArgs,
+    if (constantsAsDefines) 'constants': 'defines',
   });
 }
 

@@ -23,10 +23,27 @@ source. The source then declares the same bindings as the compiled shader.
 `keepShaderBundleBackends` copies a bundle with only some of its backends. `decodeShaderBundle` reads a bundle as
 nested lists for checks.
 
+## Program forms
+
+A program declares its features in three tiers, and `programForms` gives its forms, the sources that are compiled.
+A static feature has the line `// static GLOW`, or `// static PASS 0 1 2` with its values, which are 0 and 1 without
+them. Each combination of the static values is a form with the line `#define GLOW <value>` after `#version`, for code
+under `#if GLOW`. A specialized feature is a specialization constant, `layout(constant_id = 0) const float RANGE =
+0.0;`, with the default 0 and `// values 0 1 2` after it for other values than 0 and 1. The driver takes its value when
+a pipeline is made and leaves out the code of the other values. A flag is the line `// flag ALPHA_TEST`, a bit of a
+flag word that a draw gives in a uniform block, defined as `ALPHA_TEST_BIT` in the order of the lines.
+
+With `constantsAsDefines` a combination of the constants' values is a form too, with `const float RANGE = 1.0;` in
+place of the declaration, for an engine without specialization constants. The id of a form is `programFormId` of
+[prismarine_frame](frame.md), such as `post/grade.GLOW_1.RANGE_1.frag`, with every feature at 0 left out.
+`writeProgramForms` copies a program tree with each program as its forms and returns the fields that each form adds
+to its record: `statics`, `constants`, `constantsDefined` and `flags`.
+
 ## Shader interfaces
 
 `programRecords` returns the interface of every program of a program tree by its id, read from its source with its
-includes in place and its `#ifdef` blocks resolved. The [cook](cook.md) writes it as `records.json`.
+includes in place and its `#ifdef` blocks and its `#if` blocks of a defined number, such as `#if GLOW`, resolved. The
+[cook](cook.md) writes it as `records.json` with the fields of the forms.
 
 `shaderInterface` reads the interface of a GLSL source from its declarations, in the JSON form that `ShaderRecord` of
 [prismarine_frame](frame.md) reads. A uniform block has the form `uniform Frame { … } cb0;` and its rows are its

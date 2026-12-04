@@ -115,13 +115,14 @@ Future<ShaderCook> cookShaders(
   }
   final work = Directory('$out/.work');
   if (work.existsSync()) work.deleteSync(recursive: true);
-  for (final f in Directory(
+  final forms = writeProgramForms(
     programs,
-  ).listSync(recursive: true).whereType<File>()) {
-    File('${work.path}/programs/${f.path.substring(programs.length + 1)}')
-      ..parent.createSync(recursive: true)
-      ..writeAsBytesSync(f.readAsBytesSync());
-  }
+    '${work.path}/programs',
+    constantsAsDefines: entry.constantsAsDefines,
+  );
+  // The records come from the forms before the build moves them into the
+  // folders of their shards.
+  final records = programRecords('${work.path}/programs', forms: forms);
   final report = await buildShaderBundles(
     work.path,
     ShaderBundleSettings(
@@ -142,9 +143,9 @@ Future<ShaderCook> cookShaders(
   if (bundle.existsSync()) bundle.deleteSync(recursive: true);
   Directory('${work.path}/bundle').renameSync(bundle.path);
   work.deleteSync(recursive: true);
-  File('$out/records.json').writeAsStringSync(
-    const JsonEncoder.withIndent(' ').convert(programRecords(programs)),
-  );
+  File(
+    '$out/records.json',
+  ).writeAsStringSync(const JsonEncoder.withIndent(' ').convert(records));
   stamp.write(key, {'shaders': report.bundled});
   return ShaderCook(
     entry,

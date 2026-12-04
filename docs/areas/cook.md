@@ -17,7 +17,8 @@ another key. A failed cook leaves no stamp.
 | An asset step | `cook-<id>.json` in its output folder | the command and the path and bytes of every file of its inputs |
 
 A program tree cooks with `buildShaderBundles` of [prismarine_shaders](shaders.md) into `<out>/bundle/<backend>` and
-`programRecords` writes `<out>/records.json`. Compiled entries come from the cache in `~/.prismarine/cache/shaders`, which every
+`programRecords` writes `<out>/records.json`. Each program is compiled as its forms (`writeProgramForms`), with its
+specialization constants as defines when the entry's `constants` is `defines`. Compiled entries come from the cache in `~/.prismarine/cache/shaders`, which every
 checkout on the computer shares. A manifest cooks with one run of impellerc. A stamp is written only when its text
 changes, and its time is set to the year 2000. The hook lists the stamp as a dependency, so a stamp with the time of
 the build would run the hook again on the next build.
