@@ -62,9 +62,10 @@ const Map<String, List<(_F, String?)>> _schema = {
     (_F.u64, null),
     (_F.u64, null),
     (_F.tables, 'ShaderUniformStructField'),
+    (_F.boolean, null),
   ],
-  // The trailing boolean of these three marks a resource that the stage
-  // declares and does not read.
+  // The trailing boolean of ShaderUniformStruct and of these three marks a
+  // resource that the stage declares and does not read.
   'ShaderUniformTexture': [
     (_F.str, null),
     (_F.u64, null),

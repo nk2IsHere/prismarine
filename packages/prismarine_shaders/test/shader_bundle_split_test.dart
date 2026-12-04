@@ -20,10 +20,11 @@ Uint8List _bundle({bool extraField = false}) {
     final field = b.endTable();
     final fields = b.writeList([field]);
     final sname = b.writeString('BufferPost');
-    b.startTable(6);
+    b.startTable(7);
     b.addOffset(0, sname);
     b.addUint64(4, 16 * tag);
     b.addOffset(5, fields);
+    b.addBool(6, true);
     final st = b.writeList([b.endTable()]);
     final tname = b.writeString('Sampler_sInput0');
     b.startTable(4);
@@ -174,6 +175,7 @@ void main() {
         decodeShaderBundle(keepShaderBundleBackends(_bundle(), {'vulkan'}))
             as List;
     final vk = ((one[0] as List)[0] as List)[5] as List;
+    expect(((vk[3] as List)[0] as List)[6], 1);
     expect(((vk[10] as List)[0] as List)[6], 1);
     expect(((vk[11] as List)[0] as List)[4], 1);
   });
