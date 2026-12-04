@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine6`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine7`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,9 +51,10 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine6 no patch changed.
-Only the arm64 release out dirs of Linux and Windows built their impellerc and font-subset, in 3 minutes at 6 jobs and
-9 minutes at 10 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine7 on the tree of
+prismarine6 the patch was 0040. Each macOS out dir then took 1 to 2 minutes at 6 jobs, each Linux out dir 2 minutes at 6
+jobs and the Linux arm64 debug out dir 5 minutes. The Windows out dirs took 9 minutes for x64 and 19 for arm64 in
+release and 9 and 6 minutes in debug, at 10 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -421,35 +422,38 @@ first release with the patch.
   before. The descriptor's hash covers them. The patch changes `lib/gpu` and Impeller's Metal pipeline library and
   shader functions on every target and no embedder. Compute pipelines take no constants. flutter_gpu's G19 and the
   checks of gpu_smoke's `release_prismarine5.dart` use it.
-- `0040-gpu-unused-uniform-blocks.patch` marks a uniform block that its stage declares and does not read as
-  `mcsm_unused` in the bundle, as 0026 does for other resources, and other bundles keep their bytes. Flutter GPU leaves
-  such a block out of the descriptor layout of the pipeline and binds it as a no-op in render and compute passes. On
-  Vulkan the block took a dynamic uniform buffer at binding 0 that no draw bound. The set was then bound with fewer
+- `0040-gpu-unused-uniform-blocks.patch` (prismarine7) marks a uniform block that its stage declares and does not read
+  as `mcsm_unused` in the bundle, as 0026 does for other resources, and other bundles keep their bytes. Flutter GPU
+  leaves such a block out of the descriptor layout of the pipeline and binds it as a no-op in render and compute passes.
+  On Vulkan the block took a dynamic uniform buffer at binding 0 that no draw bound. The set was then bound with fewer
   dynamic offsets than its layout has, which Vulkan does not allow, and NVIDIA's driver 610 crashed in
   `vkCmdBindDescriptorSets`. A Vulkan draw that gives fewer offsets than the dynamic uniform buffers of its pipeline is
-  skipped with a validation log line that gives the pipeline. The checks of gpu_smoke's `release_prismarine7.dart` use
-  it. On prismarine6 the last of them ends the run on the RTX 4060 Ti.
+  skipped with a validation log line that gives the pipeline. The bundle copier of prismarine_shaders keeps the mark.
+  The checks of gpu_smoke's `release_prismarine7.dart` use it. On prismarine6 the last of them ends the run on the RTX
+  4060 Ti.
 
 ## Checks of the current release
 
-These checks ran on release prismarine6. It is prismarine5 with impellerc, its `shader_lib` and font-subset as arm64
-programs in the Linux and Windows arm64 release archives. The other archives hold the files of prismarine5 and only
-their release name changed.
+These checks ran on release prismarine7. It is prismarine6 with patch 0040, which leaves the uniform blocks that a stage
+declares and does not read out of the pipeline's descriptor layout.
 
-- gpu_smoke passes every check on Metal from the fetched macOS arm64 archive and on Vulkan on an RTX 4060 Ti under a
-  headless GNOME Shell from the fetched Linux x64 archive. The checks of prismarine5 draw with a pipeline of the
-  shaders' default constants, with a fragment constant and with a vertex constant. The checks of prismarine1 compact
-  the old space from 69 MB to 37 MB of capacity after 64 MB of small objects with every other one dropped.
-- The arm64 impellerc and font-subset of the Linux arm64 archive ran under qemu-aarch64 in an arm64 Ubuntu 24.04
-  container. The shader bundle of gpu_smoke, a runtime stage that includes `flutter/runtime_effect.glsl` from the
-  archive's `shader_lib` and a subset of the Material icons are byte-identical to those of the x64 tools.
-- The Windows archives are built in a VM, fetched there and checked for the exports. gpu_smoke builds on them. The
-  `impellerc.exe` and `font-subset.exe` of the arm64 archive are ARM64 PE32+ console programs whose DLLs are all system
-  DLLs of Windows. The VM has no Vulkan device and no arm64 CPU, so gpu_smoke ran on no Windows machine for this
-  release. On release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD 620.
-- From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64 under Rosetta passed
-  the checks of prismarine5 and every check but the gaps of the worker group, whose worst gap is 13 to 16 ms under the
-  translation.
+- gpu_smoke passes every check on Metal from the fetched macOS arm64 archive and on Vulkan on an RTX 4060 Ti with
+  NVIDIA's driver 610 under a headless GNOME Shell from the fetched Linux x64 archive. The checks of prismarine7 draw
+  with a pixel stage whose one resource is a texture declared apart, with an unread uniform block bound and with that
+  block left unbound. No draw was skipped for a missing uniform block. The checks of prismarine5 draw with the shaders'
+  default constants, with a fragment constant and with a vertex constant. The checks of prismarine1 compact the old
+  space from 69 MB to 37 MB of capacity after 64 MB of small objects with every other one dropped.
+- The impellerc of prismarine7 and the one of prismarine6 built the same bundles from the programs of a game on
+  prismarine, 4,044 shaders for Metal and Vulkan in 414 bundles. Every bundle without an unread block is
+  byte-identical. The two bundles with an unread block differ only in the mark of that block, and their code and
+  reflection are identical.
+- The Windows archives are built in a VM, fetched there and gpu_smoke builds on them. The VM has no Vulkan device and no
+  arm64 CPU, so gpu_smoke ran on no Windows machine for this release. On release mcsm11 the checks of release 11 passed
+  on Vulkan and on ANGLE on an Intel UHD 620.
+- The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
+  under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
+  under Rosetta passed the checks of prismarine5 and every check but the gaps of the worker group, whose worst gap is
+  13 to 16 ms under the translation.
 - A scene-like draw in gpu_smoke, with 2 vertex buffers, 2 uniform blocks, 3 textures and cull and winding per draw,
   costs 2.0 µs on the stock engine and about 0.6 µs patched on an M2 Pro. A bare draw costs 0.07 µs.
 - The engines of Linux arm64 and Windows arm64 ran on no arm64 machine.
