@@ -13,9 +13,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 
 use zip::write::{FullFileOptions, SimpleFileOptions};
-use zip::{CompressionMethod, PreparedZipFile, ZipWriter};
+use zip::{CompressionMethod, ExtraField, PreparedZipFile, ZipWriter};
 
 use crate::archive::Archive;
+use crate::lone::lone;
 use crate::times;
 
 /// Entries that an ordered writer compresses ahead of the next one it writes.
@@ -270,7 +271,128 @@ fn append<W: Write + std::io::Seek>(zip: &mut ZipWriter<W>, p: Prepared) -> Resu
             let f = view
                 .by_index_raw(index)
                 .map_err(|e| format!("{}: {e}", from.path))?;
+            if !f
+                .extra_data_fields()
+                .any(|x| matches!(x, ExtraField::Zip64ExtendedInformation(_)))
+            {
+                return zip.raw_copy_file(f).map_err(|e| e.to_string());
+            }
+            let mut one = lone(&from, index)?;
+            let f = one
+                .by_index_raw(0)
+                .map_err(|e| format!("{}: {e}", from.path))?;
             zip.raw_copy_file(f).map_err(|e| e.to_string())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{self, Read, Seek, SeekFrom, Write};
+    use std::sync::Arc;
+
+    use zip::write::SimpleFileOptions;
+    use zip::{CompressionMethod, ExtraField, ZipArchive, ZipWriter};
+
+    use super::{append, Prepared};
+    use crate::archive::Archive;
+
+    /// A file in memory whose bytes start at `base`. The bytes before it
+    /// read as zeros and are not kept.
+    struct Far {
+        base: u64,
+        buf: Vec<u8>,
+        pos: u64,
+    }
+
+    impl Write for Far {
+        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+            let at = (self.pos - self.base) as usize;
+            if self.buf.len() < at + b.len() {
+                self.buf.resize(at + b.len(), 0);
+            }
+            self.buf[at..at + b.len()].copy_from_slice(b);
+            self.pos += b.len() as u64;
+            Ok(b.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl Read for Far {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            let end = self.base + self.buf.len() as u64;
+            let n = out.len().min(end.saturating_sub(self.pos) as usize);
+            for (k, o) in out[..n].iter_mut().enumerate() {
+                let p = self.pos + k as u64;
+                *o = if p < self.base {
+                    0
+                } else {
+                    self.buf[(p - self.base) as usize]
+                };
+            }
+            self.pos += n as u64;
+            Ok(n)
+        }
+    }
+
+    impl Seek for Far {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            let end = self.base + self.buf.len() as u64;
+            self.pos = crate::archive::seek(self.pos, end, to)?;
+            Ok(self.pos)
+        }
+    }
+
+    fn data(k: usize) -> Vec<u8> {
+        (0..5_000 + k).map(|i| b"abcdefgh"[(i + k) % 8]).collect()
+    }
+
+    /// Entries whose central records carry a ZIP64 field, copied to places
+    /// past 4 GB, read from their new places.
+    #[test]
+    fn copies_zip64_entries_past_4_gb() {
+        let dir =
+            std::env::temp_dir().join(format!("prismarine_archive_{}_z64", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.zip");
+        let mut w = ZipWriter::new(std::fs::File::create(&src).unwrap());
+        for k in 0..4 {
+            let method = [CompressionMethod::Stored, CompressionMethod::Zstd][k % 2];
+            let o = SimpleFileOptions::default()
+                .compression_method(method)
+                .large_file(true);
+            w.start_file(format!("e{k}.txt"), o).unwrap();
+            w.write_all(&data(k)).unwrap();
+        }
+        w.finish().unwrap();
+        let from = Arc::new(Archive::open(src.to_str().unwrap()).unwrap());
+
+        let base = 5u64 << 30;
+        let far = Far {
+            base,
+            buf: Vec::new(),
+            pos: base,
+        };
+        let mut zip = ZipWriter::new(far).set_auto_large_file();
+        for k in 0..4 {
+            append(&mut zip, Prepared::Copy(from.clone(), k)).unwrap();
+        }
+        let mut z = ZipArchive::new(zip.finish().unwrap()).unwrap();
+        for k in 0..4 {
+            let mut f = z.by_index(k).unwrap();
+            assert!(f.header_start() >= base);
+            let zip64 = f
+                .extra_data_fields()
+                .filter(|x| matches!(x, ExtraField::Zip64ExtendedInformation(_)))
+                .count();
+            assert_eq!(zip64, 1);
+            let mut b = Vec::new();
+            f.read_to_end(&mut b).unwrap();
+            assert_eq!(b, data(k));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

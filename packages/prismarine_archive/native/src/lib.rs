@@ -10,6 +10,7 @@
 mod archive;
 mod decode;
 mod folders;
+mod lone;
 mod pool;
 mod port;
 mod times;

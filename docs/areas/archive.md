@@ -67,6 +67,12 @@ tenth. Its time is zip's date and time in UTC, in steps of two seconds. The exte
 second for other tools. `copy` adds an entry of an open archive with its packed bytes and its time. Two entries whose
 names differ only in case fail the second `add`. Archives of more than 65,535 entries or past 4 GB are zip64.
 
+A copied entry has only the ZIP64 field of its new place. The raw copy of the zip crate 9.7.3 keeps the source's ZIP64
+field beside the one that the writer makes. The crate's reader applies the last of them. An entry past 4 GB that is
+copied to a new place past 4 GB then reads its old offset, where no local header is. An entry whose central record has
+a ZIP64 field is therefore copied from an archive that holds this entry alone, with a record without the field. An
+entry of 4 GB or more is not copied.
+
 Python 3.14's `zipfile` reads and tests the archives. Info-ZIP's `unzip` 6.0 and macOS's `bsdtar` list zstd entries
 but do not extract them.
 

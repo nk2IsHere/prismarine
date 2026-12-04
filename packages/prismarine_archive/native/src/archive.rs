@@ -46,7 +46,7 @@ struct Ent {
 }
 
 /// The fixed part of a local header.
-const LOCAL: usize = 30;
+pub(crate) const LOCAL: usize = 30;
 
 pub struct Archive {
     pub path: String,
@@ -255,12 +255,21 @@ impl Archive {
             .ok_or_else(|| self.entry_err(i, "no data offset"))
     }
 
-    fn entry_err(&self, i: usize, e: impl std::fmt::Display) -> String {
+    pub(crate) fn entry_err(&self, i: usize, e: impl std::fmt::Display) -> String {
         format!(
             "{} {}: {e}",
             self.path,
             String::from_utf8_lossy(self.name(i))
         )
+    }
+
+    pub(crate) fn file(&self) -> &Arc<File> {
+        &self.file
+    }
+
+    /// The central directory's entry `i`.
+    pub(crate) fn meta_entry(&self, i: usize) -> Result<zip::read::ZipFileEntry<'_>, String> {
+        self.meta.entry(i).map_err(|e| err(&self.path, e))
     }
 
     fn ent(&self, i: usize) -> Result<Ent, String> {
@@ -392,7 +401,7 @@ impl Archive {
 }
 
 /// The length of a local header with its name and extra field.
-fn local_len(h: &[u8]) -> io::Result<usize> {
+pub(crate) fn local_len(h: &[u8]) -> io::Result<usize> {
     if h.len() < LOCAL || h[..4] != [0x50, 0x4b, 0x03, 0x04] {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -454,12 +463,12 @@ fn read_entry<R: Read + Seek>(
 }
 
 #[cfg(unix)]
-fn read_at(f: &File, buf: &mut [u8], at: u64) -> io::Result<()> {
+pub(crate) fn read_at(f: &File, buf: &mut [u8], at: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::read_exact_at(f, buf, at)
 }
 
 #[cfg(windows)]
-fn read_at(f: &File, mut buf: &mut [u8], mut at: u64) -> io::Result<()> {
+pub(crate) fn read_at(f: &File, mut buf: &mut [u8], mut at: u64) -> io::Result<()> {
     while !buf.is_empty() {
         match std::os::windows::fs::FileExt::seek_read(f, buf, at)? {
             0 => return Err(io::ErrorKind::UnexpectedEof.into()),
@@ -503,7 +512,7 @@ impl Seek for At {
     }
 }
 
-fn seek(pos: u64, len: u64, to: SeekFrom) -> io::Result<u64> {
+pub(crate) fn seek(pos: u64, len: u64, to: SeekFrom) -> io::Result<u64> {
     let p = match to {
         SeekFrom::Start(p) => Some(p),
         SeekFrom::Current(d) => pos.checked_add_signed(d),
