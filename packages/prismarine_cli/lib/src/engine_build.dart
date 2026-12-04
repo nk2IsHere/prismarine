@@ -523,18 +523,25 @@ List<String> gnArgs(String os, String cpu, {String mode = 'release'}) => [
 ];
 
 /// The ninja targets that a `flutter build --local-engine` of [mode] reads.
-/// A cross-built arm64 engine of Linux or Windows leaves out the tools of
-/// the host. A debug engine runs the app's kernel in its VM, so it needs no
-/// snapshot generator. It leaves out `flutter_tester`, which takes ANGLE
-/// on macOS: `flutter test` without a device runs no GPU code.
+/// A cross-built arm64 engine of Linux or Windows takes the Dart tools and
+/// `sky_engine` from the host's out folder. Its release builds impellerc,
+/// with its shader_lib, and font-subset for arm64, since an arm64 machine
+/// cooks shaders and subsets icon fonts with the release out folder. A debug
+/// engine runs the app's kernel in its VM, so it needs no snapshot
+/// generator. It leaves out `flutter_tester`, which takes ANGLE on macOS:
+/// `flutter test` without a device runs no GPU code.
 List<String> ninjaTargets(String os, String cpu, {String mode = 'release'}) {
   final aot = mode != 'debug';
-  const tools = [
-    'flutter/sky/packages',
+  const native = [
     'flutter/tools/font_subset',
-    'flutter/tools/const_finder',
     'flutter/impeller/compiler:impellerc',
   ];
+  const tools = [
+    'flutter/sky/packages',
+    'flutter/tools/const_finder',
+    ...native,
+  ];
+  final crossNative = cpu == 'arm64' && mode == 'release';
   return switch (os) {
     'macos' => [
       'flutter/shell/platform/darwin/macos:flutter_framework',
@@ -550,14 +557,15 @@ List<String> ninjaTargets(String os, String cpu, {String mode = 'release'}) {
       if (cpu == 'x64') ...[
         'flutter/flutter_frontend_server:frontend_server',
         ...tools,
-      ],
+      ] else if (crossNative)
+        ...native,
     ],
     _ => [
       'windows',
       if (aot) 'gen_snapshot',
       'flutter/build/archives:windows_flutter',
       'flutter/lib/snapshot:kernel_platform_files',
-      if (cpu == 'x64') ...tools,
+      if (cpu == 'x64') ...tools else if (crossNative) ...native,
     ],
   };
 }

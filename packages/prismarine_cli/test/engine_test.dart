@@ -40,7 +40,7 @@ Subject: [PATCH] =?UTF-8?q?flutter=5Fgpu=20(x):=20arrays=20?=
     );
     expect(
       ninjaTargets('linux', 'arm64'),
-      isNot(contains('flutter/impeller/compiler:impellerc')),
+      isNot(contains('flutter/flutter_frontend_server:frontend_server')),
     );
     expect(
       ninjaTargets('windows', 'x64'),
@@ -53,6 +53,31 @@ Subject: [PATCH] =?UTF-8?q?flutter=5Fgpu=20(x):=20arrays=20?=
     expect(outName('linux', 'x64', mode: 'debug'), 'host_debug');
     expect(targetOf('linux', 'arm64'), ('linux-arm64', 'host_release'));
     expect(targetOf('macos', 'arm64'), ('macos-arm64', null));
+  });
+
+  test('a cross-built arm64 release builds impellerc and font-subset', () {
+    const native = [
+      'flutter/impeller/compiler:impellerc',
+      'flutter/tools/font_subset',
+    ];
+    for (final os in ['linux', 'windows']) {
+      expect(ninjaTargets(os, 'arm64'), containsAll(native));
+      expect(ninjaTargets(os, 'x64'), containsAll(native));
+      // The Dart tools and sky_engine come from the host's out folder.
+      expect(
+        ninjaTargets(os, 'arm64'),
+        isNot(contains('flutter/tools/const_finder')),
+      );
+      expect(
+        ninjaTargets(os, 'arm64'),
+        isNot(contains('flutter/sky/packages')),
+      );
+      // A debug app cooks its shaders with the release engine's impellerc.
+      for (final t in native) {
+        expect(ninjaTargets(os, 'arm64', mode: 'debug'), isNot(contains(t)));
+      }
+    }
+    expect(ninjaTargets('macos', 'arm64'), containsAll(native));
   });
 
   test('gclient leaves out Android and limits the OS', () {
