@@ -15,6 +15,7 @@ export 'src/plan/frame_plan.dart';
 export 'src/plan/frame_plan_json.dart';
 export 'src/plan/plan_codec.dart';
 export 'src/plan/plan_codec_read.dart';
+export 'src/plan/program_forms.dart';
 export 'src/plan/shader_record.dart';
 export 'src/plan/stencil_values.dart';
 export 'src/rows/row_layout.dart';

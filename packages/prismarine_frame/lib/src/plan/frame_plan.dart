@@ -557,6 +557,7 @@ class DrawPlan {
     required this.pixelResources,
     this.label = '',
     this.stencilRef = 0,
+    this.constants,
   });
   final String vertex;
   final String? pixel;
@@ -568,6 +569,11 @@ class DrawPlan {
   final StageResources vertexResources, pixelResources;
   final String label;
   final int stencilRef;
+
+  /// The specialization constants of both shaders by constant id, or null
+  /// for the defaults of the shaders. A runner makes a pipeline for each
+  /// combination of values.
+  final Float32List? constants;
 
   /// The state that a frame runner keeps with this draw, such as its
   /// pipeline, vertex sources and the targets it reads. It belongs to the

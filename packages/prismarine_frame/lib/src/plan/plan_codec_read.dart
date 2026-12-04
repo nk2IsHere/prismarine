@@ -134,6 +134,17 @@ class PlanReader {
     return [for (var k = 0; k < n; k++) _double()];
   }
 
+  Float32List? _floats() {
+    final n = _int();
+    if (n < 0) return null;
+    // alloc: the constants of a draw sent whole, read with the draw
+    final v = Float32List(n);
+    for (var k = 0; k < n; k++) {
+      v[k] = _double();
+    }
+    return v;
+  }
+
   List<String> _stringList() => [for (var n = _int(); n > 0; n--) _string()];
 
   T _keep<T extends Object>(T o) {
@@ -438,6 +449,7 @@ class PlanReader {
       pixelResources: pr,
       label: _string(),
       stencilRef: _int(),
+      constants: _floats(),
     );
     return tag == tagDrawKept ? _keep(draw) : draw;
   }

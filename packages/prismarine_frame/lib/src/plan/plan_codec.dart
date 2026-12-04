@@ -682,6 +682,7 @@ class PlanWriter {
     _resources(d.pixelResources);
     _string(d.label);
     _int(d.stencilRef);
+    _doubleList(d.constants);
     _keepNamed(d, again);
   }
 

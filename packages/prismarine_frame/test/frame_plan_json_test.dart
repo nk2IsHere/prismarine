@@ -28,4 +28,28 @@ void main() {
     expect(planFromJson(j, get, format: 'other/2').targets, hasLength(1));
     expect(() => planFromJson(j, get), throwsFormatException);
   });
+  test("a draw's constants read back, and a draw without keeps none", () {
+    DrawPlan draw(Float32List? constants) => DrawPlan(
+      vertex: 'v',
+      pixel: 'p',
+      geometry: const ScreenGeometry(4),
+      state: const DrawState(),
+      viewport: const [0, 0, 4, 2, 0, 1],
+      vertexResources: StageResources(),
+      pixelResources: StageResources(),
+      constants: constants,
+    );
+    final j = planToJson(
+      FramePlan(const {}, [
+        RenderPassPlan('p', const [], null, [
+          draw(Float32List.fromList([1, 0.5])),
+          draw(null),
+        ]),
+      ]),
+      put,
+    );
+    final draws = (planFromJson(j, get).passes.single as RenderPassPlan).draws;
+    expect(draws[0].constants, [1, 0.5]);
+    expect(draws[1].constants, isNull);
+  });
 }

@@ -46,6 +46,7 @@ FramePlan _plan(_Shared shared, int frame) {
     ),
     label: label,
     stencilRef: frame,
+    constants: label == 'a' ? Float32List.fromList([1, 0, 2.5]) : null,
   );
   return FramePlan(
     {

@@ -1,3 +1,5 @@
+import 'program_forms.dart';
+
 /// A constant buffer that a shader declares, with its uniform block name,
 /// the id of its parameter, its `cb#` register and its size in 16-byte rows.
 class ShaderBlock {
@@ -90,6 +92,31 @@ class ShaderRecord {
   /// clamp per pixel to a depth-clamp pixel shader, as the depth clamp of
   /// Direct3D does.
   bool get depthClamp => json['depthClamp'] == true;
+
+  /// The specialization constants of the shader by constant id.
+  late final List<ShaderConstant> constants = [
+    for (final c in (json['constants'] as List? ?? const []).cast<Map>())
+      ShaderConstant.fromJson(c),
+  ];
+
+  /// True when the cook made a form of the shader for each combination of
+  /// its [constants] in place of the constants, each form with its own id
+  /// (constantFormId).
+  bool get constantsDefined => json['constantsDefined'] == true;
+
+  /// The static features of this form of the program with their values.
+  late final Map<String, int> statics = {
+    for (final MapEntry(:key, :value)
+        in ((json['statics'] as Map?) ?? const {}).entries)
+      key as String: value as int,
+  };
+
+  /// The bits of the flag word by feature name.
+  late final Map<String, int> flags = {
+    for (final MapEntry(:key, :value)
+        in ((json['flags'] as Map?) ?? const {}).entries)
+      key as String: value as int,
+  };
 
   /// The storage resources by name, each `buffer` or an image type such as
   /// `image2D`, `image2DArray`, `uimage3D` or `imageBuffer`.

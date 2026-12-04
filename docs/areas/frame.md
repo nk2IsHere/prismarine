@@ -58,7 +58,11 @@ gives a source of its own to read the cooked data from another store, such as `p
 over a zip archive or a stack of folders and archives with loose files over the entries.
 
 `ShaderRecord` is the interface of one shader: its constant blocks, textures, samplers, vertex inputs and storage
-resources, read from the JSON form of the shader's reflection. `StencilValues` follows the values that a depth target's
+resources, read from the JSON form of the shader's reflection, with the features of its form: its static values, its
+specialization constants (`ShaderConstant`) and its flag bits. A `DrawPlan`'s `constants` are the values of the
+specialization constants of its pipeline by constant id, or null for the shaders' defaults. `programFormId` gives the
+id of a program's form with some features set and `constantFormId` the form that a cook with constants as defines
+made for a draw's constants ([prismarine_shaders](shaders.md) "Program forms"). `StencilValues` follows the values that a depth target's
 stencil can hold from the replacing writes since its clear.
 
 `sameFloat32Bits` and `scratchFloats` compare and read float lists without an allocation per value.

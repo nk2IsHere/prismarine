@@ -208,6 +208,7 @@ Map<String, Object?> planToJson(
                     ],
                   },
                   'stencilRef': d.stencilRef,
+                  'constants': ?d.constants,
                   'viewport': d.viewport,
                   'vs': res(d.vertexResources),
                   'ps': res(d.pixelResources),
@@ -449,6 +450,10 @@ FramePlan planFromJson(
                   ],
                 ),
                 stencilRef: d['stencilRef'] as int? ?? 0,
+                constants: switch (d['constants']) {
+                  final List c => Float32List.fromList(nums(c)),
+                  _ => null,
+                },
                 viewport: nums(d['viewport']),
                 vertexResources: res(d['vs']),
                 pixelResources: res(d['ps']),
