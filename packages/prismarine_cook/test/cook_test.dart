@@ -114,6 +114,24 @@ assets:
       expect(() => Project.load('$tmp/app'), throwsA(isA<ProjectError>()));
     });
 
+    test('entry options reach every bundle entry and the key', () {
+      write('app/pubspec.yaml', 'name: demo\n');
+      write(
+        'app/prismarine.yaml',
+        'shaders:\n  a:\n    programs: p\n    out: o\n'
+            '    entry-options: {spirv_optimize: true}\n',
+      );
+      final e = Project.load('$tmp/app')!.shaders.single;
+      expect(e.entryOptions, {'spirv_optimize': true});
+      expect(e.settings, contains('spirv_optimize'));
+      write(
+        'app/prismarine.yaml',
+        'shaders:\n  a:\n    programs: p\n    out: o\n'
+            '    entry-options: {spirv_optimize: 1}\n',
+      );
+      expect(() => Project.load('$tmp/app'), throwsA(isA<ProjectError>()));
+    });
+
     test('an unknown key fails with the keys of the section', () {
       write('app/prismarine.yaml', 'shaders:\n  a:\n    program: x\n');
       expect(

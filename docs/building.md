@@ -148,6 +148,7 @@ assets:
 | `shaders.<id>.backends` | The backends of the bundles, `metal` and `vulkan` by default |
 | `shaders.<id>.shard` | The number of shaders in one bundle file, 25 by default |
 | `shaders.<id>.impellerc-args` | Extra arguments for every impellerc run |
+| `shaders.<id>.entry-options` | Options of every impellerc bundle entry by name, each true or false, such as `{metal_preserve_invariance: true, spirv_optimize: true}`. None by default |
 | `shaders.<id>.constants` | `specialize`, the default, keeps the specialization constants of the programs for the pipelines, which needs the engine release prismarine5 or later. `defines` compiles a form of each program for each combination of their values in place |
 | `assets.<id>.run` | The command of the step, run in the folder of the app. `{out}` is its output folder. A program with a folder in it, such as `build/tool/bin/tool`, uses `/` on every platform and is relative to the folder of the app. On Windows `.exe` is added when that file exists. A program without a folder, such as `dart`, is found on `PATH` |
 | `assets.<id>.out` | The output folder. `{data}` is `~/.prismarine`, or `%LOCALAPPDATA%\prismarine` on Windows, and a relative folder is in the folder of the app |

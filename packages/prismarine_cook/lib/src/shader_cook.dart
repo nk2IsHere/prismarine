@@ -130,6 +130,7 @@ Future<ShaderCook> cookShaders(
         for (final b in entry.backends) b == 'metal' ? 'metal_desktop' : b: b,
       },
       impellercArgs: entry.impellercArgs,
+      entryOptions: entry.entryOptions,
     ),
     shard: entry.shard,
     impellerc: impellerc,

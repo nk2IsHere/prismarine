@@ -227,6 +227,7 @@ class ShaderEntry {
     this.shard,
     this.impellercArgs,
     this.constantsAsDefines,
+    this.entryOptions,
   );
 
   factory ShaderEntry._parse(String id, Map m, String file) {
@@ -239,6 +240,7 @@ class ShaderEntry {
       'backends',
       'shard',
       'impellerc-args',
+      'entry-options',
       'constants',
     }, where);
     final constants = _string(m, 'constants', where, or: 'specialize');
@@ -252,6 +254,11 @@ class ShaderEntry {
       if (b != 'metal' && b != 'vulkan') {
         throw ProjectError('$where: backend "$b" is not metal or vulkan.');
       }
+    }
+    final options = m['entry-options'] ?? const {};
+    if (options is! Map ||
+        options.entries.any((e) => e.key is! String || e.value is! bool)) {
+      throw ProjectError('$where: entry-options maps names to true or false.');
     }
     final shard = m['shard'] ?? 25;
     if (shard is! int || shard < 1) {
@@ -273,6 +280,7 @@ class ShaderEntry {
       shard,
       _strings(m, 'impellerc-args', where),
       constants == 'defines',
+      {for (final e in options.entries) e.key as String: e.value as bool},
     );
   }
 
@@ -303,6 +311,10 @@ class ShaderEntry {
   /// without specialization constants. The key `constants` is `specialize`
   /// by default or `defines`.
   final bool constantsAsDefines;
+
+  /// The options of each impellerc bundle entry, such as
+  /// `metal_preserve_invariance` and `spirv_optimize`, none by default.
+  final Map<String, bool> entryOptions;
 
   /// The folder of the program tree. Throws a [ProjectError] when the
   /// package is not in the package config of [project].
@@ -349,6 +361,7 @@ class ShaderEntry {
     'backends': backends,
     'shard': shard,
     'impellerc-args': impellercArgs,
+    if (entryOptions.isNotEmpty) 'entry-options': entryOptions,
     if (constantsAsDefines) 'constants': 'defines',
   });
 }
