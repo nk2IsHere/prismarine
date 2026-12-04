@@ -20,8 +20,8 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine5`. Its GitHub release holds a release and a
-debug engine for each of six targets, of 14 to 44 MB each. Each archive holds only what a `flutter build …
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine6`. Its GitHub release holds a release and a
+debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
 | Target | Archive | Out dir for `--local-engine` |
@@ -51,7 +51,9 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine6 no patch changed.
+Only the arm64 release out dirs of Linux and Windows built their impellerc and font-subset, in 3 minutes at 6 jobs and
+9 minutes at 10 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -80,6 +82,10 @@ release out dir about 1 GB and the optional test build 5.4 GB. The builds take a
 arm64 on 16 cores after the download. `prismarine engine test` builds the unit tests of Flutter GPU and Impeller on
 SwiftShader and runs the suites of Flutter GPU that the patches touch.
 
+The arm64 release out dir holds impellerc with its `shader_lib` and font-subset as arm64 programs, which an arm64 Linux
+machine runs from it to cook shaders and to subset the icon fonts of a release build. Its Dart tools and `sky_engine`
+come from the x64 out dir.
+
 The impeller tests on SwiftShader need a display. In Docker with `tools/gpu_smoke/Dockerfile.linux` and
 `O=<engine dir>/flutter/engine/src/out/host_debug_unopt_tests`, run
 `VK_ICD_FILENAMES=$O/vk_swiftshader_icd.json VK_LAYER_PATH=$O/vulkan-data VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation LD_LIBRARY_PATH=$O xvfb-run -a -s "-screen 0 1280x800x24 -extension MIT-SHM" $O/impeller_unittests "--gtest_filter=*/Vulkan:-*Playground*"`.
@@ -100,8 +106,8 @@ it, such as a scheduled task. `prismarine engine toolchain` installs the tools.
 - Long paths, `LongPathsEnabled=1` and `git config --system core.longpaths true`.
 
 A build takes about 25 minutes for x64 and 35 for arm64 on 10 to 12 cores after a download of about 30 minutes. The
-arm64 engine is for arm64 Windows machines, since its `gen_snapshot.exe` is an arm64 program. The Flutter tool builds a
-Windows app only for the CPU of the machine.
+arm64 engine is for arm64 Windows machines, since its `gen_snapshot.exe`, `impellerc.exe` and `font-subset.exe` are
+arm64 programs. The Flutter tool builds a Windows app only for the CPU of the machine.
 
 ## Using the engine
 
@@ -418,20 +424,27 @@ first release with the patch.
 
 ## Checks of the current release
 
-These checks ran on release prismarine5.
+These checks ran on release prismarine6. It is prismarine5 with impellerc, its `shader_lib` and font-subset as arm64
+programs in the Linux and Windows arm64 release archives. The other archives hold the files of prismarine5 and only
+their release name changed.
 
 - gpu_smoke passes every check on Metal from the fetched macOS arm64 archive and on Vulkan on an RTX 4060 Ti under a
   headless GNOME Shell from the fetched Linux x64 archive. The checks of prismarine5 draw with a pipeline of the
   shaders' default constants, with a fragment constant and with a vertex constant. The checks of prismarine1 compact
   the old space from 69 MB to 37 MB of capacity after 64 MB of small objects with every other one dropped.
-- From the fetched macOS x64 archive, gpu_smoke as a universal app run as x86_64 under Rosetta passes the checks of
-  prismarine5 and every check but the gaps of the worker group, whose worst gap is 13 to 16 ms under the translation.
-- The Windows archives are built in a VM, fetched there and checked for the exports. gpu_smoke builds on them. The VM
-  has no Vulkan device, so gpu_smoke ran on no Windows machine for this release. On release mcsm11 the checks of release
-  11 passed on Vulkan and on ANGLE on an Intel UHD 620.
+- The arm64 impellerc and font-subset of the Linux arm64 archive ran under qemu-aarch64 in an arm64 Ubuntu 24.04
+  container. The shader bundle of gpu_smoke, a runtime stage that includes `flutter/runtime_effect.glsl` from the
+  archive's `shader_lib` and a subset of the Material icons are byte-identical to those of the x64 tools.
+- The Windows archives are built in a VM, fetched there and checked for the exports. gpu_smoke builds on them. The
+  `impellerc.exe` and `font-subset.exe` of the arm64 archive are ARM64 PE32+ console programs whose DLLs are all system
+  DLLs of Windows. The VM has no Vulkan device and no arm64 CPU, so gpu_smoke ran on no Windows machine for this
+  release. On release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD 620.
+- From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64 under Rosetta passed
+  the checks of prismarine5 and every check but the gaps of the worker group, whose worst gap is 13 to 16 ms under the
+  translation.
 - A scene-like draw in gpu_smoke, with 2 vertex buffers, 2 uniform blocks, 3 textures and cull and winding per draw,
   costs 2.0 µs on the stock engine and about 0.6 µs patched on an M2 Pro. A bare draw costs 0.07 µs.
-- Linux arm64 and Windows arm64 are built, packed and checksummed only, with no machine to run them.
+- The engines of Linux arm64 and Windows arm64 ran on no arm64 machine.
 
 ## Reference
 
