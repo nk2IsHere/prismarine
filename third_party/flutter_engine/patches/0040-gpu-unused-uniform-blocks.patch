@@ -1,0 +1,299 @@
+From 1c2968b50069d0a99f91dcc8176a8541ccf37e12 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Fri, 4 Dec 2026 21:19:48 +0100
+Subject: [PATCH] impellerc, flutter_gpu, impeller (prismarine): unused uniform
+ blocks
+
+impellerc marks a uniform block that its stage declares and never reads as
+mcsm_unused in the bundle, as patch 0026 marks other resources. The field is
+written only when true and other bundles keep their bytes. Flutter GPU leaves
+such a block out of the pipeline's descriptor layout and binds it as a no-op
+in render and compute passes.
+
+On Vulkan the block took a dynamic uniform buffer in the layout at binding 0,
+which no draw bound. The set was then bound with fewer dynamic offsets than
+its layout has, which VUID-vkCmdBindDescriptorSets-dynamicOffsetCount-00359
+forbids, and NVIDIA's driver 610 crashed in vkCmdBindDescriptorSets. A Vulkan
+draw that gives fewer offsets than its pipeline's dynamic uniform buffers is
+now skipped with a validation log line that names the pipeline.
+---
+ .../flutter/impeller/compiler/reflector.cc    | 15 +++++++-----
+ .../impeller/compiler/shader_bundle_data.cc   |  1 +
+ .../impeller/compiler/shader_bundle_data.h    |  1 +
+ .../renderer/backend/vulkan/pipeline_vk.cc    | 18 ++++++++++++++-
+ .../renderer/backend/vulkan/pipeline_vk.h     |  7 ++++++
+ .../renderer/backend/vulkan/render_pass_vk.cc | 23 ++++++++++++++++++-
+ .../renderer/backend/vulkan/render_pass_vk.h  |  3 +++
+ .../impeller/shader_bundle/shader_bundle.fbs  |  4 ++++
+ engine/src/flutter/lib/gpu/compute_pass.cc    |  3 +++
+ engine/src/flutter/lib/gpu/render_pass.cc     |  3 +++
+ engine/src/flutter/lib/gpu/shader.h           |  1 +
+ engine/src/flutter/lib/gpu/shader_library.cc  |  8 +++++++
+ 12 files changed, 79 insertions(+), 8 deletions(-)
+
+diff --git a/engine/src/flutter/impeller/compiler/reflector.cc b/engine/src/flutter/impeller/compiler/reflector.cc
+index c20fe4473a7..a06537ef389 100644
+--- a/engine/src/flutter/impeller/compiler/reflector.cc
++++ b/engine/src/flutter/impeller/compiler/reflector.cc
+@@ -553,6 +553,12 @@ std::shared_ptr<ShaderBundleData> Reflector::GenerateShaderBundleData() const {
+   );
+   data->SetShaderData(shader_data_);
+ 
++  // mcsm10: what the entry point never reads (declared only): marked, so the
++  // engine binds it as a no-op and leaves it out of the descriptor layout.
++  const auto mcsm_active = compiler_->get_active_interface_variables();
++  const auto mcsm_unused = [&](spirv_cross::ID id) {
++    return mcsm_active.count(id) == 0;
++  };
+   const auto uniforms = compiler_->get_shader_resources().uniform_buffers;
+   for (const auto& uniform : uniforms) {
+     ShaderBundleData::ShaderUniformStruct uniform_struct;
+@@ -563,6 +569,9 @@ std::shared_ptr<ShaderBundleData> Reflector::GenerateShaderBundleData() const {
+         uniform.id, spv::Decoration::DecorationDescriptorSet);
+     uniform_struct.binding = compiler_->get_decoration(
+         uniform.id, spv::Decoration::DecorationBinding);
++    // prismarine: a block that the stage never reads. On Vulkan it took a
++    // uniform buffer in the pipeline's layout that no draw bound.
++    uniform_struct.unused = mcsm_unused(uniform.id);
+ 
+     const auto type = compiler_->get_type(uniform.type_id);
+     if (type.basetype != spirv_cross::SPIRType::BaseType::Struct) {
+@@ -595,12 +604,6 @@ std::shared_ptr<ShaderBundleData> Reflector::GenerateShaderBundleData() const {
+     data->AddUniformStruct(uniform_struct);
+   }
+ 
+-  // mcsm10: what the entry point never reads (declared only): marked, so the
+-  // engine binds it as a no-op and leaves it out of the descriptor layout.
+-  const auto mcsm_active = compiler_->get_active_interface_variables();
+-  const auto mcsm_unused = [&](spirv_cross::ID id) {
+-    return mcsm_active.count(id) == 0;
+-  };
+   const auto sampled_images = compiler_->get_shader_resources().sampled_images;
+   for (const auto& image : sampled_images) {
+     // mcsm: a samplerBuffer is a texel buffer, not a texture.
+diff --git a/engine/src/flutter/impeller/compiler/shader_bundle_data.cc b/engine/src/flutter/impeller/compiler/shader_bundle_data.cc
+index 984ec884196..6466b98dd80 100644
+--- a/engine/src/flutter/impeller/compiler/shader_bundle_data.cc
++++ b/engine/src/flutter/impeller/compiler/shader_bundle_data.cc
+@@ -198,6 +198,7 @@ ShaderBundleData::CreateFlatbuffer() const {
+     desc->set = uniform.set;
+     desc->binding = uniform.binding;
+     desc->size_in_bytes = uniform.size_in_bytes;
++    desc->mcsm_unused = uniform.unused;
+ 
+     for (const auto& field : uniform.fields) {
+       auto field_desc =
+diff --git a/engine/src/flutter/impeller/compiler/shader_bundle_data.h b/engine/src/flutter/impeller/compiler/shader_bundle_data.h
+index a77bcab1aaf..f95129f7d07 100644
+--- a/engine/src/flutter/impeller/compiler/shader_bundle_data.h
++++ b/engine/src/flutter/impeller/compiler/shader_bundle_data.h
+@@ -39,6 +39,7 @@ class ShaderBundleData {
+     size_t binding = 0u;
+     size_t size_in_bytes = 0u;
+     std::vector<ShaderUniformStructField> fields;
++    bool unused = false;  // prismarine: declared, never read (mcsm_unused).
+   };
+ 
+   struct ShaderUniformTexture {
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/pipeline_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/pipeline_vk.cc
+index 4340806fab0..92967a0bcfc 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/pipeline_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/pipeline_vk.cc
+@@ -186,6 +186,21 @@ bool McsmUsesDynamicUniforms(const PipelineDescriptor& desc) {
+   return count <= 8;
+ }
+ 
++// prismarine: the layout's dynamic uniform buffers.
++size_t McsmCountDynamicUniforms(const PipelineDescriptor& desc) {
++  if (!McsmUsesDynamicUniforms(desc)) {
++    return 0;
++  }
++  size_t count = 0;
++  for (const auto& layout :
++       desc.GetVertexDescriptor()->GetDescriptorSetLayouts()) {
++    if (layout.descriptor_type == DescriptorType::kUniformBuffer) {
++      count++;
++    }
++  }
++  return count;
++}
++
+ fml::StatusOr<vk::UniqueDescriptorSetLayout> MakeDescriptorSetLayout(
+     const PipelineDescriptor& desc,
+     const std::shared_ptr<DeviceHolderVK>& device_holder,
+@@ -579,7 +594,8 @@ PipelineVK::PipelineVK(std::weak_ptr<DeviceHolderVK> device_holder,
+       descriptor_set_layout_(std::move(descriptor_set_layout)),
+       immutable_sampler_(std::move(immutable_sampler)),
+       pipeline_key_(pipeline_key),
+-      mcsm_dynamic_uniforms_(McsmUsesDynamicUniforms(desc)) {
++      mcsm_dynamic_uniforms_(McsmUsesDynamicUniforms(desc)),
++      mcsm_dynamic_uniform_count_(McsmCountDynamicUniforms(desc)) {
+   is_valid_ = pipeline_ && render_pass_ && layout_ && descriptor_set_layout_;
+ }
+ 
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/pipeline_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/pipeline_vk.h
+index f7d1a9e692d..595815fd0f5 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/pipeline_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/pipeline_vk.h
+@@ -53,6 +53,12 @@ class PipelineVK final
+   /// descriptors (offsets given at bind time).
+   bool McsmDynamicUniforms() const { return mcsm_dynamic_uniforms_; }
+ 
++  /// prismarine: the dynamic uniform buffers of the descriptor set layout,
++  /// each of which takes an offset when a set is bound.
++  size_t McsmDynamicUniformCount() const {
++    return mcsm_dynamic_uniform_count_;
++  }
++
+  private:
+   friend class PipelineLibraryVK;
+ 
+@@ -70,6 +76,7 @@ class PipelineVK final
+   std::shared_ptr<SamplerVK> immutable_sampler_;
+   const PipelineKey pipeline_key_;
+   const bool mcsm_dynamic_uniforms_ = false;
++  const size_t mcsm_dynamic_uniform_count_ = 0;
+   mutable Mutex immutable_sampler_variants_mutex_;
+   mutable ImmutableSamplerVariants immutable_sampler_variants_
+       IPLR_GUARDED_BY(immutable_sampler_variants_mutex_);
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
+index c4da03adb05..47580044d9d 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
+@@ -800,6 +800,22 @@ fml::Status RenderPassVK::Draw() {
+   for (const auto& [binding, offset] : dynamic) {
+     offsets.push_back(offset);
+   }
++  // prismarine: the set is bound with one offset for each dynamic uniform
++  // buffer of its layout. A draw that left a block of the pipeline unbound
++  // gave fewer, which Vulkan does not allow
++  // (VUID-vkCmdBindDescriptorSets-dynamicOffsetCount-00359) and on which
++  // NVIDIA's driver 610 crashed in vkCmdBindDescriptorSets.
++  if (offsets.size() != pipeline_vk.McsmDynamicUniformCount()) {
++    VALIDATION_LOG << "The draw of pipeline \""
++                   << pipeline_vk.GetDescriptor().GetLabel() << "\" bound "
++                   << offsets.size() << " of its "
++                   << pipeline_vk.McsmDynamicUniformCount()
++                   << " uniform blocks and was skipped. Bind every uniform "
++                      "block that the pipeline's shaders read.";
++    ResetDrawState();
++    return fml::Status(fml::StatusCode::kInvalidArgument,
++                       "A uniform block of the pipeline is not bound.");
++  }
+ 
+   auto& key = mcsm_key_scratch_;
+   key.clear();
+@@ -921,6 +937,11 @@ fml::Status RenderPassVK::Draw() {
+     );
+   }
+ 
++  ResetDrawState();
++  return fml::Status();
++}
++
++void RenderPassVK::ResetDrawState() {
+ #ifdef IMPELLER_DEBUG
+   if (has_label_) {
+     command_buffer_->PopDebugGroup();
+@@ -937,7 +958,7 @@ fml::Status RenderPassVK::Draw() {
+   pipeline_ = PipelineRef(nullptr);
+   pipeline_uses_input_attachments_ = false;
+   immutable_sampler_ = nullptr;
+-  return fml::Status();
++  mcsm_indirect_ = {};
+ }
+ 
+ // The RenderPassVK binding methods only need the binding, set, and buffer type
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
+index 68be30088a7..af690a60178 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
+@@ -149,6 +149,9 @@ class RenderPassVK final : public RenderPass {
+   // |RenderPass|
+   fml::Status Draw() override;
+ 
++  // prismarine: forgets the bindings and the counts of the draw that ended.
++  void ResetDrawState();
++
+   // |ResourceBinder|
+   bool BindResource(ShaderStage stage,
+                     DescriptorType type,
+diff --git a/engine/src/flutter/impeller/shader_bundle/shader_bundle.fbs b/engine/src/flutter/impeller/shader_bundle/shader_bundle.fbs
+index c1f0671634c..487472424aa 100644
+--- a/engine/src/flutter/impeller/shader_bundle/shader_bundle.fbs
++++ b/engine/src/flutter/impeller/shader_bundle/shader_bundle.fbs
+@@ -87,6 +87,10 @@ table ShaderUniformStruct {
+   binding: uint64;
+   size_in_bytes: uint64; // Includes all alignment padding.
+   fields: [ShaderUniformStructField];
++  // prismarine: the stage declares the block but never reads it. As
++  // ShaderUniformTexture's mcsm_unused, it has no Metal index and on Vulkan
++  // no binding of its own.
++  mcsm_unused: bool;
+ }
+ 
+ table ShaderUniformTexture {
+diff --git a/engine/src/flutter/lib/gpu/compute_pass.cc b/engine/src/flutter/lib/gpu/compute_pass.cc
+index ad391860fb2..63b95151254 100644
+--- a/engine/src/flutter/lib/gpu/compute_pass.cc
++++ b/engine/src/flutter/lib/gpu/compute_pass.cc
+@@ -76,6 +76,9 @@ bool ComputePass::BindUniform(
+   if (!uniform) {
+     return false;
+   }
++  if (uniform->unused) {
++    return true;  // prismarine: the stage never reads it.
++  }
+   return pass_->BindResource(
+       impeller::ShaderStage::kCompute, impeller::DescriptorType::kUniformBuffer,
+       uniform->slot, &uniform->metadata,
+diff --git a/engine/src/flutter/lib/gpu/render_pass.cc b/engine/src/flutter/lib/gpu/render_pass.cc
+index e325f4623a8..bdc1d1a0866 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.cc
++++ b/engine/src/flutter/lib/gpu/render_pass.cc
+@@ -1216,6 +1216,9 @@ static bool BindUniformStruct(
+   if (!uniform_struct) {
+     return false;
+   }
++  if (uniform_struct->unused) {
++    return true;  // prismarine: the stage never reads it.
++  }
+ 
+   flutter::gpu::RenderPass::BufferUniformMap* uniform_map = nullptr;
+   switch (shader->GetShaderStage()) {
+diff --git a/engine/src/flutter/lib/gpu/shader.h b/engine/src/flutter/lib/gpu/shader.h
+index f4582b4c259..845e30b3586 100644
+--- a/engine/src/flutter/lib/gpu/shader.h
++++ b/engine/src/flutter/lib/gpu/shader.h
+@@ -30,6 +30,7 @@ class Shader : public RefCountedDartWrappable<Shader> {
+     impeller::ShaderUniformSlot slot;
+     impeller::ShaderMetadata metadata;
+     size_t size_in_bytes = 0;
++    bool unused = false;  // prismarine: declared, never read: binds are no-ops.
+ 
+     const impeller::ShaderStructMemberMetadata* GetMemberMetadata(
+         const std::string& name) const;
+diff --git a/engine/src/flutter/lib/gpu/shader_library.cc b/engine/src/flutter/lib/gpu/shader_library.cc
+index 06f2cd50c5d..76164dfece5 100644
+--- a/engine/src/flutter/lib/gpu/shader_library.cc
++++ b/engine/src/flutter/lib/gpu/shader_library.cc
+@@ -293,8 +293,16 @@ static ShaderLibrary::ShaderMap ParseShaderBundle(
+                     .members = members,
+                 },
+             .size_in_bytes = static_cast<size_t>(uniform->size_in_bytes()),
++            .unused = uniform->mcsm_unused(),
+         };
+ 
++        // prismarine: as storage buffers (mcsm10). On Vulkan a graphics
++        // pipeline's uniform buffers are dynamic and each takes an offset
++        // when its set is bound, which a draw gives only for the blocks that
++        // it bound.
++        if (uniform->mcsm_unused()) {
++          continue;
++        }
+         descriptor_set_layouts.push_back(impeller::DescriptorSetLayout{
+             static_cast<uint32_t>(uniform->binding()),
+             impeller::DescriptorType::kUniformBuffer,
+-- 
+2.54.0 (Apple Git-157)
+

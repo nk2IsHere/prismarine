@@ -421,6 +421,14 @@ first release with the patch.
   before. The descriptor's hash covers them. The patch changes `lib/gpu` and Impeller's Metal pipeline library and
   shader functions on every target and no embedder. Compute pipelines take no constants. flutter_gpu's G19 and the
   checks of gpu_smoke's `release_prismarine5.dart` use it.
+- `0040-gpu-unused-uniform-blocks.patch` marks a uniform block that its stage declares and does not read as
+  `mcsm_unused` in the bundle, as 0026 does for other resources, and other bundles keep their bytes. Flutter GPU leaves
+  such a block out of the descriptor layout of the pipeline and binds it as a no-op in render and compute passes. On
+  Vulkan the block took a dynamic uniform buffer at binding 0 that no draw bound. The set was then bound with fewer
+  dynamic offsets than its layout has, which Vulkan does not allow, and NVIDIA's driver 610 crashed in
+  `vkCmdBindDescriptorSets`. A Vulkan draw that gives fewer offsets than the dynamic uniform buffers of its pipeline is
+  skipped with a validation log line that gives the pipeline. The checks of gpu_smoke's `release_prismarine7.dart` use
+  it. On prismarine6 the last of them ends the run on the RTX 4060 Ti.
 
 ## Checks of the current release
 
