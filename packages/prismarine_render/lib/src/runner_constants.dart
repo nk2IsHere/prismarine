@@ -4,7 +4,7 @@
 part of 'frame_runner.dart';
 
 extension RunnerConstants on FrameRunner {
-  /// Returns the shader of stage [id] for the constants of [d]: the form
+  /// Returns the shader of stage [id] for the constants of [d], the form
   /// that a cook with constants as defines made for them, else [id].
   String _formOf(String id, DrawPlan d) {
     final r = assets.shaderRecord(id);
@@ -12,10 +12,10 @@ extension RunnerConstants on FrameRunner {
     return constantFormId(id, r.constants, d.constants);
   }
 
-  /// Returns the constants of the pipeline of [d]: its constants, or none
-  /// with the defaults of the shaders when a stage declares constants, else
-  /// null for a stage without them. An engine without specialization
-  /// constants then fails the pipeline with the fix.
+  /// Returns the constants of the pipeline of [d]. They are its constants,
+  /// or none with the defaults of the shaders, when a stage declares
+  /// constants, else null. An engine without specialization constants then
+  /// fails the pipeline with the fix.
   Float32List? _pipelineConstants(DrawPlan d) {
     bool specialized(String? id) {
       final r = id == null ? null : assets.shaderRecord(id);

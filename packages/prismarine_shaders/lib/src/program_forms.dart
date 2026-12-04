@@ -2,8 +2,9 @@ import 'dart:io';
 
 import 'package:prismarine_frame/prismarine_frame.dart';
 
-/// One form of a program: its source and the fields that its record adds to
-/// the interface, the static values, the constants and the flag bits.
+/// One form of a program, with its source and the fields that its record
+/// adds to the interface, the static values, the constants and the flag
+/// bits.
 class ProgramFormSource {
   ProgramFormSource(this.text, this.record);
   final String text;

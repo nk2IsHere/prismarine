@@ -36,7 +36,7 @@ Map<String, Object?> programRecords(
 
 String _expand(File f, Directory root) {
   final defined = <String, String>{};
-  // Per open block: whether its lines are kept and whether a branch of it
+  // Per open block, whether its lines are kept and whether a branch of it
   // was taken.
   final active = <bool>[];
   final taken = <bool>[];
