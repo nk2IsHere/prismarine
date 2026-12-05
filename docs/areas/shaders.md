@@ -42,8 +42,16 @@ to its record: `statics`, `constants`, `constantsDefined` and `flags`.
 ## Shader interfaces
 
 `programRecords` returns the interface of every program of a program tree by its id, read from its source with its
-includes in place and its `#ifdef` blocks and its `#if` blocks of a defined number, such as `#if GLOW`, resolved. The
-[cook](cook.md) writes it as `records.json` with the fields of the forms.
+includes in place. `resolveConditions` first removes the lines that the `#if`, `#ifdef`, `#ifndef`, `#elif` and `#else`
+blocks leave out, as impellerc's preprocessor does, and a record then lists only the declarations of the compiled
+program. A condition is a C integer expression such as `#if PASS == 2 && !defined(WIDE)`, and a name without a
+definition counts as 0. The macros are those of the source, those of the form, the `--define` arguments of the entry
+and the macros that impellerc defines for every backend, such as `VULKAN`. A condition is evaluated for each backend
+of the entry, with its own macros such as `IMPELLER_TARGET_METAL`, and one record holds for all of them. A condition
+that gives different results on two backends fails the cook with its file and line, as do a condition that is not
+valid, a macro with parameters in a condition and the macro of an extension, such as
+`GL_EXT_samplerless_texture_functions`. The [cook](cook.md) writes the records as `records.json` with the fields of
+the forms.
 
 `shaderInterface` reads the interface of a GLSL source from its declarations, in the JSON form that `ShaderRecord` of
 [prismarine_frame](frame.md) reads. A uniform block has the form `uniform Frame { … } cb0;` and its rows are its
@@ -85,3 +93,9 @@ most time.
 
 Run `dart test` in `packages/prismarine_shaders`. The tests that run impellerc need `PRISMARINE_IMPELLERC`. The
 test of the Metal compile runs on macOS only.
+
+## Open items
+
+- The records of the program trees of prismarine_pbr and of three trees of a game, 796 forms, are equal to
+  impellerc's reflection of their Vulkan forms. Their Metal forms were not compared.
+- A directive inside a `/* */` comment that spans lines is read as a directive. No program has one.
