@@ -39,6 +39,14 @@ between them, so that another view on the isolate, such as a menu over a scene b
 draws with besides a plan's own: an empty pixel shader, a pixel shader that clamps depth and the pair that copies a
 stencil into a texture.
 
+`prepareSome` takes the draws of a scene that is not open yet a few at a time. `warmSome` then does their
+first-frame work between frames: their pulled forms and the pipeline states of the engine. A draw gets its states in
+each pass shape that its program was drawn in before, as a draw of nothing on a small target of that shape. On
+Vulkan this draw binds a kept stand-in to every input of its stages: zeros for blocks, storage, texel and vertex
+buffers, a 4 × 4 texture of the declared type and a depth texture of the target's format for a depth target. A draw
+with an input that has no stand-in, such as a cube texture or a storage image, makes its states at its first frame.
+`statesLine` gives the counts for a log line.
+
 ## Pulled passes
 
 With a `Pulled` set, the runner draws the passes that its `PulledLayout` lists in pulled form, by name or by the

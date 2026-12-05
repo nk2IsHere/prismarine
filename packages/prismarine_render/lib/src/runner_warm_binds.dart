@@ -1,9 +1,9 @@
 // The bindings of a draw of nothing that makes pipeline states ahead on
 // Vulkan (runner_warm.dart). Vulkan checks the descriptors of every draw,
 // also of a draw of nothing. Each input that a stage of the draw declares
-// gets a small kept stand-in of its kind: zeros for blocks, storage, texel
-// and vertex buffers, a 4 × 4 texture of the declared type and a depth
-// texture for a depth target.
+// gets a small kept stand-in of its kind. Blocks, storage, texel and vertex
+// buffers get zeros. A texture gets a 4 × 4 texture of the declared type, or
+// a depth texture for a depth target.
 part of 'frame_runner.dart';
 
 /// The stand-ins of the draws of nothing on Vulkan.
