@@ -122,7 +122,18 @@ Future<ShaderCook> cookShaders(
   );
   // The records come from the forms before the build moves them into the
   // folders of their shards.
-  final records = programRecords('${work.path}/programs', forms: forms);
+  // impellerc defines the name of each `--define` without a value.
+  final records = programRecords(
+    '${work.path}/programs',
+    forms: forms,
+    defines: {
+      for (final a in entry.impellercArgs)
+        if (a.startsWith('--define=')) a.substring(9): '',
+    },
+    backends: [
+      for (final b in entry.backends) b == 'metal' ? 'metal_desktop' : b,
+    ],
+  );
   final report = await buildShaderBundles(
     work.path,
     ShaderBundleSettings(
