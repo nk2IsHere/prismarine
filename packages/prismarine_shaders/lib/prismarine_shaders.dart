@@ -2,6 +2,7 @@
 /// precompiled Metal libraries.
 library;
 
+export 'src/glsl_conditions.dart';
 export 'src/impellerc_order.dart';
 export 'src/metal_compile.dart';
 export 'src/program_forms.dart';
