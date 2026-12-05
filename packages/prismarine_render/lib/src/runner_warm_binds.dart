@@ -56,17 +56,18 @@ extension _RunnerWarmBinds on FrameRunner {
     if (pi != null && fs != null) {
       if (!_warmStage(pass, fs, pi, d.pixelResources)) return false;
     }
-    if (!pulledForm) {
-      final g = d.geometry;
-      final buffers = switch (g) {
-        DrawMeshGeometry() => setup.slots.length + g.streams.length,
-        InlineGeometry() => 1,
-        _ => 0,
-      };
-      final zeros = _warmZeros(_WarmStandIns.zeroBytes);
-      for (var k = 0; k < buffers; k++) {
-        pass.bindVertexBuffer(zeros, slot: k);
-      }
+    // A draw without vertex buffers binds one, unread. The engine binds the
+    // buffers of each draw, and a bind of none after a draw with some is not
+    // valid on Vulkan.
+    final g = d.geometry;
+    final buffers = switch (g) {
+      DrawMeshGeometry() when !pulledForm =>
+        setup.slots.length + g.streams.length,
+      _ => 1,
+    };
+    final zeros = _warmZeros(_WarmStandIns.zeroBytes);
+    for (var k = 0; k < buffers || k == 0; k++) {
+      pass.bindVertexBuffer(zeros, slot: k);
     }
     return true;
   }
