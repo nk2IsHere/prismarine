@@ -76,3 +76,12 @@ Each variable also reads its `MCSM_` form, such as `MCSM_PULLED_STATS`, when the
 ## Checks
 
 Run `flutter test` in `packages/prismarine_render`.
+
+## Open items
+
+- On Vulkan a draw whose stage reads a cube texture, a multisampled texture or a storage image gets no stand-in for
+  its draw of nothing and makes its pipeline states at its first frame.
+- The states of a draw are made in every pass shape that its effect was drawn in, also in shapes that the draw does
+  not use. On Vulkan a pixel stage that writes a colour gets a state in a depth-only shape, which gives the validation
+  warning `Undefined-Value-ShaderOutputNotConsumed`. Some states of shadow programs in a depth-only shape with 2
+  samples cannot be made. Each try takes 8 to 22 ms of the UI thread on the RTX 4060 Ti.
