@@ -730,9 +730,8 @@ extension _RunnerPulled on FrameRunner {
     // Kept with the first draw of the bucket, since a kept draw is the same
     // object from frame to frame.
     final cache = _cacheOf(d);
-    if (cache.pulledFixed == null) {
-      _warm.learn(_pulledVertexOf(p, d), pulled: true);
-    }
+    final first = cache.pulledFixed == null;
+    if (first) _warm.learn(_pulledVertexOf(p, d), pulled: true);
     final setup = cache.pulled ??= _pulledSetup(p, d);
     // alloc: the first draw of a bucket
     final fixed = cache.pulledFixed ??= _DrawFixed(d, setup);
@@ -767,7 +766,20 @@ extension _RunnerPulled on FrameRunner {
     if (f != null) {
       _pulledStage(pass, host, b, pool, d, fs, f, d.pixelResources);
     }
+    final uses = _uses;
+    if (uses == null || !first) {
+      pass.drawIndirect(args);
+      return;
+    }
+    // A first draw long enough to have made a pipeline state records the
+    // reason that none was made ahead, as a recorded draw does.
+    final at = _clock.elapsedMicroseconds;
     pass.drawIndirect(args);
+    final us = _clock.elapsedMicroseconds - at;
+    if (us > _FirstUses.stateMadeUs) {
+      // alloc: PRISMARINE_FRAME_LOG runs only.
+      uses.missed('pulled ${_warm.missOf(d)}', d, us);
+    }
   }
 
   // alloc-cold: the first draw of a bucket, or a warm-up.
