@@ -45,6 +45,7 @@ part 'runner_stores.dart';
 part 'runner_targets.dart';
 part 'runner_timing.dart';
 part 'runner_warm.dart';
+part 'runner_warm_binds.dart';
 
 /// Runs a [FramePlan] on the GPU. Creates its targets, then records each
 /// pass in order on one command buffer. The constant buffers of each shader

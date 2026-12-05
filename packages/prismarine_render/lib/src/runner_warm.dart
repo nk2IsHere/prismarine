@@ -34,11 +34,20 @@ typedef _WarmItem = (DrawPlan, _DrawSetup, bool);
 /// The passes that each program effect draws in, learned by the runner from the
 /// frames that it records, with the draws that wait to have their states made.
 final class _Warm {
-  /// Pipeline states are made ahead on Metal only. Its draw of nothing reads
-  /// no binding. On Vulkan the draw binds a descriptor set that the warm draw
-  /// did not fill, which its rules allow only for descriptors that no stage
-  /// uses.
-  static final statesOn = Platform.isMacOS;
+  /// Pipeline states are made ahead on Metal and on Vulkan. The draws of
+  /// nothing need the indirect draws of the engine, which GLES lacks.
+  static final statesOn =
+      Platform.isMacOS ||
+      ((Platform.isLinux || Platform.isWindows) &&
+          gpu.prismarineComputeSupported);
+
+  /// True when a draw of nothing binds a stand-in to every input of its
+  /// stages (runner_warm_binds.dart). Vulkan checks the descriptors of every
+  /// draw. Metal reads no binding for a draw of nothing.
+  static final bindsAll = !Platform.isMacOS;
+
+  /// The stand-ins that the draws of nothing bind with [bindsAll].
+  final standIns = _WarmStandIns();
 
   /// The shape of the pass that is being recorded (FrameRunner._render).
   _PassShape? shape;
@@ -173,7 +182,8 @@ extension RunnerWarm on FrameRunner {
 
   /// A log line with the pipeline states made ahead so far and their time.
   String get statesLine =>
-      '${_warm.states} made (${_warm.failed} could not be) in '
+      '${_warm.states} made (${_warm.failed} could not be, '
+      '${_warm.standIns.unbound} draws without stand-ins) in '
       '${_warm.ms.toStringAsFixed(1)} ms';
 
   /// Drops the draws that wait for their first-frame work, such as when a
@@ -333,7 +343,10 @@ extension RunnerWarm on FrameRunner {
               );
           final from = sw.elapsedMicroseconds;
           try {
-            _warmDraw(pass, d, setup, pulledForm);
+            if (!_warmDraw(pass, d, setup, pulledForm)) {
+              w.standIns.unbound++;
+              break;
+            }
             w.states++;
             assets.tally.add(
               LoadTally.state,
@@ -374,8 +387,10 @@ extension RunnerWarm on FrameRunner {
   }
 
   /// Sets the state of [d] on [pass] as its record sets it, by [_record] or by
-  /// [_pulledBucket] in pulled form. Then records a draw of nothing.
-  void _warmDraw(
+  /// [_pulledBucket] in pulled form. Then records a draw of nothing. Returns
+  /// false when an input of the draw has no stand-in ([_Warm.bindsAll]) and
+  /// no draw was recorded.
+  bool _warmDraw(
     gpu.RenderPass pass,
     DrawPlan d,
     _DrawSetup setup,
@@ -401,6 +416,9 @@ extension RunnerWarm on FrameRunner {
         pass.setColorBlendEquation(e, colorAttachmentIndex: i);
       }
     }
+    if (_Warm.bindsAll && !_warmBinds(pass, d, setup, pulledForm)) {
+      return false;
+    }
     // With counts of zero the GPU draws nothing and reads no binding.
     pass.drawIndirect(
       _warm._zeroArgs ??= () {
@@ -408,6 +426,7 @@ extension RunnerWarm on FrameRunner {
         return gpu.BufferView(b, offsetInBytes: 0, lengthInBytes: 16);
       }(),
     );
+    return true;
   }
 
   /// Returns a 4 × 4 target of the formats of [shape], made once.
