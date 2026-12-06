@@ -7,9 +7,17 @@ import 'hashing.dart';
 import 'project.dart';
 import 'stamp.dart';
 
-/// The version of the cook output. A change to the form of the output
-/// raises it.
-const _cookVersion = 'shaders 1';
+/// The sources whose code shapes a cook of shaders. They hold the program
+/// forms, the records, the bundle build and the cook itself.
+const _cookSources = [
+  'package:prismarine_cook/',
+  'package:prismarine_shaders/',
+  'package:prismarine_frame/src/plan/program_forms.dart',
+];
+
+/// The hash of the code of the cook, a part of the key of every shader stamp.
+/// A change to the code of the cook makes every stamp stale.
+final String shaderCookCode = dartSourceHash(_cookSources);
 
 /// The result of [cookShaders].
 class ShaderCook {
@@ -47,9 +55,15 @@ class ShaderCookError implements Exception {
   }
 }
 
-/// Returns the key of the inputs of [entry] in [project] with [impellerc]. Two
-/// cooks with the same key make the same output.
-String shaderKey(Project project, ShaderEntry entry, String impellerc) {
+/// Returns the key of the inputs of [entry] in [project] with [impellerc]. The
+/// key covers the hash [code] of the code of the cook, [shaderCookCode] by
+/// default. Two cooks with the same key make the same output.
+String shaderKey(
+  Project project,
+  ShaderEntry entry,
+  String impellerc, {
+  String? code,
+}) {
   final metal = MetalCompiler.find();
   String identity(String? path) {
     if (path == null) return '-';
@@ -58,7 +72,7 @@ String shaderKey(Project project, ShaderEntry entry, String impellerc) {
   }
 
   return hashInputs([
-    _cookVersion,
+    'code ${code ?? shaderCookCode}',
     entry.settings,
     'impellerc ${hashFile(impellerc)}',
     'metal ${identity(metal?.metal)}',
