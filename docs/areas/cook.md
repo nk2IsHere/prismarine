@@ -12,9 +12,16 @@ another key. A failed cook leaves no stamp.
 
 | Output | Stamp | Key |
 |---|---|---|
-| A program tree | `<out>/cook.json` | the cook version, the settings of the entry, the bytes of impellerc, the path, size and time of the Metal compiler and the path and bytes of every file of the tree |
+| A program tree | `<out>/cook.json` | the code of the cook, the settings of the entry, the bytes of impellerc, the path, size and time of the Metal compiler and the path and bytes of every file of the tree |
 | A manifest | `<out>.cook.json` | the same with the manifest and the folders of its files in place of the tree |
 | An asset step | `cook-<id>.json` in its output folder | the command and the path and bytes of every file of its inputs |
+
+The code of the cook is `shaderCookCode`, the hash of the Dart sources of `prismarine_cook`, `prismarine_shaders` and
+the program forms of `prismarine_frame`, by their package path and text. A new version of prismarine that changes any
+of them cooks every program tree once, with the compiled entries from the cache where their compile did not change.
+The `prismarine` command and the build hook each hash the sources that they run. A command from a checkout of
+prismarine whose cook sources differ from those that the app resolves cooks the tree again. The next build hook then
+cooks it again too.
 
 A program tree cooks with `buildShaderBundles` of [prismarine_shaders](shaders.md) into `<out>/bundle/<backend>` and
 `programRecords` writes `<out>/records.json`. Each program is compiled as its forms (`writeProgramForms`), with its
@@ -70,5 +77,13 @@ The package is pure Dart and runs on macOS, Linux and Windows.
 
 ## Checks
 
-Run `dart test` in `packages/prismarine_cook`. The tests cover the project file, the stamps, the asset steps, the order
-of the engine locator, the search of the export and the choice of impellerc of the hook.
+Run `dart test` in `packages/prismarine_cook`. The tests cover the project file, the stamps with the code of the cook
+and the bytes of impellerc, the asset steps, the order of the engine locator, the search of the export and the choice
+of impellerc of the hook.
+
+## Open items
+
+- The key of a program tree leaves out its hidden files, its `build` folders and a file outside the tree that a program
+  includes with `..` in its path, while the cook reads them. The trees of prismarine_pbr and of a game have none.
+- The cook after a change of its code was checked by runs of `cookShaders` from Dart sources and by a kernel that runs
+  with a package config, as a build hook runs. No `flutter build` of an app has run it.

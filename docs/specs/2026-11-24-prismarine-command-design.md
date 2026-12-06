@@ -112,7 +112,7 @@ source with its includes and its `#ifdef` blocks resolved. This code moves from 
 ## Cooking
 
 A shader entry cooks when the stamp `<out>/cook.json` is missing or holds another key. The key is a SHA-256 over the
-cook version, the path and bytes of every file of the program tree, the settings of the entry, the bytes of impellerc
+hash of the cook's Dart sources, the path and bytes of every file of the program tree, the settings of the entry, the bytes of impellerc
 and the path, size and time of the Metal compiler. A cook writes the bundles and `records.json` first and the stamp
 last. A failed cook leaves no stamp. The shard cache of `prismarine_shaders` in `~/.prismarine/cache/shaders` keeps
 the shards. A cook after a change to one effect compiles only that effect's changed shards.
