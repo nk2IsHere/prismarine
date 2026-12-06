@@ -32,8 +32,8 @@ class CompiledEntry {
 /// the identity of impellerc and of the Metal compiler, which is their path,
 /// size and time. The key leaves out the entry's file name where only the
 /// length of the name reaches the compiled code (see [shape]). Entries of the
-/// same text then compile once. A Metal library is kept by the Metal source it
-/// was compiled from.
+/// same text then compile once. A Metal library is kept by the Metal source of
+/// its compile.
 class ShaderEntryCache {
   ShaderEntryCache._(this.dir, this._tools);
 
