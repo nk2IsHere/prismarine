@@ -4,6 +4,8 @@ import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
+import 'source_hash.dart';
+
 /// The compiled form of one entry text. It holds a bundle with this one
 /// shader for every backend, compiled with the file name [stem], with the
 /// uniform blocks that the compiled shader binds.
@@ -26,12 +28,12 @@ class CompiledEntry {
 /// compile.
 ///
 /// The key of an entry covers its text with every included file, its bundle
-/// spec without the file, the compile settings and the identity of impellerc
-/// and of the Metal compiler, which is their path, size and time. The key
-/// leaves out the entry's file name where only the length of the name
-/// reaches the compiled code (see [shape]). Entries of the same text then
-/// compile once. A Metal library is kept by the Metal source it was compiled
-/// from.
+/// spec without the file, the compile settings, the code of the compile and
+/// the identity of impellerc and of the Metal compiler, which is their path,
+/// size and time. The key leaves out the entry's file name where only the
+/// length of the name reaches the compiled code (see [shape]). Entries of the
+/// same text then compile once. A Metal library is kept by the Metal source it
+/// was compiled from.
 class ShaderEntryCache {
   ShaderEntryCache._(this.dir, this._tools);
 
@@ -54,9 +56,8 @@ class ShaderEntryCache {
 
     return ShaderEntryCache._(
       dir,
-      // The version of the cached contents. A change to the processing of an
-      // entry raises it.
-      'v3\n${identity(impellerc)}\n${identity(metal)}\n${jsonEncode(settings)}',
+      '$_entryCode\n${identity(impellerc)}\n${identity(metal)}\n'
+      '${jsonEncode(settings)}',
     );
   }
 
@@ -205,6 +206,15 @@ class ShaderEntryCache {
     tmp.renameSync(path);
   }
 }
+
+/// The hash of the sources that compile an entry and make its kept form. A
+/// change to one of them compiles every entry again.
+final _entryCode = dartSourceHash(const [
+  'package:prismarine_shaders/src/metal_compile.dart',
+  'package:prismarine_shaders/src/shader_bundle_cache.dart',
+  'package:prismarine_shaders/src/shader_bundle_split.dart',
+  'package:prismarine_shaders/src/shader_entry_compile.dart',
+]);
 
 final _letter = RegExp('[A-Za-z]');
 final _include = RegExp(r'#include "([^"]+)"');
