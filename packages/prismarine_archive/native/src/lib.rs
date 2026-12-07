@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
 pub use archive::{Archive, EntryInfo};
-pub use writer::{Job, Writer};
+pub use writer::{Job, Mode, Writer};
 
 thread_local! {
     static ERROR: RefCell<String> = const { RefCell::new(String::new()) };
@@ -474,8 +474,10 @@ pub unsafe extern "C" fn prismarine_archive_read_many(
 }
 
 /// Starts a new archive at the UTF-8 path, written to `<path>.new` until it
-/// finishes. An ordered writer writes its entries at the end in the order
-/// they were added, on `threads` threads. Returns its handle, or 0.
+/// finishes. `mode` 0 streams each entry as it comes. 1 writes the entries
+/// at the end in the order they were added, on `threads` threads. 2 queues
+/// them for `threads` threads that append them in that order as they come.
+/// Returns its handle, or 0.
 ///
 /// # Safety
 /// `path` points to `len` readable bytes.
@@ -484,12 +486,12 @@ pub unsafe extern "C" fn prismarine_archive_writer_new(
     path: *const u8,
     len: usize,
     level: i32,
-    ordered: u8,
+    mode: u8,
     threads: u32,
 ) -> u64 {
     // SAFETY: the caller's contract.
     let w = unsafe { text(path, len) }
-        .and_then(|p| Writer::new(p, level as i64, ordered != 0, threads as usize));
+        .and_then(|p| Writer::new(p, level as i64, Mode::of(mode), threads as usize));
     match w {
         Ok(w) => with_registry(|r| {
             r.next += 1;

@@ -412,9 +412,12 @@ final class Archive {
 /// [finish]. A streaming writer compresses each entry on the calling thread
 /// and appends it at once. Isolates may add to it side by side by its
 /// [handle]. An ordered writer writes its entries at [finish] in the order
-/// they were added, compressed on [threads] threads. An entry is compressed
-/// with zstd at [level] and stored when asked or when zstd saves less than a
-/// tenth.
+/// they were added, compressed on [threads] threads. A queued writer hands
+/// each entry to [threads] threads, which append the entries in the order
+/// they were added while the caller goes on. It holds the caller back while
+/// two entries a thread wait, and a failure of an entry is thrown by a later
+/// add or by [finish]. An entry is compressed with zstd at [level] and stored
+/// when asked or when zstd saves less than a tenth.
 final class ArchiveWriter {
   ArchiveWriter._(this.path, this.handle);
 
@@ -423,15 +426,21 @@ final class ArchiveWriter {
     String path, {
     int level = 9,
     bool ordered = false,
+    bool queued = false,
     int? threads,
   }) {
+    assert(!(ordered && queued), 'a writer is ordered or queued');
     final h = _with(
       utf8.encode(path),
       (p, n) => writerNew(
         p,
         n,
         level,
-        ordered ? 1 : 0,
+        ordered
+            ? 1
+            : queued
+            ? 2
+            : 0,
         threads ?? Platform.numberOfProcessors,
       ),
     );

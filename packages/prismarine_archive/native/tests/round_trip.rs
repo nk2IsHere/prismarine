@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use prismarine_archive::{archive, close, open, Job, Writer};
+use prismarine_archive::{archive, close, open, Job, Mode, Writer};
 
 fn scratch(name: &str) -> String {
     let d = std::env::temp_dir().join(format!("prismarine_archive_{}_{name}", std::process::id()));
@@ -41,7 +41,7 @@ fn bytes(name: &str, data: Vec<u8>, store: bool) -> Job {
 fn writes_and_reads_entries() {
     let d = scratch("rw");
     let out = format!("{d}/a.zip");
-    let w = Writer::new(&out, 9, false, 1).unwrap();
+    let w = Writer::new(&out, 9, Mode::Streaming, 1).unwrap();
     w.add(bytes("records/Big.json", text(300_000), false))
         .unwrap();
     w.add(bytes("audio/x.ogg", text(5_000), true)).unwrap();
@@ -95,7 +95,7 @@ fn writes_and_reads_entries() {
 fn copies_entries_raw_in_order() {
     let d = scratch("copy");
     let src = format!("{d}/src.zip");
-    let w = Writer::new(&src, 3, false, 1).unwrap();
+    let w = Writer::new(&src, 3, Mode::Streaming, 1).unwrap();
     for k in 0..20 {
         w.add(bytes(&format!("f{k:02}.txt"), text(10_000 + k), false))
             .unwrap();
@@ -105,7 +105,7 @@ fn copies_entries_raw_in_order() {
 
     std::fs::write(format!("{d}/loose.txt"), text(777)).unwrap();
     let out = format!("{d}/out.zip");
-    let w = Writer::new(&out, 9, true, 4).unwrap();
+    let w = Writer::new(&out, 9, Mode::Ordered, 4).unwrap();
     for k in (0..20).rev() {
         w.add(Job::Copy {
             from: Arc::clone(&from),
@@ -145,7 +145,7 @@ fn copies_entries_raw_in_order() {
 fn holds_more_entries_than_zip32() {
     let d = scratch("many");
     let out = format!("{d}/many.zip");
-    let w = Writer::new(&out, 1, false, 1).unwrap();
+    let w = Writer::new(&out, 1, Mode::Streaming, 1).unwrap();
     for k in 0..70_000 {
         w.add(bytes(
             &format!("d{}/f{k}.txt", k % 97),
@@ -175,7 +175,7 @@ fn big_dir() -> String {
 fn large_index() {
     let d = big_dir();
     let out = format!("{d}/index.zip");
-    let w = Writer::new(&out, 1, false, 1).unwrap();
+    let w = Writer::new(&out, 1, Mode::Streaming, 1).unwrap();
     for k in 0..196_004 {
         let name = format!("animations/sk_villager_male/clip_{k:07}_ending.glb");
         w.add(bytes(&name, vec![1; 40], true)).unwrap();
@@ -192,7 +192,7 @@ fn large_index() {
 #[ignore]
 fn large_offsets() {
     let out = format!("{}/big.zip", big_dir());
-    let w = Writer::new(&out, 1, false, 1).unwrap();
+    let w = Writer::new(&out, 1, Mode::Streaming, 1).unwrap();
     let chunk = vec![7u8; 1 << 30];
     for k in 0..5 {
         w.add(bytes(&format!("part{k}"), chunk.clone(), true))
@@ -232,7 +232,7 @@ fn listed(rec: &[u8]) -> Vec<(u32, String)> {
 fn lists_folders_without_case() {
     let d = scratch("list");
     let out = format!("{d}/a.zip");
-    let w = Writer::new(&out, 9, false, 1).unwrap();
+    let w = Writer::new(&out, 9, Mode::Streaming, 1).unwrap();
     for n in [
         "top.txt",
         "Meshes/a.glb",
@@ -265,4 +265,27 @@ fn lists_folders_without_case() {
     assert!(a.list("nothing").is_none());
     close(h);
     std::fs::remove_dir_all(d).unwrap();
+}
+
+#[test]
+fn queued_writes_the_bytes_of_streamed_in_the_order_of_adding() {
+    let d = scratch("queued");
+    let write = |path: &str, mode: Mode| {
+        let w = Writer::new(path, 9, mode, 3).unwrap();
+        for k in 0..60 {
+            let data = if k % 3 == 0 {
+                noise(5_000 + k)
+            } else {
+                text(5_000 + 13 * k)
+            };
+            w.add(bytes(&format!("e{k:02}.bin"), data, k % 7 == 0))
+                .unwrap();
+        }
+        assert!(w.add(bytes("E00.BIN", text(1), false)).is_err());
+        w.finish().unwrap();
+        std::fs::read(path).unwrap()
+    };
+    let streamed = write(&format!("{d}/streamed.zip"), Mode::Streaming);
+    let queued = write(&format!("{d}/queued.zip"), Mode::Queued);
+    assert_eq!(queued, streamed);
 }

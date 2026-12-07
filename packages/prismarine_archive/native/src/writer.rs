@@ -4,13 +4,16 @@
 //! A streaming writer compresses each entry on the thread that adds it and
 //! appends it at once. Isolates that add entries side by side compress in
 //! parallel. An ordered writer keeps the entries and writes them at the end
-//! in the order they were added, compressed on a pool of threads.
+//! in the order they were added, compressed on a pool of threads. A queued
+//! writer hands each entry to a pool of threads as it comes and appends the
+//! entries in the order they were added, while the caller goes on.
 
 use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufWriter, Write};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
 
 use zip::write::{FullFileOptions, SimpleFileOptions};
 use zip::{CompressionMethod, ExtraField, PreparedZipFile, ZipWriter};
@@ -49,34 +52,124 @@ struct State {
     zip: Option<ZipWriter<BufWriter<File>>>,
     names: HashSet<String>,
     jobs: Vec<Job>,
+    /// A queued writer's entries compressed ahead of the next to append, by
+    /// their place in the order of adding.
+    ready: BTreeMap<usize, Result<Prepared, String>>,
+    /// A queued writer's count of entries appended.
+    appended: usize,
+    /// A queued writer's first failure, which every later call returns.
+    failed: Option<String>,
+}
+
+/// How a writer compresses and appends its entries.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Mode {
+    Streaming,
+    Ordered,
+    Queued,
+}
+
+impl Mode {
+    pub fn of(code: u8) -> Mode {
+        match code {
+            1 => Mode::Ordered,
+            2 => Mode::Queued,
+            _ => Mode::Streaming,
+        }
+    }
+}
+
+/// The threads of a queued writer and the channel that feeds them.
+struct Queue {
+    tx: Mutex<Option<mpsc::SyncSender<(usize, Job)>>>,
+    threads: Mutex<Vec<JoinHandle<()>>>,
+    next: AtomicUsize,
 }
 
 pub struct Writer {
     out: String,
     tmp: String,
     level: i64,
-    ordered: bool,
+    mode: Mode,
     threads: usize,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
+    queue: Option<Queue>,
 }
 
 impl Writer {
-    pub fn new(out: &str, level: i64, ordered: bool, threads: usize) -> Result<Writer, String> {
+    pub fn new(out: &str, level: i64, mode: Mode, threads: usize) -> Result<Writer, String> {
         let tmp = format!("{out}.new");
         let f = File::create(&tmp).map_err(|e| format!("{tmp}: {e}"))?;
         let zip = ZipWriter::new(BufWriter::with_capacity(1 << 20, f)).set_auto_large_file();
+        let threads = threads.max(1);
+        let state = Arc::new(Mutex::new(State {
+            zip: Some(zip),
+            names: HashSet::new(),
+            jobs: Vec::new(),
+            ready: BTreeMap::new(),
+            appended: 0,
+            failed: None,
+        }));
+        let queue = (mode == Mode::Queued).then(|| Self::start_queue(&state, level, threads));
         Ok(Writer {
             out: out.to_string(),
             tmp,
             level,
-            ordered,
-            threads: threads.max(1),
-            state: Mutex::new(State {
-                zip: Some(zip),
-                names: HashSet::new(),
-                jobs: Vec::new(),
-            }),
+            mode,
+            threads,
+            state,
+            queue,
         })
+    }
+
+    /// Starts the threads of a queued writer. Each compresses the entries it
+    /// takes and appends every entry that is ready in the order of adding.
+    /// The channel holds at most two entries a thread, which holds the
+    /// caller back while the threads are behind.
+    fn start_queue(state: &Arc<Mutex<State>>, level: i64, threads: usize) -> Queue {
+        let (tx, rx) = mpsc::sync_channel::<(usize, Job)>(2 * threads);
+        let rx = Arc::new(Mutex::new(rx));
+        let handles = (0..threads)
+            .map(|_| {
+                let (rx, state) = (rx.clone(), state.clone());
+                std::thread::spawn(move || loop {
+                    let next = rx.lock().unwrap_or_else(|e| e.into_inner()).recv();
+                    let Ok((k, job)) = next else { return };
+                    let p = prepare(job, level);
+                    let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                    s.ready.insert(k, p);
+                    loop {
+                        let at = s.appended;
+                        let Some(p) = s.ready.remove(&at) else { break };
+                        s.appended += 1;
+                        if s.failed.is_some() {
+                            continue;
+                        }
+                        let r = match s.zip.as_mut() {
+                            Some(zip) => p.and_then(|p| append(zip, p)),
+                            None => Err("the writer is finished".to_string()),
+                        };
+                        if let Err(e) = r {
+                            s.failed = Some(e);
+                        }
+                    }
+                })
+            })
+            .collect();
+        Queue {
+            tx: Mutex::new(Some(tx)),
+            threads: Mutex::new(handles),
+            next: AtomicUsize::new(0),
+        }
+    }
+
+    /// Ends the threads of a queued writer once they appended every entry.
+    fn drain(&self) {
+        let Some(q) = &self.queue else { return };
+        drop(q.tx.lock().unwrap_or_else(|e| e.into_inner()).take());
+        for h in std::mem::take(&mut *q.threads.lock().unwrap_or_else(|e| e.into_inner())) {
+            let _ = h.join();
+        }
     }
 
     fn name_of(job: &Job) -> String {
@@ -96,14 +189,32 @@ impl Writer {
                 self.out
             ));
         }
-        if self.ordered {
-            self.lock().jobs.push(job);
-            return Ok(());
+        match self.mode {
+            Mode::Ordered => {
+                self.lock().jobs.push(job);
+                return Ok(());
+            }
+            Mode::Queued => return self.enqueue(job),
+            Mode::Streaming => {}
         }
         let p = prepare(job, self.level)?;
         let mut s = self.lock();
         let zip = s.zip.as_mut().ok_or("the writer is finished")?;
         append(zip, p).map_err(|e| format!("{}: {name}: {e}", self.out))
+    }
+
+    /// Hands [job] to a queued writer's threads, after its first failure
+    /// that failure.
+    fn enqueue(&self, job: Job) -> Result<(), String> {
+        if let Some(e) = &self.lock().failed {
+            return Err(format!("{}: {e}", self.out));
+        }
+        let q = self.queue.as_ref().ok_or("the writer has no queue")?;
+        let k = q.next.fetch_add(1, Ordering::SeqCst);
+        let tx = q.tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        tx.ok_or("the writer is finished")?
+            .send((k, job))
+            .map_err(|_| "the writer's threads have ended".to_string())
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -113,6 +224,19 @@ impl Writer {
     /// Writes what is left and the central directory, then renames the archive
     /// over its final path.
     pub fn finish(&self) -> Result<(), String> {
+        self.drain();
+        let lost = self
+            .queue
+            .as_ref()
+            .map_or(0, |q| q.next.load(Ordering::SeqCst))
+            - self.lock().appended;
+        let failed = self.lock().failed.take();
+        if let Some(e) = failed.or_else(|| {
+            (self.queue.is_some() && lost != 0).then(|| format!("{lost} entries were not written"))
+        }) {
+            self.abort();
+            return Err(format!("{}: {e}", self.out));
+        }
         let (mut zip, jobs) = {
             let mut s = self.lock();
             let zip = s.zip.take().ok_or("the writer is finished")?;
@@ -135,6 +259,7 @@ impl Writer {
 
     /// Drops the archive written so far.
     pub fn abort(&self) {
+        self.drain();
         self.lock().zip = None;
         let _ = std::fs::remove_file(&self.tmp);
     }

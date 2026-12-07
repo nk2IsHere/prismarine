@@ -122,6 +122,37 @@ void main() {
     expect(a.read(1), _text(5000));
   });
 
+  test('a queued writer writes the entries of a streaming one in order', () {
+    final src = '${dir.path}/src.zip';
+    ArchiveWriter(src)
+      ..addBytes('c.txt', _text(7000), time: 1764676800)
+      ..finish();
+    final from = Archive.open(src);
+    addTearDown(from.close);
+    void fill(ArchiveWriter w) {
+      for (var i = 0; i < 200; i++) {
+        w.addBytes('e$i.txt', _text(1000 + 37 * i), time: 1764676800 + i);
+      }
+      File('${dir.path}/f.txt').writeAsBytesSync(_text(3000));
+      w.addFile('f.txt', '${dir.path}/f.txt');
+      w.copy(from, 0);
+      w.addBytes('s.txt', _text(500), time: 0, store: true);
+    }
+
+    final streamed = '${dir.path}/streamed.zip', queued = '${dir.path}/q.zip';
+    final s = ArchiveWriter(streamed);
+    fill(s);
+    s.finish();
+    final q = ArchiveWriter(queued, queued: true, threads: 3);
+    fill(q);
+    expect(
+      () => q.addBytes('E0.TXT', [1], time: 0),
+      throwsA(isA<ArchiveException>()),
+    );
+    q.finish();
+    expect(File(queued).readAsBytesSync(), File(streamed).readAsBytesSync());
+  });
+
   test('isolates of the process share an open archive', () async {
     final out = '${dir.path}/a.zip';
     ArchiveWriter(out)
