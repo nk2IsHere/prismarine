@@ -142,3 +142,11 @@ Each variable also reads its `MCSM_` form when the `PRISMARINE_` form is not set
 - `cargo run --release --example parity -- <dir>` replays a parity session of the engine.
 - `cargo +nightly miri test` in the same directory runs the unit tests that call no C.
 - `cargo clippy --all-targets` denies an undocumented `unsafe` block and the maths of the platform.
+
+## Open items
+
+- The callback of a PulseAudio stream runs on the reactor thread of the PulseAudio client at normal priority. Under ALSA
+  cpal raises the thread of the device to real-time priority.
+- The requests of the PulseAudio client have no time limit. A server that stops answering without closing its socket
+  blocks the watcher of a device and the drop of the device.
+- PulseAudio output is checked on PipeWire's pulse server only, not on PulseAudio itself.
