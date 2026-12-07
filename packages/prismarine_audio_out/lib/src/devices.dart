@@ -74,6 +74,7 @@ final class AudioOpened {
     required this.format,
     required this.missing,
     required this.follows,
+    this.foreign = false,
     required this.error,
   });
 
@@ -86,6 +87,7 @@ final class AudioOpened {
     },
     missing: j['missing']! as bool,
     follows: j['follows']! as bool,
+    foreign: j['foreign'] == true,
     error: j['error']! as String,
   );
 
@@ -97,6 +99,10 @@ final class AudioOpened {
 
   /// The device plays the system default and follows it when it changes.
   final bool follows;
+
+  /// The chosen id belongs to another audio system, such as an ALSA id
+  /// where PulseAudio plays, and the system default plays.
+  final bool foreign;
 
   /// The error of the last open that failed, empty when the device opened.
   final String error;

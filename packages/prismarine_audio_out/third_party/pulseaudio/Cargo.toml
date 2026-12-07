@@ -1,0 +1,31 @@
+# pulseaudio 0.3.2 of crates.io with the patch of ../README.md. The manifest
+# keeps the crate's dependencies and leaves out its tests, examples and
+# workspace.
+[package]
+name = "pulseaudio"
+description = "A native rust implementation of the PulseAudio protocol."
+repository = "https://github.com/colinmarc/pulseaudio-rs"
+edition = "2024"
+version = "0.3.2"
+authors = ["Colin Marc <hi@colinmarc.com>"]
+license = "MIT"
+autoexamples = false
+autotests = false
+autobenches = false
+
+[lib]
+test = false
+doctest = false
+
+[dependencies]
+bitflags = "2"
+byteorder = "1"
+enum-primitive-derive = "0.3"
+futures = "0.3"
+log = "0.4"
+mio = { version = "1", features = ["os-ext", "os-poll", "net"] }
+num-traits = "0.2"
+thiserror = "1"
+
+[features]
+_integration-tests = []

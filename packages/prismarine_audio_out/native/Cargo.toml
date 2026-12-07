@@ -25,7 +25,7 @@ crossbeam-utils = "0.8"
 # tap of the engine, through a wait-free single-producer single-consumer
 # ring.
 rtrb = "0.3"
-# The output device on every desktop platform (CoreAudio, WASAPI, ALSA).
+# The output device on every desktop platform (CoreAudio, WASAPI, PulseAudio, ALSA).
 cpal = "0.18"
 # The sample rate converter from the 48 kHz mix to a device of another rate,
 # its FFT resampler at a fixed ratio. It does not allocate while it runs.
@@ -44,10 +44,18 @@ libc = "0.2"
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
 
-# Linux: the device's thread at real-time priority, as CoreAudio's and
-# WASAPI's are.
+# Linux: the device's thread at real-time priority under ALSA, as
+# CoreAudio's and WASAPI's are, and the PulseAudio host, a client of the
+# protocol in pure Rust without libpulse.
 [target.'cfg(target_os = "linux")'.dependencies]
-cpal = { version = "0.18", features = ["realtime"] }
+cpal = { version = "0.18", features = ["realtime", "pulseaudio"] }
+
+# The PulseAudio protocol client of cpal's `pulseaudio` feature, with the
+# patch of third_party/README.md. Without it a sink that offers TrueHD or
+# DTS-HD passthrough, such as an HDMI output under PipeWire, fails the whole
+# list of sinks.
+[patch.crates-io]
+pulseaudio = { path = "../third_party/pulseaudio" }
 
 [build-dependencies]
 cc = "1"

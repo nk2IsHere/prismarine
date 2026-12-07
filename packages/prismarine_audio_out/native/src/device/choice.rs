@@ -6,8 +6,9 @@ use std::fmt::Write;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 
-use cpal::traits::{DeviceTrait, HostTrait};
+use cpal::traits::DeviceTrait;
 
+use super::host::{self, Host};
 use super::negotiate::{layouts, Format, Layout, Range};
 
 /// The device and layout that the player chose. No device is the system
@@ -59,6 +60,9 @@ pub struct Opened {
     pub missing: bool,
     /// The system default plays and the device follows it.
     pub follows: bool,
+    /// The chosen id is not one of the host, such as an ALSA id under
+    /// PulseAudio, and the system default plays.
+    pub foreign: bool,
     /// The error of the last open that failed, empty after one that opened.
     pub error: String,
 }
@@ -98,19 +102,8 @@ fn short_name(d: &cpal::Device, name: &str) -> String {
     }
 }
 
-/// Returns the id of the system default output.
-pub fn default_id(host: &cpal::Host) -> Option<String> {
-    host.default_output_device().as_ref().and_then(id_of)
-}
-
-/// Returns the output device with [id].
-pub fn find(host: &cpal::Host, id: &str) -> Option<cpal::Device> {
-    let parsed: cpal::DeviceId = id.parse().ok()?;
-    host.device_by_id(&parsed)
-}
-
 /// Returns the default format and the supported configs of a device.
-pub fn formats(d: &cpal::Device) -> Option<(Format, Vec<Range>)> {
+pub fn formats(d: &cpal::Device) -> Option<Formats> {
     let c = d.default_output_config().ok()?;
     let default = Format {
         channels: c.channels(),
@@ -152,39 +145,56 @@ fn json_format(out: &mut String, f: Option<Format>) {
     }
 }
 
-/// Lists the output devices of the default host as a JSON array. Each has
-/// its id, name, short name, whether it is the system default, its default
-/// format and the channels of the layouts that it opens.
+/// The default format and supported configs of the default device of a
+/// host of [Host::default_only], read once. Each read opens the device.
+static DEFAULT_FORMATS: Mutex<Option<Option<Formats>>> = Mutex::new(None);
+
+/// The default format and the supported configs of a device.
+type Formats = (Format, Vec<Range>);
+
+fn formats_of(h: &Host, d: &cpal::Device) -> Option<Formats> {
+    if !h.default_only() {
+        return formats(d);
+    }
+    DEFAULT_FORMATS
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(|| formats(d))
+        .clone()
+}
+
+/// Lists the output devices of the host as a JSON array. Each has its id,
+/// name, short name, whether it is the system default, its default format
+/// and the channels of the layouts that it opens. The list opens no device
+/// except the default device of a host of [Host::default_only], once.
 pub fn list_json() -> String {
-    let host = cpal::default_host();
-    let default = default_id(&host);
+    let h = host::get();
+    let default = h.default_id();
     let mut out = String::from("[");
-    if let Ok(devices) = host.output_devices() {
-        for d in devices {
-            let Some(id) = id_of(&d) else { continue };
-            let name = name_of(&d);
-            let (format, chans) = match formats(&d) {
-                Some((f, r)) => (Some(f), layouts(f, &r, ANY_CHANNELS)),
-                None => (None, Vec::new()),
-            };
-            if out.len() > 1 {
-                out.push(',');
-            }
-            out.push_str("{\"id\":");
-            json_str(&mut out, &id);
-            out.push_str(",\"name\":");
-            json_str(&mut out, &name);
-            out.push_str(",\"short\":");
-            json_str(&mut out, &short_name(&d, &name));
-            let _ = write!(
-                out,
-                ",\"default\":{}",
-                default.as_deref() == Some(id.as_str())
-            );
-            out.push_str(",\"format\":");
-            json_format(&mut out, format);
-            let _ = write!(out, ",\"layouts\":{chans:?}}}");
+    for d in h.outputs() {
+        let Some(id) = id_of(&d) else { continue };
+        let name = name_of(&d);
+        let (format, chans) = match formats_of(&h, &d) {
+            Some((f, r)) => (Some(f), layouts(f, &r, ANY_CHANNELS)),
+            None => (None, Vec::new()),
+        };
+        if out.len() > 1 {
+            out.push(',');
         }
+        out.push_str("{\"id\":");
+        json_str(&mut out, &id);
+        out.push_str(",\"name\":");
+        json_str(&mut out, &name);
+        out.push_str(",\"short\":");
+        json_str(&mut out, &short_name(&d, &name));
+        let _ = write!(
+            out,
+            ",\"default\":{}",
+            default.as_deref() == Some(id.as_str())
+        );
+        out.push_str(",\"format\":");
+        json_format(&mut out, format);
+        let _ = write!(out, ",\"layouts\":{chans:?}}}");
     }
     out.push(']');
     out
@@ -201,7 +211,11 @@ pub fn opened_json() -> String {
     json_str(&mut out, &o.name);
     out.push_str(",\"format\":");
     json_format(&mut out, o.format);
-    let _ = write!(out, ",\"missing\":{},\"follows\":{}", o.missing, o.follows);
+    let _ = write!(
+        out,
+        ",\"missing\":{},\"follows\":{},\"foreign\":{}",
+        o.missing, o.follows, o.foreign
+    );
     out.push_str(",\"error\":");
     json_str(&mut out, &o.error);
     out.push('}');

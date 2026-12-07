@@ -1,10 +1,10 @@
 //! The output device through `cpal`, CoreAudio on macOS, WASAPI on Windows
-//! and ALSA on Linux, rendering inside its callback. It is the device that
-//! the player chose ([choice]) or the system default. It opens in the
-//! default config of the device, or in the layout that the player chose
-//! ([negotiate]), and converts the 48 kHz stereo float32 mix to that format
-//! ([convert]). On a 48 kHz stereo float32 device the mix reaches the device
-//! unchanged.
+//! and PulseAudio or ALSA on Linux ([host]), rendering inside its callback.
+//! It is the device that the player chose ([choice]) or the system default.
+//! It opens in the default config of the device, or in the layout that the
+//! player chose ([negotiate]), and converts the 48 kHz stereo float32 mix to
+//! that format ([convert]). On a 48 kHz stereo float32 device the mix
+//! reaches the device unchanged.
 //!
 //! A thread of the device watches for a change of the choice, a lost device
 //! and, while it plays on the system default, a change of the default. It
@@ -21,6 +21,7 @@
 
 pub mod choice;
 pub mod convert;
+pub mod host;
 pub mod negotiate;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -33,6 +34,7 @@ use cpal::{BufferSize, SampleFormat, StreamConfig, SupportedBufferSize};
 
 use choice::{Opened, ANY_CHANNELS, GENERATION, UPMIX};
 use convert::{Mapper, OutSample, Source, MIX_RATE};
+use host::Host;
 use negotiate::{negotiate, Format};
 
 /// The source that fills the buffers of the device, on the thread of the
@@ -373,20 +375,36 @@ fn build(
 }
 
 /// Opens the chosen device, or the system default when none is chosen or
-/// the chosen one is missing, and starts its stream.
+/// the chosen one is missing, and starts its stream. On Linux an open that
+/// fails connects to the sound server again and tries once more.
 fn open(ctl: &Ctl) -> Result<(Live, Opened), StartError> {
+    let h = host::get();
+    let first = open_on(ctl, &h);
+    if cfg!(target_os = "linux") && first.is_err() {
+        host::forget(&h);
+        return open_on(ctl, &host::get());
+    }
+    first
+}
+
+fn open_on(ctl: &Ctl, h: &Host) -> Result<(Live, Opened), StartError> {
     let c = choice::choice();
-    let host = cpal::default_host();
-    let chosen = c.device.as_deref().and_then(|id| choice::find(&host, id));
-    let missing = c.device.is_some() && chosen.is_none();
+    let wanted = c.device.as_deref().filter(|id| !h.foreign(id));
+    let chosen = wanted.and_then(|id| h.find(id));
+    let missing = wanted.is_some() && chosen.is_none();
     let device = match chosen {
         Some(d) => d,
-        None => host
+        None => h
+            .cpal
             .default_output_device()
             .ok_or_else(|| fail(-1, "no default output device"))?,
     };
-    let (default, supported) =
+    let (mut default, supported) =
         choice::formats(&device).ok_or_else(|| fail(-2, "the output device gives no config"))?;
+    if h.converts() {
+        default.rate = MIX_RATE;
+        default.sample = SampleFormat::F32;
+    }
     let fmt = negotiate(default, &supported, c.layout, ANY_CHANNELS);
     // The buffer as asked when the range of the device holds it, else the
     // own buffer of the device. The render takes any length.
@@ -429,7 +447,8 @@ fn open(ctl: &Ctl) -> Result<(Live, Opened), StartError> {
         name: choice::name_of(&device),
         format: Some(fmt),
         missing,
-        follows: c.device.is_none() || missing,
+        follows: wanted.is_none() || missing,
+        foreign: c.device.is_some() && wanted.is_none(),
         error: String::new(),
     };
     Ok((Live { stream, gate }, opened))
@@ -462,7 +481,6 @@ fn reopen(ctl: &Ctl) -> bool {
 /// Watches the choice, the device and the system default for [ctl] until
 /// the device is dropped.
 fn watch(ctl: Arc<Ctl>, mut gen: u64) {
-    let host = cpal::default_host();
     let (mut polls, mut retry) = (0u32, false);
     while ctl.run.load(Ordering::Acquire) {
         std::thread::park_timeout(POLL);
@@ -478,12 +496,12 @@ fn watch(ctl: Arc<Ctl>, mut gen: u64) {
             (o.follows, o.missing, o.id.clone())
         };
         if !again && follows {
-            again = choice::default_id(&host).is_some_and(|d| d != id);
+            again = host::get().default_id().is_some_and(|d| d != id);
         }
         if !again && missing && slow {
             again = choice::choice()
                 .device
-                .is_some_and(|want| choice::find(&host, &want).is_some());
+                .is_some_and(|want| host::get().find(&want).is_some());
         }
         if again {
             gen = now;
