@@ -6,9 +6,8 @@
 //! that format ([convert]). On a 48 kHz stereo float32 device the mix
 //! reaches the device unchanged.
 //!
-//! A thread of the device watches for a change of the choice, a lost device,
-//! a device that the sound server removed or added again ([Host::index])
-//! and, while it plays on the system default, a change of the default. It
+//! A thread of the device watches for a change of the choice, a lost or
+//! replaced device and, on the system default, a change of the default. It
 //! then fades the stream out, opens the device again and fades in. The
 //! [Render] moves from stream to stream. The callback of the stream is the
 //! only place that reaches it while a stream runs.
