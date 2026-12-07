@@ -282,6 +282,22 @@ fn queued_writes_the_bytes_of_streamed_in_the_order_of_adding() {
                 .unwrap();
         }
         assert!(w.add(bytes("E00.BIN", text(1), false)).is_err());
+        // A file deleted once it was added goes in whole.
+        let loose = format!("{path}.loose");
+        std::fs::write(&loose, text(9_000)).unwrap();
+        let at = std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_764_676_800);
+        std::fs::File::options()
+            .write(true)
+            .open(&loose)
+            .and_then(|f| f.set_modified(at))
+            .unwrap();
+        w.add(Job::File {
+            name: "loose.txt".into(),
+            path: loose.clone(),
+            store: false,
+        })
+        .unwrap();
+        std::fs::remove_file(&loose).unwrap();
         w.finish().unwrap();
         std::fs::read(path).unwrap()
     };

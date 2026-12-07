@@ -204,11 +204,24 @@ impl Writer {
     }
 
     /// Hands [job] to a queued writer's threads, after its first failure
-    /// that failure.
+    /// that failure. A file is read here, as the caller may change or delete
+    /// it once the call returns.
     fn enqueue(&self, job: Job) -> Result<(), String> {
         if let Some(e) = &self.lock().failed {
             return Err(format!("{}: {e}", self.out));
         }
+        let job = match job {
+            Job::File { name, path, store } => {
+                let (data, time) = read_file(&path)?;
+                Job::Bytes {
+                    name,
+                    data,
+                    time,
+                    store,
+                }
+            }
+            other => other,
+        };
         let q = self.queue.as_ref().ok_or("the writer has no queue")?;
         let k = q.next.fetch_add(1, Ordering::SeqCst);
         let tx = q.tx.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -365,12 +378,7 @@ fn prepare(job: Job, level: i64) -> Result<Prepared, String> {
             store,
         } => (name, data, time, store),
         Job::File { name, path, store } => {
-            let data = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
-            let time = std::fs::metadata(&path)
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs() as i64);
+            let (data, time) = read_file(&path)?;
             (name, data, time, store)
         }
     };
@@ -386,6 +394,17 @@ fn prepare(job: Job, level: i64) -> Result<Prepared, String> {
     Ok(Prepared::Zip(
         PreparedZipFile::from_data(&name, o, &data).map_err(e)?,
     ))
+}
+
+/// The bytes of the file at [path] and its time in seconds since 1970.
+fn read_file(path: &str) -> Result<(Vec<u8>, i64), String> {
+    let data = std::fs::read(path).map_err(|e| format!("{path}: {e}"))?;
+    let time = std::fs::metadata(path)
+        .and_then(|m| m.modified())
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs() as i64);
+    Ok((data, time))
 }
 
 fn append<W: Write + std::io::Seek>(zip: &mut ZipWriter<W>, p: Prepared) -> Result<(), String> {
