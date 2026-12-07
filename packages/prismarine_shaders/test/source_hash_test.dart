@@ -59,4 +59,16 @@ void main() {
       throwsStateError,
     );
   });
+
+  test('a compiled program without a package config hashes its own file', () {
+    final a = dartSourceHash([
+      'package:prismarine_shaders/',
+    ], packageConfig: () => null);
+    expect(a, matches(RegExp(r'^[0-9a-f]{64}$')));
+    expect(
+      dartSourceHash(['package:no_such_package/'], packageConfig: () => null),
+      a,
+    );
+    expect(a, programHash());
+  });
 }

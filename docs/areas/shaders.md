@@ -73,7 +73,8 @@ With a cache folder, the compiled texts and Metal libraries stay for later build
 settings and tools have not changed is not compiled again, in another program tree too. A new impellerc, a new Xcode
 or a change to the Dart sources that compile an entry and keep it compiles every text once. These sources are
 `metal_compile.dart`, `shader_bundle_cache.dart`, `shader_bundle_split.dart` and `shader_entry_compile.dart`, hashed
-with `dartSourceHash`. You choose the folder. A folder shared by several builds on one machine saves the
+with `dartSourceHash`. A compiled program, such as a release's tool, has no sources to hash; its own executable stands
+for them (`programHash`). You choose the folder. A folder shared by several builds on one machine saves the
 most time.
 
 ## Command line

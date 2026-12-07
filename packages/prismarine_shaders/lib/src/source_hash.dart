@@ -6,18 +6,21 @@ import 'dart:typed_data';
 import 'package:crypto/crypto.dart';
 
 /// Returns the SHA-256 in hex of the Dart sources at [uris], each of the form
-/// `package:<package>/<path>`. A path that ends in `/` stands for every
-/// `.dart` file in that folder and its subfolders.
+/// `package:<package>/<path>`; a path that ends in `/` stands for every
+/// `.dart` file under that folder. The hash covers each file's package URI
+/// and text with Windows line ends read as `\n`, so copies in other folders
+/// give the same hash. [resolve] maps a package URI to a file URI.
 ///
-/// The hash covers the package URI and the text of each file, with Windows
-/// line ends read as `\n`. Two copies of the same sources in other folders
-/// give the same hash. [resolve] maps a package URI to a file URI, by default
-/// with the package config of the running program. Throws a [StateError] when
-/// a URI does not resolve, as in a program compiled without a package config.
+/// A compiled program, such as a release's tool, has no package config
+/// ([packageConfig] gives null) and no sources: its code is in its own file,
+/// whose hash it returns ([programHash]). Throws a [StateError] when a URI
+/// does not resolve in a program that has a package config.
 String dartSourceHash(
   Iterable<String> uris, {
   Uri? Function(Uri uri) resolve = Isolate.resolvePackageUriSync,
+  Uri? Function() packageConfig = _packageConfig,
 }) {
+  if (packageConfig() == null) return programHash();
   final files = <(String, File)>[];
   for (final u in uris) {
     final at = resolve(Uri.parse(u));
@@ -47,6 +50,20 @@ String dartSourceHash(
   }
   return sha256.convert(b.takeBytes()).toString();
 }
+
+Uri? _packageConfig() => Isolate.packageConfigSync;
+
+String? _program;
+
+/// The SHA-256 in hex of the running program's own file: its executable when
+/// compiled, else the script or snapshot that it runs. Read once a process.
+String programHash() => _program ??= () {
+  final script = Platform.script;
+  final file = script.isScheme('file') && File.fromUri(script).existsSync()
+      ? File.fromUri(script)
+      : File(Platform.resolvedExecutable);
+  return sha256.convert(file.readAsBytesSync()).toString();
+}();
 
 /// Returns the path of [file] inside [dir] with `/` between its parts.
 String _inside(String file, String dir) {
