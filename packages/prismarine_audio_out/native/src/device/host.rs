@@ -83,10 +83,10 @@ impl Host {
             .map(|i| i.to_string())
     }
 
-    /// Returns true when [id] is the id of another host, such as an ALSA
-    /// id that an earlier version saved where PulseAudio now plays, or an
-    /// ALSA device other than the default where ALSA offers the default
-    /// alone. The system default then plays.
+    /// Returns true when [id] is the id of another host, such as a saved
+    /// ALSA id where PulseAudio plays, or an ALSA device other than the
+    /// default where ALSA offers the default alone. The system default then
+    /// plays.
     pub fn foreign(&self, id: &str) -> bool {
         let default = if self.default_only() {
             self.default_id()
