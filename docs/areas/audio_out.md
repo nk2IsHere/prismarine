@@ -38,14 +38,26 @@ in the callback of the device. Any isolate reaches a stream by its address. Its 
 device has taken. A paused stream takes nothing, a muted one plays silence and a ring that runs dry plays silence until
 50 ms are queued again. The output fades in and out over 10 ms.
 
-`AudioDevices.list` gives each output device with its id, its name, its name without the adapter that Windows adds,
-whether it is the system default, its default format and the layouts that it opens. `AudioDevices.choose` sets the
-device by its id, or the system default without one, and the layout as 2, 6 or 8 channels, or 0 for the layout of the
-device. The choice holds for every output of the process, and a running output fades out and opens again on a change.
-`AudioDevices.opened` gives the device that an output opened last, with its format and the error of an open that
-failed.
+The output plays through Core Audio on macOS and WASAPI on Windows. On Linux it plays through the PulseAudio protocol,
+which PipeWire's pulse server also speaks, with the pure Rust client of cpal's `pulseaudio` feature. Linux falls back
+to ALSA when no PulseAudio server answers within 2 s. ALSA then offers its default device alone. A list of every ALSA
+device would open each one and load its plugins, such as JACK and OSS. libjack takes three thread-local storage keys
+on each load and does not give them back, and a process that runs out of its 1,024 keys aborts when a new Rust thread
+starts. One host serves the whole process. An open that fails on Linux connects to the server again and tries once
+more.
 
-A device opens at the rate and in the sample format of its default config. The channels are those of the chosen
+`AudioDevices.list` gives each output device with its id, its name, its name without the adapter that Windows adds,
+whether it is the system default, its default format and the layouts that it opens. Under PulseAudio the devices are
+the sinks with their own descriptions, such as "Built-in Audio Analog Stereo", and the list opens no device. Under the
+ALSA fallback it reads the format of the default device once. `AudioDevices.choose` sets the device by its id, or the
+system default without one, and the layout as 2, 6 or 8 channels, or 0 for the layout of the device. The choice holds
+for every output of the process, and a running output fades out and opens again on a change. `AudioDevices.opened`
+gives the device that an output opened last, with its format and the error of an open that failed. Its `foreign` is
+true when the chosen id belongs to another audio system, such as an ALSA id that an earlier version saved where
+PulseAudio now plays. The system default then plays.
+
+A device opens at the rate and in the sample format of its default config. A PulseAudio sink opens at 48 kHz float32
+in place of its own format, and the server converts it. The channels are those of the chosen
 layout where the device opens them, else those of its default config. WASAPI in shared mode opens any channel count
 and converts it. The mix reaches a 48 kHz stereo float32 device bit for bit. For any other device the FFT resampler of
 `rubato` converts the rate, and the two sides go to the front left and right channels while the other channels stay
@@ -60,7 +72,8 @@ off by default.
 A thread of each output checks four times a second for a new choice, a lost device and, while the output plays the
 system default, a new default. It then opens the output again. A chosen device that is not there plays the system
 default until it is back. The `device_probe` example lists the devices, then opens the output in each layout and on
-each device id that you pass, and prints what opened.
+each device id that you pass, and prints what opened. The `device_churn` example lists the devices and opens the
+output many times and prints the free thread-local storage keys and the threads of the process before and after.
 
 `RenderIsolate` runs an `IsolateRenderer` on its own isolate. You pass a function that makes the renderer there. With a
 stream, the isolate keeps the ring filled a given lead ahead of the device, and pauses of the main isolate do not
@@ -124,6 +137,8 @@ Each variable also reads its `MCSM_` form when the `PRISMARINE_` form is not set
 - `cargo test` in `packages/prismarine_audio_out/native` checks the decoded bits, the cache, the ring, the thread roles
   of each OS, the DSPs of the engine, the choice of a device's format, the resampler, the channel map and the upmix.
 - `cargo run --release --example device_probe -- [--silent] [<device id> …]` opens the real devices.
+- `cargo run --release --example device_churn -- [<lists> [<opens>]]` checks that lists and opens leak no
+  thread-local storage keys and no threads.
 - `cargo run --release --example parity -- <dir>` replays a parity session of the engine.
 - `cargo +nightly miri test` in the same directory runs the unit tests that call no C.
 - `cargo clippy --all-targets` denies an undocumented `unsafe` block and the maths of the platform.

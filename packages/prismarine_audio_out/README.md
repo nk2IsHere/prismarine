@@ -90,5 +90,5 @@ Run it with a file, such as the test file of the crate:
 ## Platforms
 
 The package runs on macOS, Linux and Windows. The decoded bits are the same on each OS and CPU. The output uses Core
-Audio on macOS, ALSA on Linux and WASAPI on Windows. A Linux build needs the ALSA headers, the package `libasound2-dev`
-on Ubuntu.
+Audio on macOS and WASAPI on Windows. On Linux it uses PulseAudio, which PipeWire also serves, and ALSA's default device
+when no PulseAudio server answers. A Linux build needs the ALSA headers, the package `libasound2-dev` on Ubuntu.
