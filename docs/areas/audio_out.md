@@ -71,9 +71,21 @@ off by default.
 
 A thread of each output checks four times a second for a new choice, a lost device and, while the output plays the
 system default, a new default. It then opens the output again. A chosen device that is not there plays the system
-default until it is back. The `device_probe` example lists the devices, then opens the output in each layout and on
-each device id that you pass, and prints what opened. The `device_churn` example lists the devices and opens the
-output many times and prints the free thread-local storage keys and the threads of the process before and after.
+default until it is back.
+
+A PulseAudio stream names its sink by the sink's index. PipeWire's pulse server sets that index as the stream's
+`target.object`. The chosen sink plays from the first stream. A new choice moves the sound at once. When the sink goes
+away, the server moves the stream to the default sink. A sink of the same name that comes back gets a new index. The
+server keeps the stream on the default sink then. A name that two sinks share, such as a test sink left from an earlier
+run, opens the older one. The thread of the output reads the index of its sink by name once a second, through a
+PulseAudio connection of its own. A sink that is gone opens the system default as a missing device. A new index opens
+the sink again.
+
+The `device_probe` example lists the devices, then opens the output in each layout and on each device id that you
+pass, and prints what opened. The `device_churn` example lists the devices and opens the output many times and prints
+the free thread-local storage keys and the threads of the process before and after. The `device_switch` example plays
+a quiet tone through a list of device ids. The first id holds before the output opens, each later one is a switch and
+an empty id is the system default.
 
 `RenderIsolate` runs an `IsolateRenderer` on its own isolate. You pass a function that makes the renderer there. With a
 stream, the isolate keeps the ring filled a given lead ahead of the device, and pauses of the main isolate do not
@@ -139,6 +151,8 @@ Each variable also reads its `MCSM_` form when the `PRISMARINE_` form is not set
 - `cargo run --release --example device_probe -- [--silent] [<device id> …]` opens the real devices.
 - `cargo run --release --example device_churn -- [<lists> [<opens>]]` checks that lists and opens leak no
   thread-local storage keys and no threads.
+- `cargo run --release --example device_switch -- <seconds> <id> [<id> …]` plays through a list of choices. On Linux
+  `pw-dump` shows the sink of the stream in each step.
 - `cargo run --release --example parity -- <dir>` replays a parity session of the engine.
 - `cargo +nightly miri test` in the same directory runs the unit tests that call no C.
 - `cargo clippy --all-targets` denies an undocumented `unsafe` block and the maths of the platform.
@@ -149,4 +163,8 @@ Each variable also reads its `MCSM_` form when the `PRISMARINE_` form is not set
   cpal raises the thread of the device to real-time priority.
 - The requests of the PulseAudio client have no time limit. A server that stops answering without closing its socket
   blocks the watcher of a device and the drop of the device.
-- PulseAudio output is checked on PipeWire's pulse server only, not on PulseAudio itself.
+- PulseAudio output is checked on PipeWire's pulse server only, not on PulseAudio itself. Its device choice is checked
+  with the `device_switch` example and a release build of a player on null sinks: the chosen sink from the first stream,
+  each switch, the system default and a change of it, a sink that goes away and comes back and a sink name that two
+  sinks share. A move of the stream in a mixer, such as GNOME's sound settings, is not checked. The watcher leaves such
+  a stream where it is while the chosen sink keeps its index.
