@@ -6,7 +6,8 @@
 //! that format ([convert]). On a 48 kHz stereo float32 device the mix
 //! reaches the device unchanged.
 //!
-//! A thread of the device watches for a change of the choice, a lost device
+//! A thread of the device watches for a change of the choice, a lost device,
+//! a device that the sound server removed or added again ([Host::index])
 //! and, while it plays on the system default, a change of the default. It
 //! then fades the stream out, opens the device again and fades in. The
 //! [Render] moves from stream to stream. The callback of the stream is the
@@ -248,6 +249,8 @@ fn callback<T: OutSample>(
 struct Live {
     stream: cpal::Stream,
     gate: Arc<Gate>,
+    /// The index of the device at the open, from [Host::index].
+    index: Option<u32>,
 }
 
 impl Live {
@@ -390,14 +393,21 @@ fn open(ctl: &Ctl) -> Result<(Live, Opened), StartError> {
 fn open_on(ctl: &Ctl, h: &Host) -> Result<(Live, Opened), StartError> {
     let c = choice::choice();
     let wanted = c.device.as_deref().filter(|id| !h.foreign(id));
+    // The index is read before the device. A device replaced in between
+    // then differs at the next check of the watcher and opens again.
+    let index = wanted.and_then(|id| h.index(id));
     let chosen = wanted.and_then(|id| h.find(id));
     let missing = wanted.is_some() && chosen.is_none();
-    let device = match chosen {
-        Some(d) => d,
-        None => h
-            .cpal
-            .default_output_device()
-            .ok_or_else(|| fail(-1, "no default output device"))?,
+    let (device, index) = match chosen {
+        Some(d) => (d, index),
+        None => {
+            let d = h
+                .cpal
+                .default_output_device()
+                .ok_or_else(|| fail(-1, "no default output device"))?;
+            let index = choice::id_of(&d).and_then(|id| h.index(&id));
+            (d, index)
+        }
     };
     let (mut default, supported) =
         choice::formats(&device).ok_or_else(|| fail(-2, "the output device gives no config"))?;
@@ -451,7 +461,14 @@ fn open_on(ctl: &Ctl, h: &Host) -> Result<(Live, Opened), StartError> {
         foreign: c.device.is_some() && wanted.is_none(),
         error: String::new(),
     };
-    Ok((Live { stream, gate }, opened))
+    Ok((
+        Live {
+            stream,
+            gate,
+            index,
+        },
+        opened,
+    ))
 }
 
 /// Closes the stream of [ctl] and opens the chosen device again. Returns
@@ -502,6 +519,13 @@ fn watch(ctl: Arc<Ctl>, mut gen: u64) {
             again = choice::choice()
                 .device
                 .is_some_and(|want| host::get().find(&want).is_some());
+        }
+        // The server moves a stream whose device went away to its default
+        // device and keeps it there when the device comes back under a new
+        // index. Both cases open again here.
+        if !again && slow {
+            let index = lock(&ctl.live).as_ref().and_then(|l| l.index);
+            again = index.is_some() && host::get().index(&id) != index;
         }
         if again {
             gen = now;

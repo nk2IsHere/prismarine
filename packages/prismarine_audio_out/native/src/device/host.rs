@@ -6,6 +6,10 @@
 //! thread-local storage keys on each load and does not give them back. On
 //! macOS and Windows the host is the default host of cpal, CoreAudio and
 //! WASAPI.
+//!
+//! A PulseAudio server moves a stream whose sink goes away to the default
+//! sink and keeps it there when a sink of the same name comes back, under a
+//! new index. [Host::index] reads that index for the device's watcher.
 
 use std::sync::{Arc, Mutex, MutexGuard};
 
@@ -14,6 +18,10 @@ use cpal::HostId;
 
 pub struct Host {
     pub cpal: cpal::Host,
+    /// A connection of its own to the PulseAudio server, made at the first
+    /// [Host::index]. None inside when it did not connect.
+    #[cfg(target_os = "linux")]
+    pulse: Mutex<Option<Option<pulseaudio::Client>>>,
 }
 
 static HOST: Mutex<Option<Arc<Host>>> = Mutex::new(None);
@@ -31,6 +39,8 @@ pub fn get() -> Arc<Host> {
     }
     let new = Arc::new(Host {
         cpal: cpal::default_host(),
+        #[cfg(target_os = "linux")]
+        pulse: Mutex::new(None),
     });
     *h = Some(new.clone());
     new
@@ -107,6 +117,36 @@ impl Host {
         self.cpal.device_by_id(&id.parse().ok()?)
     }
 
+    /// Returns the index that the sound server gives the output device with
+    /// [id] on a host that moves streams between devices, PulseAudio on
+    /// Linux. A device that is removed and added again under the same id
+    /// gets a new index. None on other hosts and when the server has no
+    /// such device.
+    pub fn index(&self, id: &str) -> Option<u32> {
+        #[cfg(target_os = "linux")]
+        {
+            let parsed = id.parse::<cpal::DeviceId>().ok()?;
+            if self.id() != HostId::PulseAudio || parsed.host() != HostId::PulseAudio {
+                return None;
+            }
+            let name = std::ffi::CString::new(parsed.id()).ok()?;
+            let client = self
+                .pulse
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get_or_insert_with(connect_pulse)
+                .clone()?;
+            futures_executor::block_on(client.sink_info_by_name(name))
+                .ok()
+                .map(|s| s.index)
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = id;
+            None
+        }
+    }
+
     /// Returns the output devices. A host of [Host::default_only] lists its
     /// default device alone.
     pub fn outputs(&self) -> Vec<cpal::Device> {
@@ -118,6 +158,22 @@ impl Host {
             .map(|ds| ds.collect())
             .unwrap_or_default()
     }
+}
+
+/// Connects to the PulseAudio server. The handshake of the client has no
+/// time limit. A server that does not answer within 2 s counts as none.
+#[cfg(target_os = "linux")]
+fn connect_pulse() -> Option<pulseaudio::Client> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::Builder::new()
+        .name("prismarine-audio-pulse".into())
+        .spawn(move || {
+            let _ = tx.send(pulseaudio::Client::from_env(c"prismarine-audio-out").ok());
+        })
+        .ok()?;
+    rx.recv_timeout(std::time::Duration::from_secs(2))
+        .ok()
+        .flatten()
 }
 
 /// Returns true when [id] parses as the id of a host other than [host], or

@@ -49,6 +49,10 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 # protocol in pure Rust without libpulse.
 [target.'cfg(target_os = "linux")'.dependencies]
 cpal = { version = "0.18", features = ["realtime", "pulseaudio"] }
+# A connection of its own to the PulseAudio server, which reads the index of
+# the sink that a stream opened on (device/host.rs). cpal does not give it.
+pulseaudio = "0.3"
+futures-executor = "0.3"
 
 # The PulseAudio protocol client of cpal's `pulseaudio` feature, with the
 # patch of third_party/README.md. Without it a sink that offers TrueHD or
