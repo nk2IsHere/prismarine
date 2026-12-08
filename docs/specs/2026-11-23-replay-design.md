@@ -62,14 +62,15 @@ The game gives the header's other fields in their order. The reader reads three 
 A frame line is a JSON object. Its first key is `dt`, the frame's step in seconds. The game's fields follow in the
 order the game gives them. The host changes since the last frame come last, under `host`, when there are any.
 
-`RouteRecorder` writes routes. It holds the lines, the hash after the last line, the frame count and an optional sink
-that receives each line. `onLine` gets each frame line as it is recorded, which feeds the shadow. `resume` starts a
+`RouteRecorder` writes routes. It holds the hash after the last line, the frame count and an optional sink that
+receives each line. It holds the lines in memory until `recordTo` gives it a file, then only the lines that wait for
+the next write. `onLine` gets each frame line as it is recorded, which feeds the shadow. `resume` starts a
 recording from the lines of an earlier route, for a run restored from a snapshot. Its route stays one continuous
 recording.
 
 `RouteReader` reads routes. It decodes each line once, keeps the hash after every line and plays frames in order
 with `next`. `skipTo` moves to a frame after a restore. `addLine` adds a frame to a route that is still being recorded.
-`prefixLines` reads the header and the first frames again as written.
+`forgetPlayed` drops the played frames of such a route. `prefixLines` reads the header and the first frames again as written.
 
 ### Route hash
 

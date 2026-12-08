@@ -13,6 +13,10 @@ fields that your game records, such as the keys held. The host changes of the fr
 change is a change outside the input, such as a graphics setting that the player changed. Your game passes it to
 `RouteRecorder.hostChange` as it is made and applies it again on replay.
 
+A recorder keeps its lines in memory until `recordTo` gives it a file. From then on it writes the lines so far into the
+file at once and each later line within about a second. It holds no more than those waiting lines. `lines` and
+`toJsonLines` then read the file. A recorder without a file grows with every frame.
+
 The route hash after a line is 64-bit FNV-1a over the UTF-16 code units of the line and a line feed, from the hash
 after the line before. It identifies a route up to a frame. Two routes with the same lines up to frame 1,000 have the
 same hash there.
@@ -40,7 +44,9 @@ bytes. A changed tag or order makes older snapshots unreadable. A changed body n
 The shadow is a process of your game that calls `shadowMain` with your `ReplayGame`. Its input is a configuration line
 and then the route as it is recorded. It replays the route and writes the snapshots of the run into the folder `dir` of
 the configuration. The running game does not stop for a snapshot. The host starts it with `ShadowProcess.start` and
-sends it each new line. It costs a process and its memory. A release build does not need to start it.
+sends it each new line. It costs a process and its memory. A release build does not need to start it. The shadow drops
+the frames that it has played (`RouteReader.forgetPlayed`), so its route holds about as many frames as wait to be
+played.
 
 ## Corpus
 

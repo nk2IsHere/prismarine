@@ -139,4 +139,64 @@ void main() {
       't0': 0.0,
     });
   });
+
+  test('a recorder with a file holds the lines of a second at most', () {
+    final dir = Directory.systemTemp.createTempSync('route');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final path = '${dir.path}/route.jsonl';
+    final memory = recordCounter([1, 2]);
+    final rec = recordCounter([1, 2])..recordTo(path);
+    expect(rec.linesInMemory, 0);
+    expect(File(path).readAsLinesSync(), memory.lines);
+    var most = 0;
+    for (var i = 0; i < 20000; i++) {
+      memory.addFrame(1 / 120, {'add': i});
+      rec.addFrame(1 / 120, {'add': i});
+      if (rec.linesInMemory > most) most = rec.linesInMemory;
+    }
+    expect(most, lessThanOrEqualTo(120));
+    expect(memory.linesInMemory, 20003);
+    expect(rec.frames, memory.frames);
+    expect(rec.routeHash, memory.routeHash);
+    expect(rec.toJsonLines(), memory.toJsonLines());
+    expect(rec.lines, memory.lines);
+    rec
+      ..close()
+      ..addFrame(1 / 120, {'add': 0});
+    expect(rec.frames, memory.frames + 1);
+    expect(rec.lines, memory.lines);
+  });
+
+  test('a second file gets the whole route so far', () {
+    final dir = Directory.systemTemp.createTempSync('route');
+    addTearDown(() => dir.deleteSync(recursive: true));
+    final full = recordCounter([1, 2, 3, 4]);
+    final rec = recordCounter([1, 2])..recordTo('${dir.path}/a.jsonl');
+    rec
+      ..addFrame(0.5, {'add': 3})
+      ..recordTo('${dir.path}/b.jsonl')
+      ..addFrame(0.5, {'add': 4})
+      ..close();
+    expect(File('${dir.path}/b.jsonl').readAsLinesSync(), full.lines);
+  });
+
+  test('a reader that forgets played frames keeps their hashes in step', () {
+    final adds = [for (var i = 0; i < 10000; i++) i];
+    final rec = recordCounter(adds);
+    final r = RouteReader(rec.lines.take(1).toList(), format: counterRoute);
+    final whole = RouteReader(rec.lines, format: counterRoute);
+    for (final l in rec.lines.skip(1)) {
+      r
+        ..addLine(l)
+        ..next()
+        ..forgetPlayed();
+    }
+    expect(r.length, 10000);
+    expect(r.played, 10000);
+    expect(r.hashAt(10000), rec.routeHash);
+    expect(r.hashAt(9000), whole.hashAt(9000));
+    expect(r.frameAt(9999)['add'], 9999);
+    expect(() => r.frameAt(0), throwsRangeError);
+    expect(() => r.skipTo(0), throwsRangeError);
+  });
 }

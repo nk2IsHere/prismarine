@@ -83,6 +83,7 @@ Future<void> runShadow<S extends ReplaySim, R extends RouteReader>(
         break;
       }
     }
+    r.forgetPlayed();
   }
   if (sim case final s?) game.close(s);
 }
