@@ -52,7 +52,8 @@ runner to hide the OS cursor while the pointer is over the game area and sends o
 unhide calls of the runner paired. `MouseLook` holds the pointer still while the game hides its cursor and re-centres it
 every frame. It turns the summed mouse movement into the cursor of the game in whole device pixels and keeps the
 remainder. `holdsPointer` decides when to hold. `MacMouseLookHost.find` connects to the mouse-look class of the macOS
-runner. `package:prismarine_loop/objc.dart` gives the calls into the Objective-C runtime, CoreFoundation and IOSurface.
+runner. `WaylandMouseLookHost` holds the pointer on a Wayland display, where no client may move the pointer.
+`package:prismarine_loop/objc.dart` gives the calls into the Objective-C runtime, CoreFoundation and IOSurface.
 
 The runner of your app provides the native side. The channel and class are yours to choose. Your app creates the
 channels and passes the class to `MacMouseLookHost.find`. View coordinates are Flutter logical points with the origin at
@@ -63,8 +64,19 @@ the top left of the view.
 | Key window | A method channel that invokes `key` with a bool each time the window becomes or stops being the key window and answers `isKey` with a bool. An unattended run reports nothing. | `WindowFocus.keyWindow` |
 | Cursor hiding | A method `setHidden` with a bool that hides or shows the OS cursor with `NSCursor` and keeps the hide and unhide calls paired. The cursor shows while the app is inactive. | `OsCursorHider`, with a function that invokes the method |
 | Mouse look | An Objective-C class with the class methods `totalX` and `totalY`, the summed `deltaX` and `deltaY` of mouse-move and drag events in points with y down. `holdAtX:y:` warps the pointer to a view point, dissociates it from the mouse and returns true, or returns false without the key window of the active app. `letGoAtX:y:` warps the pointer to a view point and associates it again. The runner lets go itself when its window resigns key or the app resigns active. | `MacMouseLookHost` |
+| Mouse look on Wayland | A method channel call that answers the addresses of the `wl_display` and of the toplevel's `wl_surface`, such as from `gdk_wayland_display_get_wl_display` and `gdk_wayland_window_get_wl_surface` of GDK 3. | `WaylandMouseLookHost.target` |
 
-On Windows the engine reports focus with view focus events. Windows and Linux have no mouse-look host.
+`WaylandMouseLookHost` locks the pointer on the surface with the protocol `zwp_pointer_constraints_v1` and sums the
+motion of `zwp_relative_pointer_v1` in surface points, which are Flutter's logical points. It binds a seat, the two
+protocols and a pointer of its own through libwayland-client with `dart:ffi` and builds the two protocols' interface
+tables in native memory. Its objects are on an event queue of their own. The toolkit's thread reads the display's
+socket and each read of the sums dispatches that queue on the calling thread, so every call must come from
+the isolate that gave the target. The lock is active while the pointer is over the surface and its window has focus. It
+has the persistent lifetime and locks again when the pointer comes back. The pointer stays where it was during the hold
+and shows there again after it. The surface must stay alive while held, which holds for a toplevel that is not hidden.
+
+On Windows the engine reports focus with view focus events. Windows has no mouse-look host and the game's warps move
+the pointer there.
 
 | Variable | Effect |
 |---|---|
@@ -76,5 +88,7 @@ Each variable also reads its `MCSM_` form, such as `MCSM_MEM_LOG`, when the `PRI
 ## Checks
 
 Run `flutter test` in `packages/prismarine_loop`. The tests cover frame pacing, GC pacing with fake engine calls, the
-line writer, the mouse-look cursor with a fake host, cursor hiding and window focus. The frame limiter and the macOS
+line writer, the mouse-look cursor with a fake host, the Wayland host with a fake wire, the protocol tables, cursor
+hiding and window focus. `wayland_lock_wire_test.dart` binds, locks a bare surface and unlocks it against the
+compositor of `WAYLAND_DISPLAY`, such as a headless mutter, and is skipped without one. The frame limiter and the macOS
 host need a running app on macOS.

@@ -8,5 +8,6 @@ export 'src/mem_log.dart';
 export 'src/platform/metal_frames.dart';
 export 'src/platform/mouse_look.dart';
 export 'src/platform/mouse_look_mac.dart';
+export 'src/platform/mouse_look_wayland.dart';
 export 'src/platform/os_cursor.dart';
 export 'src/platform/window_focus.dart';
