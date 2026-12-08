@@ -47,6 +47,13 @@ allocates nothing after its first call, which makes it cheap enough for a per-fr
 
 Each variable also reads its `MCSM_` form, such as `MCSM_AHEAD_FREE_MB`, when the `PRISMARINE_` form is not set.
 
+## Open files
+
+`raiseOpenFiles` raises the soft limit of open files of the process to its hard limit, at most 65,536, and returns
+the limit then. A tool whose isolates each open the same archives needs it: Linux starts a process at 1,024 files and
+macOS a program that the Finder starts at 256. Windows has no such limit for a process's handles, and the call returns
+null there.
+
 ## Checks
 
 Run `dart test` in `packages/prismarine_jobs`. The tests check the logic of the thread roles for each OS with fake

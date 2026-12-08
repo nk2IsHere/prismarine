@@ -62,6 +62,11 @@ they were added.
 An ordered writer keeps its entries and writes them in `finish` in the order they were added. A pool of threads
 compresses up to 64 entries ahead of the one being written.
 
+A queued writer (`queued: true`) hands each entry to a pool of threads as it is added and returns at once. The threads
+append the entries in the order they were added and hold the caller back while two entries a thread wait. A file is
+read when it is added, so the caller may delete it afterwards. The failure of an entry comes back from a later add or
+from `finish`. Its archive holds the same bytes as a streaming writer's with the same entries.
+
 An entry is compressed with zstd at the writer's level and stored when the caller asks or when zstd saves less than a
 tenth. Its time is zip's date and time in UTC, in steps of two seconds. The extended timestamp field holds the
 second for other tools. `copy` adds an entry of an open archive with its packed bytes and its time. Two entries whose
