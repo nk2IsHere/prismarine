@@ -129,11 +129,16 @@ void main() {
       ..finish();
     final from = Archive.open(src);
     addTearDown(from.close);
+    // Both writers read one file with a fixed time. An entry of a file has
+    // the file's time. A file written again for the second writer can have a
+    // later second.
+    File('${dir.path}/f.txt')
+      ..writeAsBytesSync(_text(3000))
+      ..setLastModifiedSync(DateTime.utc(2025, 12, 2, 12, 30));
     void fill(ArchiveWriter w) {
       for (var i = 0; i < 200; i++) {
         w.addBytes('e$i.txt', _text(1000 + 37 * i), time: 1764676800 + i);
       }
-      File('${dir.path}/f.txt').writeAsBytesSync(_text(3000));
       w.addFile('f.txt', '${dir.path}/f.txt');
       w.copy(from, 0);
       w.addBytes('s.txt', _text(500), time: 0, store: true);
@@ -151,6 +156,9 @@ void main() {
     );
     q.finish();
     expect(File(queued).readAsBytesSync(), File(streamed).readAsBytesSync());
+    final a = Archive.open(queued);
+    addTearDown(a.close);
+    expect(a.entry(a.find('f.txt')!).time, 1764678600);
   });
 
   test('isolates of the process share an open archive', () async {
