@@ -369,6 +369,45 @@ void main() {
     expect(store.dropped, 2);
   });
 
+  test("a dispatch's rewritten block goes without a hash", () {
+    final w = PlanWriter(), r = PlanReader();
+    // A view of part of a buffer, as a table that grows in place.
+    final b = Uint8List(16).buffer.asUint8List(0, 8)..[0] = 1;
+    var frame = 0;
+    int back({bool steady = false, bool rewritten = false}) {
+      final d = DispatchPlan('d', 'cs', const [
+        1,
+        1,
+        1,
+      ], StageResources(storage: {'s': InlineBuffer(b)}));
+      final plan = r
+          .read(
+            w.write(
+              FramePlan(
+                const {},
+                [d],
+                steadyBlocks: steady ? {b} : const {},
+                steadyFrame: frame += 1,
+                rewrittenBlocks: rewritten ? {b} : const {},
+              ),
+            ),
+          )
+          .$1!;
+      final read = plan.passes.single as DispatchPlan;
+      return (read.resources.storage['s']! as InlineBuffer).bytes[0];
+    }
+
+    expect(back(rewritten: true), 1);
+    // Sent without its hash, the block matches nothing unmarked: sent again.
+    b[0] = 9;
+    expect(back(), 9);
+    // Marked steady after a message that carried it: by id, left unread.
+    b[0] = 7;
+    expect(back(steady: true), 9);
+    // Marked rewritten: sent again whatever the hash.
+    expect(back(rewritten: true), 7);
+  });
+
   test('a kept pass with a draw replaced is edited in place', () {
     final w = PlanWriter(), r = PlanReader();
     DrawPlan draw(int v) => DrawPlan(

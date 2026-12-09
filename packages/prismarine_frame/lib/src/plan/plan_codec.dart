@@ -455,10 +455,13 @@ class PlanWriter {
       return;
     }
     final id = _ids[b];
+    final rewritten = _rewritten.contains(b);
     if (id != null) {
       if (_checked[id] == _message ||
           _steadySince(id, b) ||
-          (_sentLength[id] == b.length && _sent[id] == _hash(b))) {
+          (!rewritten &&
+              _sentLength[id] == b.length &&
+              _sent[id] == _hash(b))) {
         _int(tagRef);
         _int(id);
         _lastUse[id] = _message;
@@ -478,7 +481,12 @@ class PlanWriter {
     final whole = b.lengthInBytes == b.buffer.lengthInBytes;
     // alloc: a block sent anew, as before, or the own bytes of a view
     _bytes.add(sentThroughPort && whole ? b : Uint8List.fromList(b));
-    _keepBlock(b, _hash(b), b.length);
+    // A rewritten block goes without its hash, as in _rewrittenNative.
+    if (rewritten) {
+      _keepBlock(b, 0, b.length + _unhashed);
+    } else {
+      _keepBlock(b, _hash(b), b.length);
+    }
   }
 
   late final _bufferOne_ = _bufferOne;

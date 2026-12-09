@@ -38,8 +38,8 @@ class FramePlan {
   /// runs the pass.
   final Map<String, int> retained;
 
-  /// The bytes of [frameBlocks] that hold what they held in the last plan of
-  /// their builder, which the plan codec then sends by id without reading
+  /// The bytes of [frameBlocks] and the other blocks of the plan that hold
+  /// what they held in the last plan of their builder, which the plan codec then sends by id without reading
   /// them ([FrameSlots.markSteady]). A block left out is read as before.
   final Set<Uint8List> steadyBlocks;
 
@@ -47,7 +47,8 @@ class FramePlan {
   /// trusts the marks only when the plan it wrote last was the frame before.
   final int steadyFrame;
 
-  /// The bytes of [frameBlocks] that their builder wrote since its last plan,
+  /// The bytes of [frameBlocks] and the other blocks of the plan that their
+  /// builder wrote since its last plan,
   /// which the plan codec then copies without hashing them
   /// ([FrameSlots.markRewritten]). A block left out is read as before.
   final Set<Uint8List> rewrittenBlocks;

@@ -63,14 +63,15 @@ final class FrameSlots {
     KeptSet<Uint8List>.identity(),
   ];
 
-  /// Marks [bytes], a role's bytes this frame, as the same bytes that the
-  /// last frame gave. A mark counts only when the last frame was published.
+  /// Marks [bytes], a role's bytes or a block of the plan this frame, as the
+  /// same bytes that the last frame gave. A mark counts only when the last
+  /// frame was published.
   void markSteady(Uint8List bytes) {
     if (_lastPublished == _frame - 1) _steady[_frame % 3].add(bytes);
   }
 
-  /// Marks [bytes], a role's bytes this frame, as written since the last
-  /// frame. The plan writer then copies them without hashing them. A mark on
+  /// Marks [bytes], a role's bytes or a block of the plan this frame, as
+  /// written since the last frame. The plan writer then copies them without hashing them. A mark on
   /// bytes that hold last frame's costs a copy and nothing else.
   void markRewritten(Uint8List bytes) => _rewritten[_frame % 3].add(bytes);
 
