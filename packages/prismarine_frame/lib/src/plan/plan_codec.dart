@@ -79,6 +79,15 @@ class PlanWriter {
   /// without a plan.
   int _lastSteadyFrame = -2;
 
+  /// The rewritten blocks of the plan being written
+  /// (FramePlan.rewrittenBlocks).
+  Set<Uint8List> _rewritten = const {};
+
+  /// Added to the length of a block copied without its hash: the length then
+  /// matches no block, and the block is not sent by id until it is sent again
+  /// with its hash.
+  static const _unhashed = 1 << 40;
+
   /// Whether the bytes of [id], [b], are steady and were checked in the last
   /// message, which makes them the bytes the reader holds.
   bool _steadySince(int id, Uint8List b) =>
@@ -240,8 +249,10 @@ class PlanWriter {
         _steady = plan.steadyBlocks;
       }
       _lastSteadyFrame = plan.steadyFrame;
+      _rewritten = plan.rewrittenBlocks;
       _plan(plan);
       _steady = const {};
+      _rewritten = const {};
       _inPlan = false;
     }
     _int(draws.length);
@@ -608,6 +619,10 @@ class PlanWriter {
       _checked[known] = _message;
       return;
     }
+    if (_rewritten.contains(b)) {
+      _rewrittenNative(st, role, b, known);
+      return;
+    }
     final h = _hash(b);
     int? same;
     if (known != null) {
@@ -636,6 +651,34 @@ class PlanWriter {
     _int(address);
     _int(b.length);
     final id = _newId(b, h, b.length);
+    _roleIds[b] = id;
+    _native[id] = address;
+    _roleSent[role] = id;
+  }
+
+  /// Writes the bytes [b] of [role], marked rewritten, into [st] without
+  /// hashing them, as [_roleNative] does for bytes that changed. Bytes of an
+  /// object already written in this message go by id.
+  void _rewrittenNative(
+    PlanBlockStore st,
+    Uint8List role,
+    Uint8List b,
+    int? known,
+  ) {
+    if (known != null) {
+      if (_checked[known] == _message) {
+        _int(tagRef);
+        _int(known);
+        _lastUse[known] = _message;
+        return;
+      }
+      _drop(known);
+    }
+    final address = st.put(b);
+    _int(tagNative);
+    _int(address);
+    _int(b.length);
+    final id = _newId(b, 0, b.length + _unhashed);
     _roleIds[b] = id;
     _native[id] = address;
     _roleSent[role] = id;

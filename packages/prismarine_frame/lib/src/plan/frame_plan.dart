@@ -13,6 +13,7 @@ class FramePlan {
     this.retained = const {},
     this.steadyBlocks = const {},
     this.steadyFrame = -1,
+    this.rewrittenBlocks = const {},
   }) : buffers = buffers ?? {},
        frameBlocks = frameBlocks ?? HashMap.identity();
 
@@ -45,6 +46,11 @@ class FramePlan {
   /// The builder's count of the frame that marked [steadyBlocks]. The codec
   /// trusts the marks only when the plan it wrote last was the frame before.
   final int steadyFrame;
+
+  /// The bytes of [frameBlocks] that their builder wrote since its last plan,
+  /// which the plan codec then copies without hashing them
+  /// ([FrameSlots.markRewritten]). A block left out is read as before.
+  final Set<Uint8List> rewrittenBlocks;
 
   /// Returns the constant block [b] of a draw as this frame binds it. A role
   /// gives its bytes for the frame and any other block is returned as it is.

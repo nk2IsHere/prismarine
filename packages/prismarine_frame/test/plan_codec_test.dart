@@ -339,6 +339,36 @@ void main() {
     expect(back(steady: true, skip: 1)[0], 5);
   });
 
+  test("a rewritten role's bytes are copied without a hash", () {
+    final store = _CountingStore();
+    final w = PlanWriter(store: store);
+    final role = FrameRole('test rewritten bytes');
+    final b = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]);
+    void write({required bool rewritten}) => w.write(
+      FramePlan(
+        const {},
+        const [],
+        frameBlocks: {role.block: b},
+        rewrittenBlocks: rewritten ? {b} : const {},
+      ),
+    );
+    write(rewritten: false);
+    expect(store.puts, 1);
+    // The same bytes unmarked go by their hash's match.
+    write(rewritten: false);
+    expect(store.puts, 1);
+    // Marked: copied again, whatever the bytes hold.
+    write(rewritten: true);
+    expect(store.puts, 2);
+    // A copy sent without its hash matches nothing: the next unmarked write
+    // copies with the hash, and the one after goes by id.
+    write(rewritten: false);
+    expect(store.puts, 3);
+    write(rewritten: false);
+    expect(store.puts, 3);
+    expect(store.dropped, 2);
+  });
+
   test('a kept pass with a draw replaced is edited in place', () {
     final w = PlanWriter(), r = PlanReader();
     DrawPlan draw(int v) => DrawPlan(
@@ -579,4 +609,18 @@ void main() {
     expect(third, same(first));
     expect(_drawsJson(third.allDraws), _drawsJson([a, b, b]));
   });
+}
+
+/// A block store that counts its copies and drops and holds no memory.
+final class _CountingStore implements PlanBlockStore {
+  int puts = 0, dropped = 0;
+
+  @override
+  int put(Uint8List b) => ++puts * 64;
+
+  @override
+  void drop(int address, int message) => dropped++;
+
+  @override
+  void release(int message) {}
 }

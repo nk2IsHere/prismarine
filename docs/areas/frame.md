@@ -37,7 +37,9 @@ The writer hashes a role's bytes to tell whether they changed. A builder that kn
 plan gave marks them with `FrameSlots.markSteady`. The plan lists them in `steadyBlocks` and the writer sends a marked
 block by id without reading it when the message before carried it and the plan written before was the builder's frame
 before (`FramePlan.steadyFrame`). A mark counts only after a published frame. A wrong mark leaves the reader with stale
-bytes, so mark only bytes that nothing wrote since the last frame.
+bytes, so mark only bytes that nothing wrote since the last frame. A builder that knows it wrote a role's bytes since
+its last plan marks them with `FrameSlots.markRewritten`, and the writer copies a marked block into the store without
+hashing it. A wrong mark of this kind only costs a copy.
 
 The writer and the reader keep their tables in step without messages for it. Use one writer and one reader for one
 stream of plans. Read every message in the order of writing.

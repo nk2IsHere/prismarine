@@ -55,11 +55,24 @@ final class FrameSlots {
   ];
   int _lastPublished = -2;
 
+  /// The frame's rewritten blocks (FramePlan.rewrittenBlocks), in the role
+  /// maps' turn.
+  final _rewritten = [
+    KeptSet<Uint8List>.identity(),
+    KeptSet<Uint8List>.identity(),
+    KeptSet<Uint8List>.identity(),
+  ];
+
   /// Marks [bytes], a role's bytes this frame, as the same bytes that the
   /// last frame gave. A mark counts only when the last frame was published.
   void markSteady(Uint8List bytes) {
     if (_lastPublished == _frame - 1) _steady[_frame % 3].add(bytes);
   }
+
+  /// Marks [bytes], a role's bytes this frame, as written since the last
+  /// frame. The plan writer then copies them without hashing them. A mark on
+  /// bytes that hold last frame's costs a copy and nothing else.
+  void markRewritten(Uint8List bytes) => _rewritten[_frame % 3].add(bytes);
 
   /// Each role's bytes in turn ([roleCopy]), by the role's block.
   final _rings = HashMap<Uint8List, BlockRing>.identity();
@@ -96,6 +109,7 @@ final class FrameSlots {
     _frame++;
     _retained[_frame % 3].clear();
     _steady[_frame % 3].clear();
+    _rewritten[_frame % 3].clear();
     return _roles[_frame % 3]..clear();
   }
 
@@ -170,6 +184,7 @@ final class FrameSlots {
       retained: retained,
       steadyBlocks: _steady[_frame % 3],
       steadyFrame: _frame,
+      rewrittenBlocks: _rewritten[_frame % 3],
     );
   }
 
