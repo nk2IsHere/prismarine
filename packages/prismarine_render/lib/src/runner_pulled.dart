@@ -38,9 +38,14 @@ class _PulledFrame {
   /// The last bucket made per key, taken again while it holds.
   final bucketPool = KeptMap<Object, _PulledBucket>();
 
-  /// With [PulledLayout.keepOrder], the key of the last draw added and the
-  /// key of its run's bucket: the pulled form of the run's first draw.
-  Object? lastKey, lastRun;
+  /// With [PulledLayout.keepOrder], the pulled form of the last draw added
+  /// and the key of its run's bucket: the pulled form of the run's first
+  /// draw.
+  _PulledDraw? lastForm;
+  Object? lastRun;
+
+  /// The offsets of the instance row's fields, read on the first prepare.
+  _InstanceOffsets? offsets;
 
   /// Whether the pass keeps the plan's order from here on: from its first
   /// blended draw, in a layout without [PulledLayout.keepOrder].
@@ -182,9 +187,10 @@ gpu.BufferView _findStream(_PoolGpu pool, String n, String id, String name) {
 extension _RunnerPulled on FrameRunner {
   /// Returns [d] in pulled form, made on its first frame and kept with it.
   _PulledDraw _pulledOf(DrawPlan d) {
-    final had = _pulledForms[d];
+    final cache = _cacheOf(d);
+    final had = cache.pulledForm;
     if (had != null && !(had.scene?.dead ?? false)) return had;
-    return _pulledForms[d] = _makePulled(d);
+    return cache.pulledForm = _makePulled(d);
   }
 
   // alloc-cold: a draw's first pulled form or load.
@@ -417,13 +423,21 @@ extension _RunnerPulled on FrameRunner {
         ],
       ]),
     );
+    final vb = d.vertexResources.blocks, pb = d.pixelResources.blocks;
     return _PulledDraw(
-      key,
+      _bucketKeys.length < _bucketKeyLimit ? _bucketKeys[key] ??= key : key,
       scene,
       batch,
       arrays,
       layerBytes,
       row.buffer.asUint8List(),
+      _PulledBlocks(
+        vb[layout.objectBlock] ?? pb[layout.objectBlock],
+        vb[layout.instanceBlock],
+        vb[layout.cameraBlock],
+        pb[layout.materialBaseBlock] ?? vb[layout.materialBaseBlock],
+        pb[layout.materialMainBlock] ?? vb[layout.materialMainBlock],
+      ),
     );
   }
 
@@ -469,7 +483,7 @@ extension _RunnerPulled on FrameRunner {
     final why = f.why..clear();
     final buckets = f.buckets..clear();
     f
-      ..lastKey = null
+      ..lastForm = null
       ..lastRun = null
       ..ordered = false;
     f.instances.reset();

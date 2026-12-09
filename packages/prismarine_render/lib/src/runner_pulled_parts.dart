@@ -128,10 +128,9 @@ extension _RunnerPulledAdd on FrameRunner {
     return f.materialAt[bytes] = at;
   }
 
-  /// Returns the [name] block of [d] from either stage. With [row] a role
-  /// makes the rows of [f] not keepable.
-  Uint8List? _pulledBlock(_PulledFrame f, DrawPlan d, String name, bool row) {
-    final b = d.pixelResources.blocks[name] ?? d.vertexResources.blocks[name];
+  /// Returns [b], a material block of a draw. With [row] a role makes the
+  /// rows of [f] not keepable.
+  Uint8List? _pulledBlock(_PulledFrame f, Uint8List? b, bool row) {
     if (b != null && b.isEmpty && row) f.keepable = false;
     return b;
   }
@@ -165,12 +164,15 @@ extension _RunnerPulledAdd on FrameRunner {
       // With keepOrder the draw ends the run before it: the next pulled
       // draw starts a bucket drawn after it.
       f
-        ..lastKey = null
+        ..lastForm = null
         ..lastRun = null;
       return;
     }
     final layout = pulled!.layout;
-    final objectRow = layout.objectRow, instanceRow = layout.instanceRow;
+    final objectRow = layout.objectRow;
+    // alloc: a pulled pass's first prepare
+    final at0 = f.offsets ??= _InstanceOffsets(layout);
+    final blocks = c.blocks;
     final buckets = f.buckets;
     // A blended draw's place in the pass changes the picture: from the
     // first, the pass keeps the plan's order. The draws left to their
@@ -188,8 +190,9 @@ extension _RunnerPulledAdd on FrameRunner {
     // pulled form of its first draw, kept from frame to frame.
     final Object key;
     if (layout.keepOrder || f.ordered) {
-      final same = f.lastRun != null && f.lastKey == c.key;
-      f.lastKey = c.key;
+      final last = f.lastForm;
+      final same = f.lastRun != null && last != null && _sameKey(last, c);
+      f.lastForm = c;
       key = same ? f.lastRun! : c;
       f.lastRun = key;
     } else {
@@ -223,7 +226,7 @@ extension _RunnerPulledAdd on FrameRunner {
       buckets[key] = bucket;
     }
     if (f.camera == null) {
-      final cb0 = d.vertexResources.blocks[layout.cameraBlock];
+      final cb0 = blocks.camera;
       f
         ..camera = cb0 == null ? null : _frameBlocks[cb0] ?? cb0
         ..cameraSource = cb0;
@@ -232,9 +235,7 @@ extension _RunnerPulledAdd on FrameRunner {
     // stage's where only that one binds it (a skinned draw's vertex stage
     // reads positions skinning put in the world, its pixel stage the
     // object's colours).
-    final objectBlock =
-        d.vertexResources.blocks[layout.objectBlock] ??
-        d.pixelResources.blocks[layout.objectBlock];
+    final objectBlock = blocks.object;
     final ob = objectBlock == null
         ? _emptyObject
         : objectBlock.isEmpty
@@ -255,17 +256,17 @@ extension _RunnerPulledAdd on FrameRunner {
     final at = f.instances.length;
     f.instances.add(c.row);
     if (bounds != null && i < rowCount) {
-      _cascadeRow(f, at, bounds, i, instanceRow['sphere']);
+      _cascadeRow(f, at, bounds, i, at0.sphere);
     }
-    final ib = d.vertexResources.blocks[layout.instanceBlock];
+    final ib = blocks.instance;
     if (ib != null && ib.isEmpty) {
       if (i < rowCount) f.keepable = false;
       final bytes = _frameBlocks[ib] ?? ib;
       // All of the instance block but its texcoord transforms, which stay at
       // identity in the cached row.
-      final uv = instanceRow[layout.uvTransforms.first];
-      final past = instanceRow[layout.uvTransforms.last] + 16;
-      final end = instanceRow['object'];
+      final uv = at0.uvFirst;
+      final past = at0.uvPast;
+      final end = at0.object;
       f.instances.bytes
         ..setRange(at, at + bytes.length.clamp(0, uv), bytes)
         ..setRange(at + past, at + bytes.length.clamp(past, end), bytes, past);
@@ -274,21 +275,21 @@ extension _RunnerPulledAdd on FrameRunner {
     final layerAt = f.materials.length ~/ 4;
     f.materials.add(c.layers);
     f.instances
-      ..setUint32(at + instanceRow['object'], object)
+      ..setUint32(at + at0.object, object)
       ..setUint32(
-        at + instanceRow['materialBase'],
-        _pulledMaterial(f, _pulledBlock(f, d, layout.materialBaseBlock, row)),
+        at + at0.materialBase,
+        _pulledMaterial(f, _pulledBlock(f, blocks.materialBase, row)),
       )
       ..setUint32(
-        at + instanceRow['materialMain'],
-        _pulledMaterial(f, _pulledBlock(f, d, layout.materialMainBlock, row)),
+        at + at0.materialMain,
+        _pulledMaterial(f, _pulledBlock(f, blocks.materialMain, row)),
       )
-      ..setUint32(at + instanceRow['materialTextures'], layerAt)
-      ..setUint32(at + instanceRow['bucket'], bucket.index)
+      ..setUint32(at + at0.materialTextures, layerAt)
+      ..setUint32(at + at0.bucket, bucket.index)
       // A bucket that keeps the plan's order places each instance's
       // clusters after the ones before it, as atomic appends would not.
       ..setUint32(
-        at + instanceRow['clusterBase'],
+        at + at0.clusterBase,
         layout.keepOrder || f.ordered ? bucket.clusters : noClusterBase,
       );
     f.instanceCount++;

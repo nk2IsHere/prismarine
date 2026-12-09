@@ -21,6 +21,9 @@ final class _DrawCache {
   /// bucket (runner_pulled.dart).
   _DrawSetup? pulled;
   _DrawFixed? pulledFixed;
+
+  /// The draw in pulled form (runner_pulled.dart _pulledOf).
+  _PulledDraw? pulledForm;
 }
 
 /// The shaders, pipeline and vertex sources of a recorded draw. Once its

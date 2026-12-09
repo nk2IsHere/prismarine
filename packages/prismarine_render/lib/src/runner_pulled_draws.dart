@@ -93,11 +93,13 @@ const _pulledCull = 'PulledCull/cull.comp';
 class _PulledDraw {
   _PulledDraw.refused(this.reason)
     : key = null,
+      keyHash = 0,
       scene = null,
       batch = null,
       arrays = const {},
       layers = Uint8List(0),
-      row = Uint8List(0);
+      row = Uint8List(0),
+      blocks = const _PulledBlocks(null, null, null, null, null);
   _PulledDraw(
     this.key,
     this.scene,
@@ -105,9 +107,18 @@ class _PulledDraw {
     this.arrays,
     this.layers,
     this.row,
-  ) : reason = null;
+    this.blocks,
+  ) : keyHash = key.hashCode,
+      reason = null;
   final String? reason;
+
+  /// The bucket key, the same object for the forms with equal keys while
+  /// [_bucketKeys] holds fewer than its limit, and its hash.
   final Object? key;
+  final int keyHash;
+
+  /// The blocks that a prepare reads for each row of the draw.
+  final _PulledBlocks blocks;
   final _CookedSceneGpu? scene;
   final CookedBatch? batch;
   final Map<String, gpu.Texture> arrays;
@@ -122,4 +133,43 @@ class _PulledDraw {
   final Uint8List row;
 }
 
-final _pulledForms = Expando<_PulledDraw>('pulled draws');
+/// Whether [a] and [b] have the same bucket key.
+bool _sameKey(_PulledDraw a, _PulledDraw b) =>
+    identical(a.key, b.key) || (a.keyHash == b.keyHash && a.key == b.key);
+
+/// The bucket keys made so far, each the one object of its value, up to
+/// [_bucketKeyLimit] keys. A key past the limit stays an object of its own.
+final _bucketKeys = <Object, Object>{};
+const _bucketKeyLimit = 16384;
+
+/// The blocks of a draw that a prepare reads for each row, looked up once
+/// when its pulled form is made: the object block of its vertex stage, else
+/// of its pixel stage, the instance and camera blocks of its vertex stage and
+/// the two material blocks of its pixel stage, else of its vertex stage.
+class _PulledBlocks {
+  const _PulledBlocks(
+    this.object,
+    this.instance,
+    this.camera,
+    this.materialBase,
+    this.materialMain,
+  );
+  final Uint8List? object, instance, camera, materialBase, materialMain;
+}
+
+/// The offsets of the instance row's fields that a prepare writes for each
+/// row, read once per layout.
+class _InstanceOffsets {
+  _InstanceOffsets(PulledLayout layout)
+    : object = layout.instanceRow['object'],
+      materialBase = layout.instanceRow['materialBase'],
+      materialMain = layout.instanceRow['materialMain'],
+      materialTextures = layout.instanceRow['materialTextures'],
+      bucket = layout.instanceRow['bucket'],
+      clusterBase = layout.instanceRow['clusterBase'],
+      sphere = layout.instanceRow['sphere'],
+      uvFirst = layout.instanceRow[layout.uvTransforms.first],
+      uvPast = layout.instanceRow[layout.uvTransforms.last] + 16;
+  final int object, materialBase, materialMain, materialTextures;
+  final int bucket, clusterBase, sphere, uvFirst, uvPast;
+}
