@@ -169,6 +169,7 @@ final class FrameSlots {
       frameBlocks: roles,
       retained: retained,
       steadyBlocks: _steady[_frame % 3],
+      steadyFrame: _frame,
     );
   }
 

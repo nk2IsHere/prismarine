@@ -35,8 +35,9 @@ Dart heap, where the reader reads them in place. The store frees a block once bo
 
 The writer hashes a role's bytes to tell whether they changed. A builder that knows a role's bytes hold what its last
 plan gave marks them with `FrameSlots.markSteady`. The plan lists them in `steadyBlocks` and the writer sends a marked
-block by id without reading it when the message before carried it. A mark counts only after a published frame. A
-wrong mark leaves the reader with stale bytes, so mark only bytes that nothing wrote since the last frame.
+block by id without reading it when the message before carried it and the plan written before was the builder's frame
+before (`FramePlan.steadyFrame`). A mark counts only after a published frame. A wrong mark leaves the reader with stale
+bytes, so mark only bytes that nothing wrote since the last frame.
 
 The writer and the reader keep their tables in step without messages for it. Use one writer and one reader for one
 stream of plans. Read every message in the order of writing.

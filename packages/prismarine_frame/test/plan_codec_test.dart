@@ -307,7 +307,8 @@ void main() {
     final w = PlanWriter(), r = PlanReader();
     final role = FrameRole('test steady bytes');
     final b = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]);
-    Uint8List back({required bool steady}) => r
+    var frame = 0;
+    Uint8List back({required bool steady, int skip = 0}) => r
         .read(
           w.write(
             FramePlan(
@@ -315,6 +316,7 @@ void main() {
               const [],
               frameBlocks: {role.block: b},
               steadyBlocks: steady ? {b} : const {},
+              steadyFrame: frame += 1 + skip,
             ),
           ),
         )
@@ -332,6 +334,9 @@ void main() {
     w.write(FramePlan(const {}, const []));
     b[0] = 7;
     expect(back(steady: true)[0], 7);
+    // Marked after a frame of the builder that was not written: read.
+    b[0] = 5;
+    expect(back(steady: true, skip: 1)[0], 5);
   });
 
   test('a kept pass with a draw replaced is edited in place', () {

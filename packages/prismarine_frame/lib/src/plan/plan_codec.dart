@@ -75,6 +75,10 @@ class PlanWriter {
   /// The steady blocks of the plan being written (FramePlan.steadyBlocks).
   Set<Uint8List> _steady = const {};
 
+  /// The steady frame of the last plan written, or -2 after a message
+  /// without a plan.
+  int _lastSteadyFrame = -2;
+
   /// Whether the bytes of [id], [b], are steady and were checked in the last
   /// message, which makes them the bytes the reader holds.
   bool _steadySince(int id, Uint8List b) =>
@@ -223,13 +227,19 @@ class PlanWriter {
     _int(restart ? 1 : 0);
     if (plan == null) {
       _int(0);
+      _lastSteadyFrame = -2;
     } else {
       _int(1);
       // The draws of a plan's passes are kept from their first message: a
       // kept pass holds them, and a pass sent again whole, reshaped or at
       // another place, then names them by id.
       _inPlan = true;
-      _steady = plan.steadyBlocks;
+      // A plan of the builder that was not written in between leaves the
+      // reader without its bytes: its marks are not trusted.
+      if (plan.steadyFrame >= 0 && plan.steadyFrame == _lastSteadyFrame + 1) {
+        _steady = plan.steadyBlocks;
+      }
+      _lastSteadyFrame = plan.steadyFrame;
       _plan(plan);
       _steady = const {};
       _inPlan = false;
