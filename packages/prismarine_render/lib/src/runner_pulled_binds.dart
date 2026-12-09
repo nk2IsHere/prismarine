@@ -1,0 +1,211 @@
+part of 'frame_runner.dart';
+
+/// What a pulled bucket's stage binds and where, made once per stage program
+/// ([_RunnerPulledBinds._pulledStagePlan]): the slots of its blocks, storage
+/// buffers, textures and samplers in the order of its shader record.
+final class _PulledStagePlan {
+  _PulledStagePlan(this.info);
+  final ShaderRecord info;
+  final uniformSlots = <gpu.UniformSlot>[];
+  final uniformNames = <String>[];
+  final uniformSizes = <int>[];
+  final storageSlots = <gpu.StorageSlot>[];
+
+  /// The kind of each storage buffer ([_PulledStorage]) and, for a stream of
+  /// the pool, its name as `pool<name>`.
+  final storageKinds = <int>[];
+  final storagePool = <String>[];
+  final storageNames = <String>[];
+  final textureSlots = <gpu.StorageSlot>[];
+  final textureNames = <String>[];
+  final textureTypes = <String>[];
+
+  /// The kind of each texture ([_PulledTexture]).
+  final textureKinds = <int>[];
+  final samplerSlots = <gpu.StorageSlot>[];
+
+  /// The key in the draw's samplers of each sampler slot, and whether it
+  /// compares.
+  final samplerKeys = <int?>[];
+  final samplerCompare = <bool>[];
+}
+
+/// The storage buffers of a pulled stage by what binds them.
+abstract final class _PulledStorage {
+  static const clusters = 0, indices = 1, instances = 2, objects = 3;
+  static const materials = 4, skinOutput = 5, poolStream = 6;
+}
+
+/// The textures of a pulled stage by what binds them.
+abstract final class _PulledTexture {
+  static const material = 0, texel = 1, frame = 2;
+}
+
+/// The plans of the pulled stages by program id, one map for the programs
+/// of merged draws (whose samplers go through the merged slots).
+final _stagePlans = <String, _PulledStagePlan>{};
+final _mergedStagePlans = <String, _PulledStagePlan>{};
+
+extension _RunnerPulledBinds on FrameRunner {
+  /// Returns the plan of the stage [id] with [shader], made on its first
+  /// bucket.
+  _PulledStagePlan _pulledStagePlan(gpu.Shader shader, String id, DrawPlan d) {
+    final merged = pulled!.merged[d.pixel];
+    final plans = merged == null ? _stagePlans : _mergedStagePlans;
+    return plans[id] ??= _makeStagePlan(shader, id, merged);
+  }
+
+  // alloc-cold: a pulled stage program's first bucket.
+  _PulledStagePlan _makeStagePlan(
+    gpu.Shader shader,
+    String id,
+    MergedForm? merged,
+  ) {
+    final p = pulled!;
+    final info = p.shaders.shaderRecord(id)!;
+    final plan = _PulledStagePlan(info);
+    for (final block in info.blocks) {
+      plan.uniformSlots.add(_uniformSlot(shader, block.name));
+      plan.uniformNames.add(block.name);
+      plan.uniformSizes.add(block.rows * 16);
+    }
+    for (final name in info.storage.keys) {
+      // `Raw<Name>` as the cooked programs declare them.
+      final n = name.toLowerCase().replaceFirst('raw', '');
+      final kind = switch (n) {
+        'pulledclusters' => _PulledStorage.clusters,
+        'poolindices' => _PulledStorage.indices,
+        'pulledinstances' => _PulledStorage.instances,
+        'pulledobjects' => _PulledStorage.objects,
+        'pulledmaterials' => _PulledStorage.materials,
+        'skinout' => _PulledStorage.skinOutput,
+        _ when n.startsWith('pool') => _PulledStorage.poolStream,
+        _ => throw StateError('$id: unknown storage $name'),
+      };
+      plan.storageSlots.add(_bufferSlot(shader, name));
+      plan.storageKinds.add(kind);
+      plan.storagePool.add(n);
+      plan.storageNames.add(name);
+    }
+    for (final t in info.textures) {
+      final kind = p.layout.isMaterialTexture(t.name)
+          ? _PulledTexture.material
+          : t.type.contains('Buffer')
+          ? _PulledTexture.texel
+          : _PulledTexture.frame;
+      plan.textureSlots.add(
+        kind == _PulledTexture.texel
+            ? _texelSlot(shader, t.name)
+            : _textureSlot(shader, t.name),
+      );
+      plan.textureNames.add(t.name);
+      plan.textureTypes.add(t.type);
+      plan.textureKinds.add(kind);
+    }
+    // A merged program's slots are named by their texture; the draw's own
+    // slot holds its sampler.
+    final own = merged == null
+        ? null
+        : id == merged.pixel
+        ? merged.pixelSamplers
+        : merged.vertexSamplers;
+    for (final (slot, compare) in info.samplers) {
+      plan.samplerSlots.add(_samplerSlot(shader, slot));
+      plan.samplerKeys.add(own == null ? slot : own[slot]);
+      plan.samplerCompare.add(compare);
+    }
+    return plan;
+  }
+
+  /// Binds the inputs of the stage [id] with [shader] for the draw [d] of
+  /// the bucket [b].
+  void _pulledStage(
+    gpu.RenderPass pass,
+    UniformRing host,
+    _PulledBucket b,
+    _PoolGpu pool,
+    DrawPlan d,
+    gpu.Shader shader,
+    String id,
+    StageResources res,
+  ) {
+    final plan = _pulledStagePlan(shader, id, d);
+    final views = _stageViews;
+    for (var k = 0; k < plan.uniformSlots.length; k++) {
+      pass.bindUniform(
+        plan.uniformSlots[k],
+        _uniform(host, res.blocks[plan.uniformNames[k]], plan.uniformSizes[k]),
+      );
+    }
+    for (var k = 0; k < plan.storageSlots.length; k++) {
+      final view = switch (plan.storageKinds[k]) {
+        _PulledStorage.clusters => views[0]!,
+        _PulledStorage.indices => pool.indices,
+        _PulledStorage.instances => views[1]!,
+        _PulledStorage.objects => views[2]!,
+        _PulledStorage.materials => views[3]!,
+        // A program that can read a skinning output draws a draw without
+        // one too (its skin stride 0 in the instance row): a stand-in,
+        // unread. Skinned and unskinned draws never share a bucket.
+        _PulledStorage.skinOutput =>
+          switch ((d.geometry as DrawMeshGeometry).streams) {
+            final st when st.isNotEmpty => _bufferView(
+              BufferRef(st.values.first.$1.buffer),
+            ),
+            _ => _inline(_noSkinOutput),
+          },
+        _ => _poolStream(pool, plan.storagePool[k], id, plan.storageNames[k]),
+      };
+      pass.bindStorageBuffer(plan.storageSlots[k], view);
+    }
+    for (var k = 0; k < plan.textureSlots.length; k++) {
+      final name = plan.textureNames[k];
+      switch (plan.textureKinds[k]) {
+        case _PulledTexture.material:
+          final own = b.first.pixelResources.textures[name];
+          final tex = own is TargetTexture
+              ? _texture(own, 'texture2DArray')
+              : b.arrays[name];
+          if (tex == null) {
+            throw StateError('$id: no array for $name');
+          }
+          pass.bindSeparateTexture(plan.textureSlots[k], tex);
+        case _PulledTexture.texel:
+          // A frame texel buffer, as the own record of the draw binds it.
+          // Two locals, not a record per texel bind.
+          final ref = res.textures[name];
+          final gpu.BufferView view;
+          final String format;
+          if (ref is BufferTexture) {
+            final bytes = ref.bytes;
+            view = _inline(
+              bytes.isEmpty ? _frameBlocks[bytes] ?? bytes : bytes,
+            );
+            format = ref.format;
+          } else if (ref is BufferTextureRef) {
+            view = _bufferView(ref.ref);
+            format = ref.ref.format ?? 'R32G32B32A32_FLOAT';
+          } else {
+            view = _inline(_zeroTexel);
+            format = 'R32G32B32A32_FLOAT';
+          }
+          pass.bindTexelBuffer(plan.textureSlots[k], view, _formatOf(format));
+        default:
+          // A frame texture, as the own record of the draw binds it.
+          pass.bindSeparateTexture(
+            plan.textureSlots[k],
+            _texture(res.textures[name], plan.textureTypes[k]),
+          );
+      }
+    }
+    for (var k = 0; k < plan.samplerSlots.length; k++) {
+      pass.bindSeparateSampler(
+        plan.samplerSlots[k],
+        _sampler(
+          res.samplers[plan.samplerKeys[k]] ??
+              (plan.samplerCompare[k] ? defaultCompareSampler : defaultSampler),
+        ),
+      );
+    }
+  }
+}

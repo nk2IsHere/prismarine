@@ -74,7 +74,7 @@ final _keepAllPlanes = Float32List(24)
   ..[19] = 1e30
   ..[23] = 1e30;
 
-/// The views of a pulled bucket for its stages ([_RunnerPulled._pulledStage]),
+/// The views of a pulled bucket for its stages ([_RunnerPulledBinds._pulledStage]),
 /// the clusters, instances, objects and materials.
 final _stageViews = List<gpu.BufferView?>.filled(4, null);
 
@@ -161,14 +161,8 @@ String _samplerKey(SamplerState s) =>
     '${s.minLinear}${s.magLinear}${s.mipLinear}${s.address.join()}'
     '${s.anisotropy}${s.compare}${s.minLod}${s.maxLod}${s.lodBias}${s.border}';
 
-/// The storage names as the pulled stage matches them, `Raw<Name>` lower-cased
-/// without `raw`. It also holds the names of the pool streams as `pool<name>`,
-/// made once.
-final _storageKeys = <String, String>{};
+/// The names of the pool streams as `pool<name>`, made once.
 final _poolKeys = <String, String>{};
-
-/// The storage names of each stage in order ([_RunnerPulled._pulledStage]).
-final _storageNames = Expando<List<String>>('pulled storage names');
 
 /// Returns the stream of [pool] whose name, as `pool<name>` lower-cased
 /// without underscores, is [n].
@@ -826,129 +820,6 @@ extension _RunnerPulled on FrameRunner {
       slots: const [],
       inlineVertices: null,
     );
-  }
-
-  /// Binds the inputs of the stage [id] with [shader] for the draw [d] of
-  /// the bucket [b].
-  void _pulledStage(
-    gpu.RenderPass pass,
-    UniformRing host,
-    _PulledBucket b,
-    _PoolGpu pool,
-    DrawPlan d,
-    gpu.Shader shader,
-    String id,
-    StageResources res,
-  ) {
-    final p = pulled!;
-    final views = _stageViews;
-    final clusters = views[0]!, instances = views[1]!;
-    final objects = views[2]!, materials = views[3]!;
-    final info = p.shaders.shaderRecord(id)!;
-    // By index, with the storage names listed once per stage.
-    final blocks = info.blocks;
-    for (var k = 0; k < blocks.length; k++) {
-      final block = blocks[k];
-      pass.bindUniform(
-        _uniformSlot(shader, block.name),
-        _uniform(host, res.blocks[block.name], block.rows * 16),
-      );
-    }
-    // alloc: the first bind of a stage of a pulled program
-    final names = _storageNames[info] ??= info.storage.keys.toList(
-      growable: false,
-    );
-    for (var k = 0; k < names.length; k++) {
-      final name = names[k];
-      // `Raw<Name>` as the cooked programs declare them.
-      // alloc: the first bind of a storage name
-      final n = _storageKeys[name] ??= name.toLowerCase().replaceFirst(
-        'raw',
-        '',
-      );
-      final view = switch (n) {
-        'pulledclusters' => clusters,
-        'poolindices' => pool.indices,
-        'pulledinstances' => instances,
-        'pulledobjects' => objects,
-        'pulledmaterials' => materials,
-        // A program that can read a skinning output draws a draw without
-        // one too (its skin stride 0 in the instance row): a stand-in,
-        // unread. Skinned and unskinned draws never share a bucket.
-        'skinout' => switch ((d.geometry as DrawMeshGeometry).streams) {
-          final st when st.isNotEmpty => _bufferView(
-            BufferRef(st.values.first.$1.buffer),
-          ),
-          _ => _inline(_noSkinOutput),
-        },
-        _ when n.startsWith('pool') => _poolStream(pool, n, id, name),
-        _ => throw StateError('$id: unknown storage $name'),
-      };
-      pass.bindStorageBuffer(_bufferSlot(shader, name), view);
-    }
-    final textures = info.textures;
-    for (var k = 0; k < textures.length; k++) {
-      final t = textures[k];
-      if (p.layout.isMaterialTexture(t.name)) {
-        final own = b.first.pixelResources.textures[t.name];
-        final tex = own is TargetTexture
-            ? _texture(own, 'texture2DArray')
-            : b.arrays[t.name];
-        if (tex == null) {
-          throw StateError('$id: no array for ${t.name}');
-        }
-        pass.bindSeparateTexture(_textureSlot(shader, t.name), tex);
-        continue;
-      }
-      // A frame texture or texel buffer, as the own record of the draw binds
-      // it.
-      final ref = res.textures[t.name];
-      if (t.type.contains('Buffer')) {
-        // Two locals, not a record per texel bind.
-        final gpu.BufferView view;
-        final String format;
-        if (ref is BufferTexture) {
-          final bytes = ref.bytes;
-          view = _inline(bytes.isEmpty ? _frameBlocks[bytes] ?? bytes : bytes);
-          format = ref.format;
-        } else if (ref is BufferTextureRef) {
-          view = _bufferView(ref.ref);
-          format = ref.ref.format ?? 'R32G32B32A32_FLOAT';
-        } else {
-          view = _inline(_zeroTexel);
-          format = 'R32G32B32A32_FLOAT';
-        }
-        pass.bindTexelBuffer(
-          _texelSlot(shader, t.name),
-          view,
-          _formatOf(format),
-        );
-        continue;
-      }
-      pass.bindSeparateTexture(
-        _textureSlot(shader, t.name),
-        _texture(ref, t.type),
-      );
-    }
-    final samplers = info.samplers;
-    // A merged program's slots are named by their texture; the draw's own
-    // slot holds its sampler.
-    final merged = p.merged[d.pixel];
-    final own = merged == null
-        ? null
-        : id == merged.pixel
-        ? merged.pixelSamplers
-        : merged.vertexSamplers;
-    for (var k = 0; k < samplers.length; k++) {
-      final (slot, compare) = samplers[k];
-      pass.bindSeparateSampler(
-        _samplerSlot(shader, slot),
-        _sampler(
-          res.samplers[own == null ? slot : own[slot]] ??
-              (compare ? defaultCompareSampler : defaultSampler),
-        ),
-      );
-    }
   }
 }
 

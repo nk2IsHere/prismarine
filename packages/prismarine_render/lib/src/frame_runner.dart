@@ -31,6 +31,7 @@ part 'runner_present.dart';
 part 'runner_programs.dart';
 part 'runner_prepare.dart';
 part 'runner_pulled.dart';
+part 'runner_pulled_binds.dart';
 part 'runner_pulled_data.dart';
 part 'runner_pulled_draws.dart';
 part 'runner_pulled_parts.dart';
