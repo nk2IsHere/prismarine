@@ -386,4 +386,17 @@ void main() {
     }
     expect(clock >= 1 / 30 - 1e-12, isTrue);
   });
+
+  test('a new interval keeps the rate of the steps', () {
+    final p = FramePace()
+      ..intervalUs = 8333
+      ..divisor = 2;
+    p.setInterval(1 / 60);
+    expect(p.intervalUs, 16667);
+    expect(p.divisor, 1);
+    p.setInterval(1 / 120);
+    expect(p.divisor, 2);
+    final fixed = FramePace(fixed: 2)..setInterval(1 / 60);
+    expect(fixed.divisor, 2);
+  });
 }

@@ -11,3 +11,4 @@ export 'src/platform/mouse_look_mac.dart';
 export 'src/platform/mouse_look_wayland.dart';
 export 'src/platform/os_cursor.dart';
 export 'src/platform/window_focus.dart';
+export 'src/vsync_interval.dart';

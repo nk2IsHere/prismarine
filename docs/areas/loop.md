@@ -20,6 +20,12 @@ wait, up to 32 seconds. The wait starts over once a rate held for 30 s, or once 
 the last failed try, as after a heavy shot. In a scene that cannot hold the faster rate, a try costs about one second of
 late steps every 33 seconds. The `fixed` argument keeps one divisor for the whole run.
 
+The pace counts in the interval of the engine's frames. `VsyncInterval` measures it from the time stamps of the frames
+and `intervalSeconds` returns the display's refresh interval unless the measured one differs from it by more than a
+quarter. An engine without a vsync of its own, such as the Linux embedder of an engine without patch 0041, gives 60
+frames a second on a 120 Hz monitor. A headless compositor reports no refresh rate. `setInterval` sets a new interval and scales
+the divisor to keep the rate of the steps.
+
 ## GC pacing
 
 `GcPacing` keeps the idle notification of the engine away from the Dart VM between frames. Call `beginFrame` when a

@@ -43,6 +43,18 @@ class FramePace {
   /// late.
   double stepSeconds = 0;
 
+  /// Sets [intervalUs] and [intervalSeconds] from an interval in seconds. A
+  /// changed interval keeps the rate of the steps. The divisor scales by the
+  /// ratio of the old interval to the new one, unless `--pace=<n>` fixed it.
+  void setInterval(double seconds) {
+    final us = (seconds * 1e6).round();
+    if (us != intervalUs && _fixed == null) {
+      divisor = (divisor * intervalUs / us).round().clamp(1, maxDivisor);
+    }
+    intervalUs = us;
+    intervalSeconds = seconds;
+  }
+
   /// The span of one decision in microseconds.
   static const window = 1000000;
 
