@@ -770,9 +770,29 @@ extension _RunnerPulled on FrameRunner {
       ..[2] = objects
       ..[3] = materials;
     final v = _pulledVertexOf(p, d), f = _pulledPixelOf(p, d);
-    _pulledStage(pass, host, b, pool, d, vs, v, d.vertexResources);
+    _pulledStage(
+      pass,
+      host,
+      b,
+      pool,
+      d,
+      vs,
+      v,
+      d.vertexResources,
+      pixel: false,
+    );
     if (f != null) {
-      _pulledStage(pass, host, b, pool, d, fs, f, d.pixelResources);
+      _pulledStage(
+        pass,
+        host,
+        b,
+        pool,
+        d,
+        fs,
+        f,
+        d.pixelResources,
+        pixel: true,
+      );
     }
     final uses = _uses;
     if (uses == null || !first) {

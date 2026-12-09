@@ -24,6 +24,10 @@ final class _DrawCache {
 
   /// The draw in pulled form (runner_pulled.dart _pulledOf).
   _PulledDraw? pulledForm;
+
+  /// The inputs of its pulled stages as the first draw of a bucket
+  /// (runner_pulled_binds.dart).
+  _PulledInputs? pulledVertex, pulledPixel;
 }
 
 /// The shaders, pipeline and vertex sources of a recorded draw. Once its

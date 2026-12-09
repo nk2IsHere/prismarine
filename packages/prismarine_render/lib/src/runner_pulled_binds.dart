@@ -117,8 +117,31 @@ extension _RunnerPulledBinds on FrameRunner {
     return plan;
   }
 
+  /// Returns the inputs of the stage [plan] for the draw [d] in [res], found
+  /// once per draw and stage. The resources of a plan do not change once
+  /// made.
+  _PulledInputs _pulledInputs(
+    DrawPlan d,
+    _PulledStagePlan plan,
+    String id,
+    StageResources res,
+    bool pixel,
+  ) {
+    final cache = _cacheOf(d);
+    final had = pixel ? cache.pulledPixel : cache.pulledVertex;
+    if (had != null && identical(had.plan, plan)) return had;
+    // alloc: the first bucket of a draw with this stage program
+    final made = _PulledInputs(this, plan, id, res);
+    if (!pixel) {
+      cache.pulledVertex = made;
+    } else {
+      cache.pulledPixel = made;
+    }
+    return made;
+  }
+
   /// Binds the inputs of the stage [id] with [shader] for the draw [d] of
-  /// the bucket [b].
+  /// the bucket [b], its pixel stage with [pixel].
   void _pulledStage(
     gpu.RenderPass pass,
     UniformRing host,
@@ -127,15 +150,15 @@ extension _RunnerPulledBinds on FrameRunner {
     DrawPlan d,
     gpu.Shader shader,
     String id,
-    StageResources res,
-  ) {
+    StageResources res, {
+    required bool pixel,
+  }) {
     final plan = _pulledStagePlan(shader, id, d);
+    final inputs = _pulledInputs(d, plan, id, res, pixel);
+    final c = inputs.stage;
     final views = _stageViews;
     for (var k = 0; k < plan.uniformSlots.length; k++) {
-      pass.bindUniform(
-        plan.uniformSlots[k],
-        _uniform(host, res.blocks[plan.uniformNames[k]], plan.uniformSizes[k]),
-      );
+      pass.bindUniform(plan.uniformSlots[k], _stageUniform(host, c, k));
     }
     for (var k = 0; k < plan.storageSlots.length; k++) {
       final view = switch (plan.storageKinds[k]) {
@@ -173,7 +196,7 @@ extension _RunnerPulledBinds on FrameRunner {
         case _PulledTexture.texel:
           // A frame texel buffer, as the own record of the draw binds it.
           // Two locals, not a record per texel bind.
-          final ref = res.textures[name];
+          final ref = c.textures[k];
           final gpu.BufferView view;
           final String format;
           if (ref is BufferTexture) {
@@ -194,18 +217,35 @@ extension _RunnerPulledBinds on FrameRunner {
           // A frame texture, as the own record of the draw binds it.
           pass.bindSeparateTexture(
             plan.textureSlots[k],
-            _texture(res.textures[name], plan.textureTypes[k]),
+            _texture(c.textures[k], plan.textureTypes[k]),
           );
       }
     }
+    final samplers = inputs.samplers;
     for (var k = 0; k < plan.samplerSlots.length; k++) {
-      pass.bindSeparateSampler(
-        plan.samplerSlots[k],
-        _sampler(
-          res.samplers[plan.samplerKeys[k]] ??
-              (plan.samplerCompare[k] ? defaultCompareSampler : defaultSampler),
-        ),
-      );
+      pass.bindSeparateSampler(plan.samplerSlots[k], samplers[k]);
     }
   }
+}
+
+/// The inputs of a pulled stage for one draw: its blocks and textures in the
+/// order of the stage's record, with the entries of its blocks among the
+/// views of the runner, and its sampler objects in the order of the stage's
+/// sampler slots.
+final class _PulledInputs {
+  // alloc-cold: the first bucket of a draw with a stage program.
+  _PulledInputs(FrameRunner runner, this.plan, String id, StageResources res)
+    : stage = _StageInputs(runner, id, plan.info, res),
+      samplers = [
+        for (var k = 0; k < plan.samplerSlots.length; k++)
+          runner._sampler(
+            res.samplers[plan.samplerKeys[k]] ??
+                (plan.samplerCompare[k]
+                    ? defaultCompareSampler
+                    : defaultSampler),
+          ),
+      ];
+  final _PulledStagePlan plan;
+  final _StageInputs stage;
+  final List<gpu.PrismarineSampler> samplers;
 }
