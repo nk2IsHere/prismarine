@@ -131,7 +131,7 @@ extension _RunnerPulledBinds on FrameRunner {
     final had = pixel ? cache.pulledPixel : cache.pulledVertex;
     if (had != null && identical(had.plan, plan)) return had;
     // alloc: the first bucket of a draw with this stage program
-    final made = _PulledInputs(this, plan, id, res);
+    final made = _PulledInputs(this, plan, id, res, d);
     if (!pixel) {
       cache.pulledVertex = made;
     } else {
@@ -170,13 +170,10 @@ extension _RunnerPulledBinds on FrameRunner {
         // A program that can read a skinning output draws a draw without
         // one too (its skin stride 0 in the instance row): a stand-in,
         // unread. Skinned and unskinned draws never share a bucket.
-        _PulledStorage.skinOutput =>
-          switch ((d.geometry as DrawMeshGeometry).streams) {
-            final st when st.isNotEmpty => _bufferView(
-              BufferRef(st.values.first.$1.buffer),
-            ),
-            _ => _inline(_noSkinOutput),
-          },
+        _PulledStorage.skinOutput => switch (inputs.skinOutput) {
+          final r? => _bufferView(r),
+          null => _inline(_noSkinOutput),
+        },
         _ => _poolStream(pool, plan.storagePool[k], id, plan.storageNames[k]),
       };
       pass.bindStorageBuffer(plan.storageSlots[k], view);
@@ -185,7 +182,7 @@ extension _RunnerPulledBinds on FrameRunner {
       final name = plan.textureNames[k];
       switch (plan.textureKinds[k]) {
         case _PulledTexture.material:
-          final own = b.first.pixelResources.textures[name];
+          final own = inputs.own[k];
           final tex = own is TargetTexture
               ? _texture(own, 'texture2DArray')
               : b.arrays[name];
@@ -228,14 +225,29 @@ extension _RunnerPulledBinds on FrameRunner {
   }
 }
 
-/// The inputs of a pulled stage for one draw: its blocks and textures in the
-/// order of the stage's record, with the entries of its blocks among the
-/// views of the runner, and its sampler objects in the order of the stage's
-/// sampler slots.
+/// The inputs of a pulled stage for one draw [d]: its blocks and textures in
+/// the order of the stage's record, with the entries of its blocks among the
+/// views of the runner, its sampler objects in the order of the stage's
+/// sampler slots, the draw's own pixel textures by the stage's texture slots
+/// and the buffer of its skinning output.
 final class _PulledInputs {
   // alloc-cold: the first bucket of a draw with a stage program.
-  _PulledInputs(FrameRunner runner, this.plan, String id, StageResources res)
-    : stage = _StageInputs(runner, id, plan.info, res),
+  _PulledInputs(
+    FrameRunner runner,
+    this.plan,
+    String id,
+    StageResources res,
+    DrawPlan d,
+  ) : stage = _StageInputs(runner, id, plan.info, res),
+      own = [
+        for (final name in plan.textureNames) d.pixelResources.textures[name],
+      ],
+      skinOutput = switch (d.geometry) {
+        DrawMeshGeometry(:final streams) when streams.isNotEmpty => BufferRef(
+          streams.values.first.$1.buffer,
+        ),
+        _ => null,
+      },
       samplers = [
         for (var k = 0; k < plan.samplerSlots.length; k++)
           runner._sampler(
@@ -248,4 +260,6 @@ final class _PulledInputs {
   final _PulledStagePlan plan;
   final _StageInputs stage;
   final List<gpu.PrismarineSampler> samplers;
+  final List<TextureRef?> own;
+  final BufferRef? skinOutput;
 }

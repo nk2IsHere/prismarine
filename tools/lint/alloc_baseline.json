@@ -59,11 +59,11 @@
       "box": 5
     },
     "packages/prismarine_render": {
-      "new": 36,
+      "new": 35,
       "literal": 5,
       "string": 3,
       "closure": 1,
-      "iterate": 11,
+      "iterate": 9,
       "async": 4,
       "sdk": 6
     },
