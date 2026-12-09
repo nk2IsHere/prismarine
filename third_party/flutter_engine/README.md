@@ -410,7 +410,7 @@ first release with the patch.
 - `0038-linux-subsurface-mailbox.patch` presents the subsurface's swapchain in MAILBOX mode. A FIFO present waits
   for the compositor to show the last frame, and mutter on a headless virtual monitor shows a subsurface's frames only
   when something else redraws the screen: the raster thread waited up to 21 s there. The engine paces its frames by
-  its own timer at the monitor's refresh rate, so the subsurface still gets at most one frame a refresh.
+  the vsync of 0041 at the monitor's refresh rate, which gives the subsurface at most one frame a refresh.
 - `0039-gpu-pipeline-specialization-constants.patch` adds
   `InternalFlutterGpu_RenderPipeline_PrismarineSetConstants(pipeline, constants)`. A `Float32List` gives a render
   pipeline its specialization constants by constant id, which a shader declares as `layout(constant_id = n) const float
@@ -431,6 +431,14 @@ first release with the patch.
   skipped with a validation log line that gives the pipeline. The bundle copier of prismarine_shaders keeps the mark.
   The checks of gpu_smoke's `release_prismarine7.dart` use it. On prismarine6 the last of them ends the run on the RTX
   4060 Ti.
+- `0041-linux-vsync-monitor-rate.patch` gives the Linux embedder a vsync callback. Without one the engine paces its
+  frames by `VsyncWaiterFallback`, a timer with a fixed interval of 1/60 s, which kept a 120 Hz monitor at 60 frames a
+  second. The callback gives each frame the next tick of a grid at the refresh period of the monitor that shows the
+  implicit view, else of the primary monitor. The GTK thread reads the period again once a second, which follows a
+  move of the window to another monitor and a change of its mode. A monitor with a variable refresh rate gives its
+  highest rate. On the workstation's headless GNOME Shell at 3840 × 2160 and 120 Hz, a light scene of a game ran
+  at 114 frames a second where the timer gave 60, with the same stage times. `fl_engine_test`'s `VsyncOnPeriodGrid`
+  checks the grid. It has not run yet, since no machine keeps a Linux unit-test out dir.
 
 ## Checks of the current release
 

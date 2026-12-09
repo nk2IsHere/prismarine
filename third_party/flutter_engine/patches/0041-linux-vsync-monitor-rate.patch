@@ -1,0 +1,187 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Wed, 9 Dec 2026 20:00:00 +0100
+Subject: [PATCH] linux (prismarine): the engine's frames follow the refresh
+ rate of the monitor
+
+The Linux embedder gave the engine no vsync callback. The engine then paced its frames by the timer of
+VsyncWaiterFallback, which has a fixed interval of 1/60 s and snaps each frame to that grid. On a 120 Hz monitor the
+frames stayed at 60 a second and a frame a little over 16.7 ms waited until 33.3 ms. The Windows embedder gives the
+engine DWM's interval. The callback now gives each frame the next tick of a grid at the refresh period of the monitor
+that shows the implicit view, else of the primary monitor, from the engine's start. The GTK thread reads the period
+again once a second, which follows a move of the window and a change of the monitor's mode. A monitor with a variable
+refresh rate gives its highest rate. FlutterEngineOnVsync posts the frame to the UI task runner for its start time,
+which makes the call safe on the UI thread where the engine calls the callback. A headless GNOME Shell at 3840 x 2160
+and 120 Hz showed 114 frames a second where the timer gave 60.
+---
+--- a/engine/src/flutter/shell/platform/linux/fl_engine.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <epoxy/egl.h>
+ #include <gmodule.h>
++#include <gtk/gtk.h>
+ 
+ #include <cstring>
+ 
+@@ -37,6 +38,12 @@
+ static constexpr int32_t kMousePointerDeviceId = 0;
+ static constexpr int32_t kPointerPanZoomDeviceId = 1;
+ 
++// prismarine: the frame period before the refresh rate of a monitor is known.
++static constexpr gint64 kDefaultVsyncPeriodNs = 1000000000 / 60;
++
++// prismarine: the time between two reads of the monitor's refresh rate.
++static constexpr gint64 kVsyncPeriodCheckNs = 1000000000;
++
+ struct _FlEngine {
+   GObject parent_instance;
+ 
+@@ -108,6 +115,14 @@
+   // engine threads and GTK.
+   GMutex renderables_mutex;
+ 
++  // prismarine: the frame period in ns of the monitor that shows the implicit
++  // view, the start of the grid of frames and the time of the last read of the
++  // monitor's rate, on the clock of FlutterEngineGetCurrentTime. The GTK
++  // thread writes the period and the UI thread of the engine reads it.
++  gint64 vsync_period_ns;
++  gint64 vsync_phase_ns;
++  gint64 vsync_checked_ns;
++
+   // Function to call when a platform message is received.
+   FlEnginePlatformMessageHandler platform_message_handler;
+   gpointer platform_message_handler_data;
+@@ -497,6 +512,65 @@
+   fl_task_runner_post_flutter_task(self->task_runner, task, target_time_nanos);
+ }
+ 
++// prismarine: reads the refresh rate of the monitor that shows the implicit
++// view, else of the primary monitor, into the frame period. Runs on the GTK
++// thread.
++static gboolean update_vsync_period(gpointer user_data) {
++  FlEngine* self = FL_ENGINE(user_data);
++  GdkDisplay* display = gdk_display_get_default();
++  if (display == nullptr) {
++    return G_SOURCE_REMOVE;
++  }
++  GdkMonitor* monitor = nullptr;
++  g_autoptr(FlRenderable) renderable =
++      get_renderable(self, flutter::kFlutterImplicitViewId);
++  if (renderable != nullptr && GTK_IS_WIDGET(renderable)) {
++    GdkWindow* window = gtk_widget_get_window(GTK_WIDGET(renderable));
++    if (window != nullptr) {
++      monitor = gdk_display_get_monitor_at_window(display, window);
++    }
++  }
++  if (monitor == nullptr) {
++    monitor = gdk_display_get_primary_monitor(display);
++  }
++  if (monitor == nullptr && gdk_display_get_n_monitors(display) > 0) {
++    monitor = gdk_display_get_monitor(display, 0);
++  }
++  // The rate is in mHz. A rate under 24 Hz is unknown.
++  const gint64 millihertz =
++      monitor != nullptr ? gdk_monitor_get_refresh_rate(monitor) : 0;
++  const gint64 period = millihertz >= 24000
++                            ? G_GINT64_CONSTANT(1000000000000) / millihertz
++                            : kDefaultVsyncPeriodNs;
++  __atomic_store_n(&self->vsync_period_ns, period, __ATOMIC_RELAXED);
++  return G_SOURCE_REMOVE;
++}
++
++// prismarine: gives the engine its next frame on the grid of the monitor's
++// refresh period. Without this callback the engine paces its frames by a timer
++// at 60 Hz whatever the monitor's rate. The engine calls it on its UI thread.
++// FlutterEngineOnVsync only posts the frame to the UI task runner for its
++// start time, which makes the call safe there. The period is read again from
++// the monitor once a second on the GTK thread, which follows a move of the
++// window to another monitor and a change of the monitor's mode. A variable
++// refresh rate monitor gives its highest rate.
++static void fl_engine_vsync_cb(void* user_data, intptr_t baton) {
++  FlEngine* self = static_cast<FlEngine*>(user_data);
++  const gint64 now = self->embedder_api.GetCurrentTime();
++  if (now - self->vsync_checked_ns >= kVsyncPeriodCheckNs) {
++    self->vsync_checked_ns = now;
++    g_idle_add_full(G_PRIORITY_DEFAULT, update_vsync_period, g_object_ref(self),
++                    g_object_unref);
++  }
++  const gint64 period =
++      __atomic_load_n(&self->vsync_period_ns, __ATOMIC_RELAXED);
++  // The first tick of the grid at or after now.
++  const gint64 elapsed = MAX(now - self->vsync_phase_ns, 0);
++  const gint64 ticks = elapsed / period + (elapsed % period != 0 ? 1 : 0);
++  const gint64 start = self->vsync_phase_ns + ticks * period;
++  self->embedder_api.OnVsync(self->engine, baton, start, start + period);
++}
++
+ // Called when a platform message is received from the engine.
+ static void fl_engine_platform_message_cb(const FlutterPlatformMessage* message,
+                                           void* user_data) {
+@@ -929,6 +1003,11 @@
+   args.dart_entrypoint_argv =
+       reinterpret_cast<const char* const*>(dart_entrypoint_args);
+   args.engine_id = reinterpret_cast<int64_t>(self);
++  self->vsync_phase_ns = self->embedder_api.GetCurrentTime();
++  self->vsync_checked_ns = self->vsync_phase_ns;
++  self->vsync_period_ns = kDefaultVsyncPeriodNs;
++  update_vsync_period(self);
++  args.vsync_callback = fl_engine_vsync_cb;
+ 
+   FlutterCompositor compositor = {};
+   compositor.struct_size = sizeof(FlutterCompositor);
+--- a/engine/src/flutter/shell/platform/linux/fl_engine_test.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_engine_test.cc
+@@ -399,6 +399,50 @@
+   StartEngine();
+ 
+   EXPECT_TRUE(called);
++}
++
++// prismarine: checks that the engine's frames lie on the grid of the
++// monitor's refresh period from the engine's start.
++TEST_F(FlEngineTest, VsyncOnPeriodGrid) {
++  VsyncCallback vsync = nullptr;
++  void* vsync_user_data = nullptr;
++  fl_engine_get_embedder_api(engine)->Initialize = MOCK_ENGINE_PROC(
++      Initialize, ([&vsync, &vsync_user_data](
++                       size_t version, const FlutterRendererConfig* config,
++                       const FlutterProjectArgs* args, void* user_data,
++                       FLUTTER_API_SYMBOL(FlutterEngine) * engine_out) {
++        vsync = args->vsync_callback;
++        vsync_user_data = user_data;
++        return kSuccess;
++      }));
++  fl_engine_get_embedder_api(engine)->RunInitialized =
++      MOCK_ENGINE_PROC(RunInitialized, ([](auto engine) { return kSuccess; }));
++  uint64_t now = 1000000000;
++  fl_engine_get_embedder_api(engine)->GetCurrentTime =
++      MOCK_ENGINE_PROC(GetCurrentTime, ([&now]() { return now; }));
++  intptr_t got_baton = 0;
++  uint64_t got_start = 0, got_target = 0;
++  fl_engine_get_embedder_api(engine)->OnVsync = MOCK_ENGINE_PROC(
++      OnVsync, ([&got_baton, &got_start, &got_target](
++                    auto engine, intptr_t baton, uint64_t start,
++                    uint64_t target) {
++        got_baton = baton;
++        got_start = start;
++        got_target = target;
++        return kSuccess;
++      }));
++
++  StartEngine();
++  ASSERT_NE(vsync, nullptr);
++
++  now += 5000000;
++  vsync(vsync_user_data, 7);
++  EXPECT_EQ(got_baton, 7);
++  ASSERT_GT(got_target, got_start);
++  const uint64_t period = got_target - got_start;
++  EXPECT_GE(got_start, now);
++  EXPECT_LT(got_start - now, period);
++  EXPECT_EQ((got_start - 1000000000) % period, 0u);
+ }
+ 
+ TEST_F(FlEngineTest, EngineId) {
+-- 
+2.53.0
