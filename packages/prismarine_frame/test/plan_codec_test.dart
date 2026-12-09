@@ -303,6 +303,37 @@ void main() {
     expect(back(bytes(9)), same(changed));
   });
 
+  test("a steady role's bytes go by id without being read", () {
+    final w = PlanWriter(), r = PlanReader();
+    final role = FrameRole('test steady bytes');
+    final b = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]);
+    Uint8List back({required bool steady}) => r
+        .read(
+          w.write(
+            FramePlan(
+              const {},
+              const [],
+              frameBlocks: {role.block: b},
+              steadyBlocks: steady ? {b} : const {},
+            ),
+          ),
+        )
+        .$1!
+        .frameBlocks[role.block]!;
+    final first = back(steady: true);
+    expect(first[0], 1);
+    // Marked steady after a message that carried it: sent by id, so a
+    // change the builder left unmarked stays unread.
+    b[0] = 9;
+    expect(back(steady: true)[0], 1);
+    // Unmarked: read and sent again.
+    expect(back(steady: false)[0], 9);
+    // Marked after a message without it: read as an unmarked block.
+    w.write(FramePlan(const {}, const []));
+    b[0] = 7;
+    expect(back(steady: true)[0], 7);
+  });
+
   test('a kept pass with a draw replaced is edited in place', () {
     final w = PlanWriter(), r = PlanReader();
     DrawPlan draw(int v) => DrawPlan(

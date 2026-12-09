@@ -72,6 +72,14 @@ class PlanWriter {
   final _table = PlanIds();
   int _message = 0;
 
+  /// The steady blocks of the plan being written (FramePlan.steadyBlocks).
+  Set<Uint8List> _steady = const {};
+
+  /// Whether the bytes of [id], [b], are steady and were checked in the last
+  /// message, which makes them the bytes the reader holds.
+  bool _steadySince(int id, Uint8List b) =>
+      _checked[id] == _message - 1 && _steady.contains(b);
+
   /// The ids of the blocks and objects that a draw or dispatch refers to
   /// while it is written by value ([_naming]).
   var _named = Int32List(256);
@@ -221,7 +229,9 @@ class PlanWriter {
       // kept pass holds them, and a pass sent again whole, reshaped or at
       // another place, then names them by id.
       _inPlan = true;
+      _steady = plan.steadyBlocks;
       _plan(plan);
+      _steady = const {};
       _inPlan = false;
     }
     _int(draws.length);
@@ -426,6 +436,7 @@ class PlanWriter {
     final id = _ids[b];
     if (id != null) {
       if (_checked[id] == _message ||
+          _steadySince(id, b) ||
           (_sentLength[id] == b.length && _sent[id] == _hash(b))) {
         _int(tagRef);
         _int(id);
@@ -576,8 +587,18 @@ class PlanWriter {
   /// copy goes into [st]. The old copy of an object changed in place is
   /// dropped.
   void _roleNative(PlanBlockStore st, Uint8List role, Uint8List b) {
-    final h = _hash(b);
     final known = _roleIds[b];
+    if (known != null &&
+        known < _objects.length &&
+        _objects[known] != null &&
+        _steadySince(known, b)) {
+      _int(tagRef);
+      _int(known);
+      _lastUse[known] = _message;
+      _checked[known] = _message;
+      return;
+    }
+    final h = _hash(b);
     int? same;
     if (known != null) {
       if (_checked[known] == _message ||

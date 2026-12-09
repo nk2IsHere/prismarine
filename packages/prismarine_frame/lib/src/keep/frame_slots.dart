@@ -46,6 +46,21 @@ final class FrameSlots {
   ];
   Map<String, int> get retained => _retained[_frame % 3];
 
+  /// The frame's steady blocks (FramePlan.steadyBlocks), in the role maps'
+  /// turn, and the last frame published.
+  final _steady = [
+    KeptSet<Uint8List>.identity(),
+    KeptSet<Uint8List>.identity(),
+    KeptSet<Uint8List>.identity(),
+  ];
+  int _lastPublished = -2;
+
+  /// Marks [bytes], a role's bytes this frame, as the same bytes that the
+  /// last frame gave. A mark counts only when the last frame was published.
+  void markSteady(Uint8List bytes) {
+    if (_lastPublished == _frame - 1) _steady[_frame % 3].add(bytes);
+  }
+
   /// Each role's bytes in turn ([roleCopy]), by the role's block.
   final _rings = HashMap<Uint8List, BlockRing>.identity();
 
@@ -80,6 +95,7 @@ final class FrameSlots {
     warnings.clear();
     _frame++;
     _retained[_frame % 3].clear();
+    _steady[_frame % 3].clear();
     return _roles[_frame % 3]..clear();
   }
 
@@ -145,12 +161,14 @@ final class FrameSlots {
     final b = _lastBuffers = _sameBuffers(_lastBuffers, buffers)
         ? _lastBuffers!
         : Map.of(buffers);
+    _lastPublished = _frame;
     return FramePlan(
       t,
       list,
       buffers: b,
       frameBlocks: roles,
       retained: retained,
+      steadyBlocks: _steady[_frame % 3],
     );
   }
 

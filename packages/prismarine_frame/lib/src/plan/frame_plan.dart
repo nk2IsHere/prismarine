@@ -11,6 +11,7 @@ class FramePlan {
     Map<String, BufferSpec>? buffers,
     Map<Uint8List, Uint8List>? frameBlocks,
     this.retained = const {},
+    this.steadyBlocks = const {},
   }) : buffers = buffers ?? {},
        frameBlocks = frameBlocks ?? HashMap.identity();
 
@@ -34,6 +35,11 @@ class FramePlan {
   /// changes. The plan is whole either way. A runner that has not run a stamp
   /// runs the pass.
   final Map<String, int> retained;
+
+  /// The bytes of [frameBlocks] that hold what they held in the last plan of
+  /// their builder, which the plan codec then sends by id without reading
+  /// them ([FrameSlots.markSteady]). A block left out is read as before.
+  final Set<Uint8List> steadyBlocks;
 
   /// Returns the constant block [b] of a draw as this frame binds it. A role
   /// gives its bytes for the frame and any other block is returned as it is.
