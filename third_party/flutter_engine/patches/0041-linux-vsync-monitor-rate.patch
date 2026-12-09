@@ -1,4 +1,4 @@
-From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From 86d487a26650656b22a7103d13107a5b9a978753 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Wed, 9 Dec 2026 20:00:00 +0100
 Subject: [PATCH] linux (prismarine): the engine's frames follow the refresh
@@ -13,7 +13,18 @@ again once a second, which follows a move of the window and a change of the moni
 refresh rate gives its highest rate. FlutterEngineOnVsync posts the frame to the UI task runner for its start time,
 which makes the call safe on the UI thread where the engine calls the callback. A headless GNOME Shell at 3840 x 2160
 and 120 Hz showed 114 frames a second where the timer gave 60.
+
+The mock engine of the unit tests gets GetCurrentTime and OnVsync. The
+start of the engine now calls GetCurrentTime, which its proc table left
+null.
 ---
+ .../flutter/shell/platform/linux/fl_engine.cc | 79 +++++++++++++++++++
+ .../shell/platform/linux/fl_engine_test.cc    | 44 +++++++++++
+ .../platform/linux/testing/mock_engine.cc     | 15 ++++
+ 3 files changed, 138 insertions(+)
+
+diff --git a/engine/src/flutter/shell/platform/linux/fl_engine.cc b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+index ffa62ccebd..2b23f87737 100644
 --- a/engine/src/flutter/shell/platform/linux/fl_engine.cc
 +++ b/engine/src/flutter/shell/platform/linux/fl_engine.cc
 @@ -6,6 +6,7 @@
@@ -24,7 +35,7 @@ and 120 Hz showed 114 frames a second where the timer gave 60.
  
  #include <cstring>
  
-@@ -37,6 +38,12 @@
+@@ -37,6 +38,12 @@ static constexpr size_t kPlatformTaskRunnerIdentifier = 1;
  static constexpr int32_t kMousePointerDeviceId = 0;
  static constexpr int32_t kPointerPanZoomDeviceId = 1;
  
@@ -37,7 +48,7 @@ and 120 Hz showed 114 frames a second where the timer gave 60.
  struct _FlEngine {
    GObject parent_instance;
  
-@@ -108,6 +115,14 @@
+@@ -108,6 +115,14 @@ struct _FlEngine {
    // engine threads and GTK.
    GMutex renderables_mutex;
  
@@ -52,7 +63,7 @@ and 120 Hz showed 114 frames a second where the timer gave 60.
    // Function to call when a platform message is received.
    FlEnginePlatformMessageHandler platform_message_handler;
    gpointer platform_message_handler_data;
-@@ -497,6 +512,65 @@
+@@ -497,6 +512,65 @@ static void fl_engine_post_task(FlutterTask task,
    fl_task_runner_post_flutter_task(self->task_runner, task, target_time_nanos);
  }
  
@@ -118,7 +129,7 @@ and 120 Hz showed 114 frames a second where the timer gave 60.
  // Called when a platform message is received from the engine.
  static void fl_engine_platform_message_cb(const FlutterPlatformMessage* message,
                                            void* user_data) {
-@@ -929,6 +1003,11 @@
+@@ -929,6 +1003,11 @@ gboolean fl_engine_start(FlEngine* self, GError** error) {
    args.dart_entrypoint_argv =
        reinterpret_cast<const char* const*>(dart_entrypoint_args);
    args.engine_id = reinterpret_cast<int64_t>(self);
@@ -130,14 +141,14 @@ and 120 Hz showed 114 frames a second where the timer gave 60.
  
    FlutterCompositor compositor = {};
    compositor.struct_size = sizeof(FlutterCompositor);
+diff --git a/engine/src/flutter/shell/platform/linux/fl_engine_test.cc b/engine/src/flutter/shell/platform/linux/fl_engine_test.cc
+index dd2528e248..d7ba2ca6ef 100644
 --- a/engine/src/flutter/shell/platform/linux/fl_engine_test.cc
 +++ b/engine/src/flutter/shell/platform/linux/fl_engine_test.cc
-@@ -399,6 +399,50 @@
-   StartEngine();
- 
+@@ -401,6 +401,50 @@ TEST_F(FlEngineTest, DartEntrypointArgs) {
    EXPECT_TRUE(called);
-+}
-+
+ }
+ 
 +// prismarine: checks that the engine's frames lie on the grid of the
 +// monitor's refresh period from the engine's start.
 +TEST_F(FlEngineTest, VsyncOnPeriodGrid) {
@@ -180,8 +191,43 @@ and 120 Hz showed 114 frames a second where the timer gave 60.
 +  EXPECT_GE(got_start, now);
 +  EXPECT_LT(got_start - now, period);
 +  EXPECT_EQ((got_start - 1000000000) % period, 0u);
++}
++
+ TEST_F(FlEngineTest, EngineId) {
+   int64_t engine_id;
+   fl_engine_get_embedder_api(engine)->Initialize = MOCK_ENGINE_PROC(
+diff --git a/engine/src/flutter/shell/platform/linux/testing/mock_engine.cc b/engine/src/flutter/shell/platform/linux/testing/mock_engine.cc
+index c414ff14a2..6f3157dabe 100644
+--- a/engine/src/flutter/shell/platform/linux/testing/mock_engine.cc
++++ b/engine/src/flutter/shell/platform/linux/testing/mock_engine.cc
+@@ -194,6 +194,19 @@ FlutterEngineResult FlutterEngineRemoveView(FLUTTER_API_SYMBOL(FlutterEngine)
+   return kSuccess;
  }
  
- TEST_F(FlEngineTest, EngineId) {
++// prismarine: the start of the engine reads the time for its vsync.
++uint64_t FlutterEngineGetCurrentTime() {
++  return g_get_monotonic_time() * 1000;
++}
++
++FlutterEngineResult FlutterEngineOnVsync(FLUTTER_API_SYMBOL(FlutterEngine)
++                                             engine,
++                                         intptr_t baton,
++                                         uint64_t frame_start_time_nanos,
++                                         uint64_t frame_target_time_nanos) {
++  return kSuccess;
++}
++
+ }  // namespace
+ 
+ FlutterEngineResult FlutterEngineGetProcAddresses(
+@@ -236,5 +249,7 @@ FlutterEngineResult FlutterEngineGetProcAddresses(
+   table->NotifyDisplayUpdate = &FlutterEngineNotifyDisplayUpdate;
+   table->AddView = &FlutterEngineAddView;
+   table->RemoveView = &FlutterEngineRemoveView;
++  table->GetCurrentTime = &FlutterEngineGetCurrentTime;
++  table->OnVsync = &FlutterEngineOnVsync;
+   return kSuccess;
+ }
 -- 
 2.53.0
+
