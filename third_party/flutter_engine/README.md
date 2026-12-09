@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine7`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine8`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,10 +51,10 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine7 on the tree of
-prismarine6 the patch was 0040. Each macOS out dir then took 1 to 2 minutes at 6 jobs, each Linux out dir 2 minutes at 6
-jobs and the Linux arm64 debug out dir 5 minutes. The Windows out dirs took 9 minutes for x64 and 19 for arm64 in
-release and 9 and 6 minutes in debug, at 10 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine8 on the tree of
+prismarine7 the patch was 0041, which changes only the Linux embedder. Each macOS out dir then took 4 to 6 s at 6 jobs
+and each Linux out dir 15 to 45 s at 6 jobs. The Windows out dirs took 4 minutes each in release and 7 minutes for x64
+and 3 for arm64 in debug, at 10 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -431,32 +431,41 @@ first release with the patch.
   skipped with a validation log line that gives the pipeline. The bundle copier of prismarine_shaders keeps the mark.
   The checks of gpu_smoke's `release_prismarine7.dart` use it. On prismarine6 the last of them ends the run on the RTX
   4060 Ti.
-- `0041-linux-vsync-monitor-rate.patch` gives the Linux embedder a vsync callback. Without one the engine paces its
-  frames by `VsyncWaiterFallback`, a timer with a fixed interval of 1/60 s, which kept a 120 Hz monitor at 60 frames a
-  second. The callback gives each frame the next tick of a grid at the refresh period of the monitor that shows the
-  implicit view, else of the primary monitor. The GTK thread reads the period again once a second, which follows a
+- `0041-linux-vsync-monitor-rate.patch` (prismarine8) gives the Linux embedder a vsync callback. Without one the engine
+  paces its frames by `VsyncWaiterFallback`, a timer with a fixed interval of 1/60 s, which kept a 120 Hz monitor at 60
+  frames a second. The callback gives each frame the next tick of a grid at the refresh period of the monitor that shows
+  the implicit view, else of the primary monitor. The GTK thread reads the period again once a second, which follows a
   move of the window to another monitor and a change of its mode. A monitor with a variable refresh rate gives its
-  highest rate. On the workstation's headless GNOME Shell at 3840 × 2160 and 120 Hz, a light scene of a game ran
-  at 114 frames a second where the timer gave 60, with the same stage times. `fl_engine_test`'s `VsyncOnPeriodGrid`
-  checks the grid. It has not run yet, since no machine keeps a Linux unit-test out dir.
+  highest rate. On the workstation's headless GNOME Shell at 3840 × 2160 and 120 Hz, a light scene of a game ran at 114
+  frames a second where the timer gave 60, with the same stage times. `fl_engine_test`'s `VsyncOnPeriodGrid` checks the
+  grid. The mock engine of the unit tests gets `GetCurrentTime` and `OnVsync`, which the start of the engine calls.
+  `flutter_linux_unittests` builds in under a minute in a copy of the out dir `host_debug`.
 
 ## Checks of the current release
 
-These checks ran on release prismarine7. It is prismarine6 with patch 0040, which leaves the uniform blocks that a stage
-declares and does not read out of the pipeline's descriptor layout.
+These checks ran on release prismarine8. It is prismarine7 with patch 0041, which gives the Linux embedder a vsync at
+the refresh rate of the monitor. The macOS and Windows engines hold the code of prismarine7.
 
 - gpu_smoke passes every check on Metal from the fetched macOS arm64 archive and on Vulkan on an RTX 4060 Ti with
-  NVIDIA's driver 610 under a headless GNOME Shell from the fetched Linux x64 archive. The checks of prismarine7 draw
-  with a pixel stage whose one resource is a texture declared apart, with an unread uniform block bound and with that
-  block left unbound. No draw was skipped for a missing uniform block. The checks of prismarine5 draw with the shaders'
-  default constants, with a fragment constant and with a vertex constant. The checks of prismarine1 compact the old
-  space from 69 MB to 37 MB of capacity after 64 MB of small objects with every other one dropped.
+  NVIDIA's driver 610 under a headless GNOME Shell from the fetched Linux x64 archive, with and without the Khronos
+  validation layer, which reported no error. The checks of prismarine7 draw with a pixel stage whose one resource is a
+  texture declared apart, with an unread uniform block bound and with that block left unbound. No draw was skipped for
+  a missing uniform block. The checks of prismarine5 draw with the shaders' default constants, with a fragment constant
+  and with a vertex constant. The checks of prismarine1 compact the old space from 69 MB to 37 MB of capacity after
+  64 MB of small objects with every other one dropped.
+- `flutter_linux_unittests` with the GL renderer under a headless GNOME Shell passes 762 tests with 0041 and 761
+  without it. The extra test is `VsyncOnPeriodGrid`. The same 5 tests fail on both, 4 of `FlGnomeSettingsTest` and
+  `FlViewTest.StateUpdateDoesNotHappenInInit`.
+- A game on prismarine built on the fetched Linux x64 archive ran the first scene of a route at 99 and 108 frames a
+  second in two rounds on a headless GNOME Shell at 3840 × 2160 and 120 Hz, with a median frame gap of 8.33 ms. The
+  game's earlier release on prismarine7 ran the same scene at 48 and 57 frames a second with a median gap of 16.67 ms.
+  The load average of the 16 cores was 15 to 27.
 - The impellerc of prismarine7 and the one of prismarine6 built the same bundles from the programs of a game on
   prismarine, 4,044 shaders for Metal and Vulkan in 414 bundles. Every bundle without an unread block is
   byte-identical. The two bundles with an unread block differ only in the mark of that block, and their code and
   reflection are identical.
 - The Windows archives are built in a VM, fetched there and gpu_smoke builds on them. The VM has no Vulkan device and no
-  arm64 CPU, so gpu_smoke ran on no Windows machine for this release. On release mcsm11 the checks of release 11 passed
+  arm64 CPU. gpu_smoke ran on no Windows machine for this release. On release mcsm11 the checks of release 11 passed
   on Vulkan and on ANGLE on an Intel UHD 620.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
