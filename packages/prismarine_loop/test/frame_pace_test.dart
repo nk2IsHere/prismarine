@@ -1,9 +1,11 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:prismarine_loop/prismarine_loop.dart';
 
-/// Runs [seconds] of display frames at 120 Hz. A step takes [stepFrames]
-/// display frames when the pace allows fewer. Every [dropEvery]-th step gets
-/// no picture. The stages take [stageMs].
+/// Runs [seconds] of display frames of [frame] µs, 120 Hz by default. A step
+/// takes [stepFrames] display frames when the pace allows fewer. Every
+/// [dropEvery]-th step gets no picture. The stages take [stageMs], and the GPU
+/// [slowGpuMs] on every [slowEvery]-th step. Steps that are not [presented]
+/// owe no picture and get none.
 ({int now, int shown}) _run(
   FramePace p, {
   required int from,
@@ -12,8 +14,11 @@ import 'package:prismarine_loop/prismarine_loop.dart';
   int stepFrames = 1,
   int dropEvery = 0,
   double stageMs = 4,
+  bool presented = true,
+  int frame = 8333,
+  int slowEvery = 0,
+  double slowGpuMs = 0,
 }) {
-  const frame = 8333;
   var now = from, steps = 0, busyUntil = from;
   final end = from + (seconds * 1e6).round();
   while (now < end) {
@@ -21,15 +26,16 @@ import 'package:prismarine_loop/prismarine_loop.dart';
     if (now < busyUntil) continue;
     if (p.begin(now) < 0) continue;
     busyUntil = now + (stepFrames - 1) * frame + 1;
-    if (dropEvery == 0 || ++steps % dropEvery != 0) shown++;
+    steps++;
+    if (presented && (dropEvery == 0 || steps % dropEvery != 0)) shown++;
     p.end(
       now + 1000,
-      presented: true,
+      presented: presented,
       shown: shown,
       simMs: stageMs,
       uiMs: stageMs,
       buildMs: stageMs,
-      gpuMs: stageMs,
+      gpuMs: slowEvery > 0 && steps % slowEvery == 0 ? slowGpuMs : stageMs,
     );
   }
   return (now: now, shown: shown);
@@ -64,8 +70,8 @@ void main() {
     );
     expect(p.divisor, 2);
     expect(p.downs, 1);
-    // At pace 2 the steps are on time. The stages do not fit the display
-    // rate.
+    // At pace 2 the steps are on time. A try of the display rate goes back
+    // at its first window.
     _run(
       p,
       from: a.now,
@@ -75,7 +81,8 @@ void main() {
       stageMs: 14,
     );
     expect(p.divisor, 2);
-    expect(p.downs, 1);
+    expect(p.ups, 1);
+    expect(p.downs, 2);
   });
 
   test('too few pictures take the pace down after two windows', () {
@@ -116,21 +123,39 @@ void main() {
     expect(p.ups, 1);
   });
 
-  test('stages that fit one by one but not in a row keep the pace', () {
-    final p = pace();
-    final a = _run(
-      p,
-      from: 0,
-      shown: 0,
-      seconds: 3,
-      stepFrames: 2,
-      stageMs: 14,
-    );
-    expect(p.divisor, 2);
+  test('stages that do not fit the faster rate wait longer for a try', () {
+    int upAfter(double stageMs) {
+      final p = pace();
+      var s = (now: 0, shown: 0);
+      while (p.divisor == 1) {
+        s = _run(
+          p,
+          from: s.now,
+          shown: s.shown,
+          seconds: 0.1,
+          stepFrames: 2,
+          stageMs: stageMs,
+        );
+      }
+      for (var w = 1; w <= 100; w++) {
+        s = _run(
+          p,
+          from: s.now,
+          shown: s.shown,
+          seconds: 0.1,
+          stageMs: stageMs,
+        );
+        if (p.divisor == 1) return w;
+      }
+      return -1;
+    }
+
     // The simulation, the build and the record take 6.5 ms each and 19.5 ms
-    // in a row.
-    _run(p, from: a.now, shown: a.shown, seconds: 10, stageMs: 6.5);
-    expect(p.divisor, 2);
+    // in a row, over the chain's limit.
+    final slow = upAfter(6.5), fit = upAfter(4);
+    // In tenths of a second: two windows, or four.
+    expect(fit, inInclusiveRange(11, 30));
+    expect(slow, inInclusiveRange(fit + 10, 50));
   });
 
   test('a rate that does not hold is tried again after longer waits', () {
@@ -204,6 +229,144 @@ void main() {
         gpuMs: 1,
       );
     }
+    expect(p.divisor, 1);
+  });
+
+  test('a long stretch that owes no pictures keeps the pace', () {
+    final p = pace();
+    var s = _run(p, from: 0, shown: 0, seconds: 40, stageMs: 6);
+    expect(p.divisor, 1);
+    // A pause menu over a hidden scene for 30 s: late steps, slow stages
+    // and no pictures.
+    s = _run(
+      p,
+      from: s.now,
+      shown: s.shown,
+      seconds: 30,
+      stepFrames: 3,
+      stageMs: 30,
+      presented: false,
+    );
+    expect(p.divisor, 1);
+    expect(p.downs, 0);
+    _run(p, from: s.now, shown: s.shown, seconds: 10, stageMs: 6);
+    expect(p.divisor, 1);
+    expect(p.downs, 0);
+  });
+
+  /// Plays [seconds] at 60 Hz of a scene that holds the rate but does not
+  /// fit it by the stage times: the GPU takes 22 ms on one step in five.
+  ({int now, int shown}) holds(
+    FramePace p,
+    ({int now, int shown}) s,
+    double seconds,
+  ) => _run(
+    p,
+    from: s.now,
+    shown: s.shown,
+    seconds: seconds,
+    frame: 16667,
+    stageMs: 6,
+    slowEvery: 5,
+    slowGpuMs: 22,
+  );
+
+  /// Plays [seconds] at 60 Hz in which every step takes [stepFrames] display
+  /// frames.
+  ({int now, int shown}) slow(
+    FramePace p,
+    ({int now, int shown}) s,
+    double seconds, {
+    int stepFrames = 2,
+    double stageMs = 6,
+  }) => _run(
+    p,
+    from: s.now,
+    shown: s.shown,
+    seconds: seconds,
+    stepFrames: stepFrames,
+    frame: 16667,
+    stageMs: stageMs,
+  );
+
+  test('a burst does not keep a slower rate', () {
+    final p = FramePace()..intervalUs = 16667;
+    var s = holds(p, (now: 0, shown: 0), 40);
+    expect(p.divisor, 1);
+    // A window drag: two seconds of late steps.
+    s = slow(p, s, 2);
+    expect(p.divisor, 2);
+    s = holds(p, s, 6);
+    expect(p.divisor, 1);
+    expect(p.ups, 1);
+    // Another burst soon after the try. The next try waits longer.
+    s = slow(p, s, 2);
+    expect(p.divisor, 2);
+    s = holds(p, s, 4);
+    expect(p.divisor, 2);
+    holds(p, s, 10);
+    expect(p.divisor, 1);
+    expect(p.ups, 2);
+  });
+
+  test(
+    'after a slow stretch of real frames fast frames bring the rate back',
+    () {
+      final p = FramePace()..intervalUs = 16667;
+      var s = holds(p, (now: 0, shown: 0), 10);
+      expect(p.divisor, 1);
+      // A heavy shot for 40 s: every step takes three display frames, about
+      // 20 steps a second, and its tries of faster rates fail.
+      s = slow(p, s, 40, stepFrames: 3, stageMs: 12);
+      expect(p.divisor, 3);
+      expect(p.ups, greaterThan(1));
+      // Fast frames again, with stage times that do not fit the display rate.
+      final from = s.now;
+      for (var i = 0; i < 30 && p.divisor > 1; i++) {
+        s = holds(p, s, 1);
+      }
+      expect(p.divisor, 1);
+      expect(s.now - from, lessThanOrEqualTo(15000000));
+      holds(p, s, 60);
+      expect(p.divisor, 1);
+    },
+  );
+
+  test('a rate that no longer holds is tried less often', () {
+    final p = FramePace()..intervalUs = 16667;
+    var s = holds(p, (now: 0, shown: 0), 40);
+    expect(p.divisor, 1);
+    // From here on every step takes two display frames.
+    final ups = <int>[];
+    for (var i = 0; i < 300; i++) {
+      s = slow(p, s, 1, stageMs: 22);
+      ups.add(p.ups);
+    }
+    expect(p.divisor, 2);
+    final tries = [
+      for (var i = 1; i < ups.length; i++)
+        if (ups[i] > ups[i - 1]) i,
+    ];
+    expect(tries.length, inInclusiveRange(5, 12));
+    final gaps = [
+      for (var i = 1; i < tries.length; i++) tries[i] - tries[i - 1],
+    ];
+    expect(gaps.last, greaterThanOrEqualTo(FramePace.maxWait));
+  });
+
+  test('a quarter rate of a 60 Hz display still decides', () {
+    final p = FramePace()..intervalUs = 16667;
+    final s = _run(
+      p,
+      from: 0,
+      shown: 0,
+      seconds: 6,
+      stepFrames: 4,
+      frame: 16667,
+      stageMs: 60,
+    );
+    expect(p.divisor, 4);
+    _run(p, from: s.now, shown: s.shown, seconds: 20, frame: 16667, stageMs: 4);
     expect(p.divisor, 1);
   });
 

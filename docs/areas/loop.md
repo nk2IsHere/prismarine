@@ -9,10 +9,16 @@ package.
 `FramePace` steps the game on every n-th display frame, with n from 1 to 4. A display without variable refresh shows
 each picture for whole frames. A scene that the machine cannot draw at the full rate then plays evenly at a half, a
 third or a quarter of it. Call `begin` at the start of each tick with the time in microseconds. It returns the step in
-microseconds, or -1 for a tick that steps nothing. Call `end` after the step with the times of its stages. Once a
-second the pace goes down a rate when steps came late or too few of them got a picture. It goes up a rate when every
-stage fits the faster rate. A rate that did not hold waits longer before its next try. The `fixed` argument keeps one
-divisor for the whole run.
+microseconds, or -1 for a tick that steps nothing. Call `end` after the step with the times of its stages and whether
+the step owes a picture. A held frame, a frame of a hidden scene under a pause menu and a frame of a window off screen
+owe none. Such steps and steps after a gap of 100 ms or more measure nothing. Once a second the pace goes down a rate
+when steps came late or too few of them got a picture. A second decides nothing unless its counted steps cover half of
+its display frames, which a quarter rate of a 60 Hz display does with 15 steps. After two seconds that held, the pace
+tries the faster rate when every stage fits it, and after four when not. Stage times measured at a slower rate read
+longer than the same work at the faster one. A try that does not hold goes back at its first bad second and doubles the
+wait, up to 32 seconds. The wait starts over once a rate held for 30 s, or once the stages are much lighter than before
+the last failed try, as after a heavy shot. In a scene that cannot hold the faster rate, a try costs about one second of
+late steps every 33 seconds. The `fixed` argument keeps one divisor for the whole run.
 
 ## GC pacing
 

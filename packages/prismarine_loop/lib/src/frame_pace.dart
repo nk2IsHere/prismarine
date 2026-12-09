@@ -5,11 +5,15 @@
 /// only.
 ///
 /// The pace decides once per [window] from the steps in it. It goes down a rate
-/// when steps came late or too few of them got a picture. It goes up a rate
-/// when the time of every stage fits the faster rate. A rate that did not hold
-/// is tried again after a longer wait each time. A scene on the edge settles on
-/// the slower rate. A replay of recorded frames steps one recorded frame each
-/// tick and leaves pacing off.
+/// when steps came late or too few of them got a picture. It tries the faster
+/// rate after some windows that held, two when the time of every stage fits
+/// the faster rate and twice as many when it does not. A try that does not
+/// hold goes back at its first bad window and doubles the wait, up to
+/// [maxWait] windows. The wait starts over once a rate held for 30 s or the
+/// stages got much lighter than before the last failed try. A slow stretch, a
+/// pause, a window drag or a suspend then does not keep the slower rate. A
+/// replay of recorded frames steps one recorded frame each tick and leaves
+/// pacing off.
 class FramePace {
   FramePace({this.enabled = true, int? fixed, this.maxDivisor = 4})
     : _fixed = fixed,
@@ -49,18 +53,33 @@ class FramePace {
   int downs = 0, ups = 0;
 
   int _windowStartUs = -1;
-  int _steps = 0, _late = 0, _presented = 0, _shownAtStart = 0;
+  int _steps = 0, _late = 0, _frames = 0, _shownAtStart = 0;
   int _simOver = 0, _uiOver = 0, _buildOver = 0, _gpuOver = 0, _chainOver = 0;
   int _badWindows = 0, _fitWindows = 0;
 
-  /// The number of fitting windows before a step up. It doubles when the
-  /// faster rate did not hold.
+  /// The number of windows that held before a try of the faster rate when
+  /// the stages fit it. It doubles when the faster rate did not hold.
   int _upHold = _firstHold;
   int _upAtUs = -1;
-  static const _firstHold = 2, _maxHold = 32;
+  static const _firstHold = 2;
+
+  /// The longest wait before a try, in windows.
+  static const maxWait = 32;
+
+  /// The windows since the last step up, and those of them in which a bad
+  /// window ends the try at once.
+  int _sinceUp = 0;
+  static const _tryWindows = 3;
 
   /// A faster rate that held this long does not count as a failed try.
   static const _heldUs = 30000000;
+
+  /// The mean summed stage time of a step in the window, in ms, and that of
+  /// the window before the last try and before the last failed one.
+  double _loadMs = 0, _tryLoadMs = 0, _failLoadMs = 0;
+
+  /// The display frames of the step that [begin] returned last.
+  int _stepFrames = 0;
 
   /// Begins the display frame of the tick that starts at [nowUs]. Returns
   /// the game time that it steps in microseconds, or -1 when it steps nothing
@@ -82,10 +101,7 @@ class FramePace {
     if (frames < divisor) return -1;
     final stepUs = frames * intervalUs;
     stepSeconds = frames * intervalSeconds;
-    if (stepUs < _hitchUs) {
-      _steps++;
-      if (frames > divisor) _late++;
-    }
+    _stepFrames = stepUs < _hitchUs ? frames : 0;
     // The start of the frame is the start of this tick when it came earlier
     // than the grid. Otherwise the grid moves a little toward the tick. A
     // display that runs slower than [intervalUs] then does not leave the grid
@@ -98,12 +114,14 @@ class FramePace {
   int _gridUs = -1;
   static const _leakUs = 20;
 
-  /// Ends a step. [presented] is false for a held frame, which shows no new
-  /// picture. [shown] counts the pictures so far. The stage times of the step
-  /// in ms are the tick of the simulation, the work of the UI isolate with
-  /// the record, the build of the plan and the time of the frame on the GPU.
-  /// Decides at the end of a window and returns true when the divisor
-  /// changed.
+  /// Ends a step. [presented] is false for a step that owes no new picture,
+  /// such as a held frame, a frame of a hidden scene or a frame of a window
+  /// that is not on screen. Such a step and a step after a gap of a load or a
+  /// pause measure nothing. [shown] counts the pictures so far. The stage
+  /// times of the step in ms are the tick of the simulation, the work of the
+  /// UI isolate with the record, the build of the plan and the time of the
+  /// frame on the GPU. Decides at the end of a window and returns true when
+  /// the divisor changed.
   bool end(
     int nowUs, {
     required bool presented,
@@ -115,7 +133,26 @@ class FramePace {
   }) {
     if (!enabled || _fixed != null) return false;
     if (_windowStartUs < 0) _open(nowUs, shown);
-    if (presented) _presented++;
+    final frames = _stepFrames;
+    _stepFrames = 0;
+    if (presented && frames > 0) _count(frames, simMs, uiMs, buildMs, gpuMs);
+    if (nowUs - _windowStartUs < window) return false;
+    final changed = _decide(nowUs, shown - _shownAtStart);
+    _open(nowUs, shown);
+    return changed;
+  }
+
+  void _count(
+    int frames,
+    double simMs,
+    double uiMs,
+    double buildMs,
+    double gpuMs,
+  ) {
+    _steps++;
+    _frames += frames;
+    _loadMs += simMs + uiMs + buildMs + gpuMs;
+    if (frames > divisor) _late++;
     // The limits of the next faster rate. The stages that a tick waits for
     // must fit its interval. The build and the GPU only bound the pictures.
     // A rate holds while about four in five steps get their picture. The plan
@@ -128,63 +165,73 @@ class FramePace {
     if (buildMs > 1.25 * faster) _buildOver++;
     if (gpuMs > 1.25 * faster) _gpuOver++;
     if (simMs + buildMs + uiMs > 1.8 * faster) _chainOver++;
-    if (nowUs - _windowStartUs < window) return false;
-    final changed = _decide(nowUs, shown - _shownAtStart);
-    _open(nowUs, shown);
-    return changed;
   }
 
   void _open(int nowUs, int shown) {
     _windowStartUs = nowUs;
     _shownAtStart = shown;
-    _steps = _late = _presented = 0;
+    _steps = _late = _frames = 0;
+    _loadMs = 0;
     _simOver = _uiOver = _buildOver = _gpuOver = _chainOver = 0;
   }
 
   bool _decide(int nowUs, int pictures) {
-    // A window of loads, holds or a pause does not measure the rate.
-    if (_steps < 20) return false;
+    // A window of loads, holds or a pause does not measure the rate. The
+    // steps that count must cover half of the window's display frames, which
+    // a quarter rate of a 60 Hz display does with 15 steps.
+    if (_steps < 8 || 2 * _frames * intervalUs < window) return false;
     if (_upAtUs >= 0 && nowUs - _upAtUs > _heldUs) {
       _upAtUs = -1;
       _upHold = _firstHold;
     }
-    final judged = _presented >= 20;
-    final bad =
-        4 * _late > _steps || (judged && 100 * pictures < 72 * _presented);
-    final veryBad =
-        2 * _late > _steps || (judged && 100 * pictures < 55 * _presented);
+    final load = _loadMs / _steps;
+    _sinceUp++;
+    final bad = 4 * _late > _steps || 100 * pictures < 72 * _steps;
+    final veryBad = 2 * _late > _steps || 100 * pictures < 55 * _steps;
     if (bad) {
       _fitWindows = 0;
       _badWindows++;
-      if (divisor < maxDivisor && (veryBad || _badWindows >= 2)) {
+      // A try goes back at a bad window among its first ones.
+      final trying = _upAtUs >= 0 && _sinceUp <= _tryWindows;
+      if (divisor < maxDivisor && (veryBad || trying || _badWindows >= 2)) {
         divisor++;
         downs++;
         _badWindows = 0;
         if (_upAtUs >= 0) {
           _upAtUs = -1;
-          _upHold = _upHold * 2 > _maxHold ? _maxHold : _upHold * 2;
+          _upHold = _upHold * 2 > maxWait ? maxWait : _upHold * 2;
+          _failLoadMs = _tryLoadMs;
         }
         return true;
       }
       return false;
     }
     _badWindows = 0;
+    // Stages much lighter than before the last failed try start the waits
+    // over. The scene that did not hold the faster rate has passed.
+    if (_failLoadMs > 0 && load < 0.6 * _failLoadMs) {
+      _failLoadMs = 0;
+      _upHold = _firstHold;
+    }
+    if (divisor == 1) {
+      _fitWindows = 0;
+      return false;
+    }
     final most = _steps ~/ 10;
-    final fits =
-        divisor > 1 &&
+    final stagesFit =
         _simOver <= most &&
         _uiOver <= most &&
         _buildOver <= most &&
         _gpuOver <= most &&
         _chainOver <= most;
-    if (!fits) {
-      _fitWindows = 0;
-      return false;
-    }
-    if (++_fitWindows < _upHold) return false;
+    final wait = stagesFit
+        ? _upHold
+        : (_upHold * 2 > maxWait ? maxWait : _upHold * 2);
+    if (++_fitWindows < wait) return false;
     divisor--;
     ups++;
-    _fitWindows = 0;
+    _fitWindows = _sinceUp = 0;
+    _tryLoadMs = load;
     _upAtUs = nowUs;
     return true;
   }
