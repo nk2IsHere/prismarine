@@ -44,7 +44,9 @@ extension _RunnerPasses on FrameRunner {
         // made again, the target only when the choice changes.
         c
           ..version = r.version
-          ..loaded = false;
+          ..loaded = false
+          ..pulledLoaded = false
+          ..uses = null;
         final d = _depthOf(r);
         if (!identical(d, c.depth)) {
           c
@@ -153,7 +155,22 @@ final class _PassCache {
   /// True when a run loaded the needs of its draws (FrameRunner._newLoads).
   bool loaded = false;
 
+  /// True when a run loaded the pulled programs of its draws, with the rows
+  /// that it loaded them for.
+  bool pulledLoaded = false;
+  RowSet? pulledRows;
+
+  /// The targets of the pass in the order of first use (runner_stores.dart)
+  /// and the rows that they were found with.
+  _PassUses? uses;
+  RowSet? usesRows;
+
   /// The formats of the attachments, as made with [target]
   /// (runner_warm.dart).
   _PassShape? shape;
 }
+
+/// The targets that a pass uses in the order of first use: its colour
+/// targets, the targets that its draws sample and its depth target.
+/// [depthFirst] is true when the depth target is not among the others.
+typedef _PassUses = ({List<String> targets, bool depthFirst});

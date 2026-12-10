@@ -179,6 +179,48 @@ gpu.BufferView _findStream(_PoolGpu pool, String n, String id, String name) {
 }
 
 extension _RunnerPulled on FrameRunner {
+  /// Returns the pulled passes of [plan] whose programs no run loaded since
+  /// their draws changed, or null when there are none. A shard once loaded
+  /// stays.
+  List<RenderPassPlan>? _pulledToLoad(Pulled p, FramePlan plan) {
+    List<RenderPassPlan>? out;
+    final passes = plan.passes;
+    for (var i = 0; i < passes.length; i++) {
+      final r = passes[i];
+      if (r is! RenderPassPlan || !p.pulls(r.name)) continue;
+      final c = _passOf(r);
+      if (!c.pulledLoaded || !identical(c.pulledRows, r.rows)) {
+        // alloc: a run with passes whose draws changed
+        (out ??= []).add(r);
+      }
+    }
+    return out;
+  }
+
+  // alloc-cold: a run with passes whose draws changed.
+  /// Loads the pulled programs of the draws of [passes] and marks them
+  /// loaded.
+  Future<void> _loadPulledShaders(Pulled p, List<RenderPassPlan> passes) async {
+    await p.shaders.loadShaders({
+      _pulledCull,
+      _pulledCascadeCull,
+      // A draw's pulled programs: its merged form's where it has one.
+      for (final r in passes)
+        for (final d in r.allDraws)
+          if (_pulledVertexOf(p, d) case final v when p.shaders.hasShader(v))
+            _formIn(p.shaders, v, d),
+      for (final r in passes)
+        for (final d in r.allDraws)
+          if (_pulledPixelOf(p, d) case final px? when p.shaders.hasShader(px))
+            _formIn(p.shaders, px, d),
+    });
+    for (final r in passes) {
+      _passOf(r)
+        ..pulledLoaded = true
+        ..pulledRows = r.rows;
+    }
+  }
+
   /// Returns [d] in pulled form, made on its first frame and kept with it.
   _PulledDraw _pulledOf(DrawPlan d) {
     final cache = _cacheOf(d);

@@ -428,23 +428,10 @@ class FrameRunner {
     // stay loaded.
     if (_newLoads(plan) case final loads?) await loads;
     if (pulled case final p?) {
-      await p.shaders.loadShaders({
-        _pulledCull,
-        _pulledCascadeCull,
-        // A draw's pulled programs: its merged form's where it has one.
-        for (final r in plan.passes.whereType<RenderPassPlan>())
-          if (p.pulls(r.name))
-            for (final d in r.allDraws)
-              if (_pulledVertexOf(p, d) case final v
-                  when p.shaders.hasShader(v))
-                _formIn(p.shaders, v, d),
-        for (final r in plan.passes.whereType<RenderPassPlan>())
-          if (p.pulls(r.name))
-            for (final d in r.allDraws)
-              if (_pulledPixelOf(p, d) case final px?
-                  when p.shaders.hasShader(px))
-                _formIn(p.shaders, px, d),
-      });
+      if (_pulledToLoad(p, plan) case final passes?) {
+        // alloc: a run with passes whose draws changed
+        await _loadPulledShaders(p, passes);
+      }
     }
     final record = Stopwatch()..start();
     _ensureTargets(plan);

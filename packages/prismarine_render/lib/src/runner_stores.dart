@@ -40,17 +40,7 @@ extension _RunnerStores on FrameRunner {
       order.clear();
       switch (passes[i]) {
         case final RenderPassPlan r:
-          final colors = r.colors;
-          for (var k = 0; k < colors.length; k++) {
-            if (used.add(colors[k].target)) order.add(colors[k].target);
-          }
-          final draws = r.allDraws;
-          for (var n = 0; n < draws.length; n++) {
-            final reads = _targetsRead(draws[n]);
-            for (var k = 0; k < reads.length; k++) {
-              if (used.add(reads[k])) order.add(reads[k]);
-            }
-          }
+          final uses = _usesOf(r);
           final d = r.depth;
           if (d != null) {
             if (!later.contains(d.target) && lastSeen.add(d.target)) {
@@ -60,13 +50,15 @@ extension _RunnerStores on FrameRunner {
             firstClears[d.target] =
                 d.clearDepth != null &&
                 d.clearStencil != null &&
-                !used.contains(d.target);
-            if (used.add(d.target)) order.add(d.target);
+                uses.depthFirst;
           }
-          for (var k = 0; k < order.length; k++) {
-            final t = order[k];
+          final targets = uses.targets;
+          for (var k = 0; k < targets.length; k++) {
+            final t = targets[k];
             if (t != d?.target) firstClears[t] = false;
+            later.add(t);
           }
+          continue;
         case final DispatchPlan c:
           // Read once per dispatch, since a kept dispatch is the same object
           // from frame to frame.
@@ -86,6 +78,38 @@ extension _RunnerStores on FrameRunner {
       if (firstClears[lastTarget[k]] ?? false) dropped.add(lastPass[k]);
     }
     return dropped;
+  }
+
+  /// Returns the targets that [r] uses in the order of first use and whether
+  /// its depth target is first used as its depth attachment, kept with the
+  /// pass while its version and rows hold.
+  _PassUses _usesOf(RenderPassPlan r) {
+    final c = _passOf(r);
+    final had = c.uses;
+    if (had != null && identical(c.usesRows, r.rows)) return had;
+    c.usesRows = r.rows;
+    return c.uses = _makeUses(r);
+  }
+
+  // alloc-cold: a pass's first run or a change of its draws.
+  _PassUses _makeUses(RenderPassPlan r) {
+    final used = _used..clear();
+    final order = <String>[];
+    final colors = r.colors;
+    for (var k = 0; k < colors.length; k++) {
+      if (used.add(colors[k].target)) order.add(colors[k].target);
+    }
+    final draws = r.allDraws;
+    for (var n = 0; n < draws.length; n++) {
+      final reads = _targetsRead(draws[n]);
+      for (var k = 0; k < reads.length; k++) {
+        if (used.add(reads[k])) order.add(reads[k]);
+      }
+    }
+    final d = r.depth;
+    final depthFirst = d != null && !used.contains(d.target);
+    if (d != null && used.add(d.target)) order.add(d.target);
+    return (targets: order, depthFirst: depthFirst);
   }
 
   // alloc-cold: a dispatch's first run.
