@@ -14,6 +14,9 @@ final class InlineBlocks<B> {
   final _retiredIn = <int>[];
   int _run = 0;
 
+  // The walk of a run's blocks, torn off once so that a run makes no closure.
+  late final _forgetOne = _forget;
+
   /// Begins run [run] of a plan with the role blocks [frameBlocks]. Unless
   /// the plan has [FramePlan.fixedBlocks], the buffers of its role blocks
   /// are made again at their next bind, from the bytes that the blocks hold
@@ -36,7 +39,7 @@ final class InlineBlocks<B> {
     }
     _retired.length = kept;
     _retiredIn.length = kept;
-    if (!fixedBlocks) frameBlocks.forEach(_forget);
+    if (!fixedBlocks) frameBlocks.forEach(_forgetOne);
   }
 
   void _forget(Uint8List _, Uint8List bytes) {
