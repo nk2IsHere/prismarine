@@ -1,8 +1,8 @@
-From c02d6b3a0b6d959b13d2e23bd5eb09e790e9307d Mon Sep 17 00:00:00 2001
+From b1b79955dab0fa6242bab3a962d5d2470a2a9e8c Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 10 Dec 2026 22:09:34 +0100
-Subject: [PATCH] flutter_gpu (prismarine): kept draws of every kind with frame
- tables
+Subject: [PATCH 43/44] flutter_gpu (prismarine): kept draws of every kind with
+ frame tables
 
 A DrawList of patch 0008 holds KeptDraws, shared and not changed once made.
 A record holds everything that the draw sent: the Impeller pipeline, uniform
@@ -26,11 +26,11 @@ Feature bit 262144 on Metal and Vulkan.
 ---
  engine/src/flutter/lib/gpu/BUILD.gn       |   2 +
  engine/src/flutter/lib/gpu/context.cc     |   8 +-
- engine/src/flutter/lib/gpu/kept_draw.h    |  92 +++++
- engine/src/flutter/lib/gpu/kept_draws.cc  | 482 ++++++++++++++++++++++
- engine/src/flutter/lib/gpu/render_pass.cc | 194 +--------
+ engine/src/flutter/lib/gpu/kept_draw.h    |  94 ++++
+ engine/src/flutter/lib/gpu/kept_draws.cc  | 512 ++++++++++++++++++++++
+ engine/src/flutter/lib/gpu/render_pass.cc | 194 +-------
  engine/src/flutter/lib/gpu/render_pass.h  |  90 ++--
- 6 files changed, 644 insertions(+), 224 deletions(-)
+ 6 files changed, 676 insertions(+), 224 deletions(-)
  create mode 100644 engine/src/flutter/lib/gpu/kept_draw.h
  create mode 100644 engine/src/flutter/lib/gpu/kept_draws.cc
 
@@ -75,10 +75,10 @@ index c393adef150..c7046cb6bb7 100644
    }
 diff --git a/engine/src/flutter/lib/gpu/kept_draw.h b/engine/src/flutter/lib/gpu/kept_draw.h
 new file mode 100644
-index 00000000000..9a29bf29740
+index 00000000000..7e49ade8350
 --- /dev/null
 +++ b/engine/src/flutter/lib/gpu/kept_draw.h
-@@ -0,0 +1,92 @@
+@@ -0,0 +1,94 @@
 +// Copyright 2013 The Flutter Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -164,7 +164,9 @@ index 00000000000..9a29bf29740
 +/// else the number of the first part that differs: 1 the pipeline, 2 the
 +/// number of bindings, 3 the vertex buffers, 4 the index buffer, 5 the
 +/// counts, 6 the indirect buffer, 7 the stencil reference, 8 the viewport
-+/// or the scissor, 100 + k binding k.
++/// or the scissor. Binding k gives 100 + 100 k + 10 kind + what differs: 1
++/// the kind or stage, 2 the slot, 3 the place, 4 the buffer, 5 the range, 6
++/// the texture, 7 the sampler, 8 the format.
 +int CompareKeptDraws(const KeptDraw& a, const KeptDraw& b);
 +
 +}  // namespace gpu
@@ -173,10 +175,10 @@ index 00000000000..9a29bf29740
 +#endif  // FLUTTER_LIB_GPU_KEPT_DRAW_H_
 diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
 new file mode 100644
-index 00000000000..5366972ea74
+index 00000000000..ce478d69691
 --- /dev/null
 +++ b/engine/src/flutter/lib/gpu/kept_draws.cc
-@@ -0,0 +1,482 @@
+@@ -0,0 +1,512 @@
 +// Copyright 2013 The Flutter Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -208,15 +210,24 @@ index 00000000000..5366972ea74
 +  return a.offset == b.offset && a.length == b.length;
 +}
 +
-+bool SameBuffer(const KeptBuffer& a, const KeptBuffer& b) {
++// Returns 0 when [a] and [b] are the same buffer reference, 3 for another
++// place or a place against a view, 4 for another buffer and 5 for another
++// range.
++int BufferDiff(const KeptBuffer& a, const KeptBuffer& b) {
 +  if (a.place != b.place) {
-+    return false;
++    return 3;
 +  }
 +  if (a.place >= 0) {
-+    return SameRange(a.range, b.range);
++    return SameRange(a.range, b.range) ? 0 : 5;
 +  }
-+  return a.view.GetBuffer() == b.view.GetBuffer() &&
-+         SameRange(a.view.GetRange(), b.view.GetRange());
++  if (a.view.GetBuffer() != b.view.GetBuffer()) {
++    return 4;
++  }
++  return SameRange(a.view.GetRange(), b.view.GetRange()) ? 0 : 5;
++}
++
++bool SameBuffer(const KeptBuffer& a, const KeptBuffer& b) {
++  return BufferDiff(a, b) == 0;
 +}
 +
 +bool SameMcsmSlot(const Shader::McsmBinding& a, const Shader::McsmBinding& b) {
@@ -224,30 +235,50 @@ index 00000000000..5366972ea74
 +         a.binding == b.binding && a.storage == b.storage;
 +}
 +
-+bool SameBinding(const KeptBinding& a, const KeptBinding& b) {
++// Returns 0 when [a] and [b] bind the same, else 1 for another kind or
++// stage, 2 for another slot, 3 to 5 for another buffer (BufferDiff), 6 for
++// another texture, 7 for another sampler and 8 for another format.
++int BindingDiff(const KeptBinding& a, const KeptBinding& b) {
 +  if (a.kind != b.kind || a.stage != b.stage) {
-+    return false;
++    return 1;
 +  }
 +  switch (a.kind) {
 +    case KeptKind::kUniform:
 +    case KeptKind::kStorage:
-+      return a.uniform_slot.binding == b.uniform_slot.binding &&
-+             a.uniform_slot.ext_res_0 == b.uniform_slot.ext_res_0 &&
-+             SameBuffer(a.buffer, b.buffer);
++      if (a.uniform_slot.binding != b.uniform_slot.binding ||
++          a.uniform_slot.ext_res_0 != b.uniform_slot.ext_res_0) {
++        return 2;
++      }
++      return BufferDiff(a.buffer, b.buffer);
 +    case KeptKind::kTexture:
-+      return a.image_slot.binding == b.image_slot.binding &&
-+             a.image_slot.texture_index == b.image_slot.texture_index &&
-+             a.texture == b.texture && a.sampler.operator->() == b.sampler.operator->();
++      if (a.image_slot.binding != b.image_slot.binding ||
++          a.image_slot.texture_index != b.image_slot.texture_index) {
++        return 2;
++      }
++      if (a.texture != b.texture) {
++        return 6;
++      }
++      return a.sampler.operator->() == b.sampler.operator->() ? 0 : 7;
 +    case KeptKind::kTexel:
-+      return SameMcsmSlot(a.mcsm_slot, b.mcsm_slot) &&
-+             SameBuffer(a.buffer, b.buffer) && a.format == b.format;
++      if (!SameMcsmSlot(a.mcsm_slot, b.mcsm_slot)) {
++        return 2;
++      }
++      if (int d = BufferDiff(a.buffer, b.buffer); d != 0) {
++        return d;
++      }
++      return a.format == b.format ? 0 : 8;
 +    case KeptKind::kSeparateTexture:
-+      return SameMcsmSlot(a.mcsm_slot, b.mcsm_slot) && a.texture == b.texture;
++      if (!SameMcsmSlot(a.mcsm_slot, b.mcsm_slot)) {
++        return 2;
++      }
++      return a.texture == b.texture ? 0 : 6;
 +    case KeptKind::kSeparateSampler:
-+      return SameMcsmSlot(a.mcsm_slot, b.mcsm_slot) &&
-+             a.sampler.operator->() == b.sampler.operator->();
++      if (!SameMcsmSlot(a.mcsm_slot, b.mcsm_slot)) {
++        return 2;
++      }
++      return a.sampler.operator->() == b.sampler.operator->() ? 0 : 7;
 +  }
-+  return false;
++  return 1;
 +}
 +
 +bool SameViewport(const impeller::Viewport& a, const impeller::Viewport& b) {
@@ -300,8 +331,9 @@ index 00000000000..5366972ea74
 +    }
 +  }
 +  for (size_t i = 0; i < a.bindings.size(); i++) {
-+    if (!SameBinding(a.bindings[i], b.bindings[i])) {
-+      return 100 + static_cast<int>(i);
++    if (int d = BindingDiff(a.bindings[i], b.bindings[i]); d != 0) {
++      return 100 + static_cast<int>(i) * 100 +
++             static_cast<int>(a.bindings[i].kind) * 10 + d;
 +    }
 +  }
 +  return 0;

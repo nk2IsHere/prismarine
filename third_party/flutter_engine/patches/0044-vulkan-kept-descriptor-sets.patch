@@ -1,8 +1,8 @@
-From c0cb2b6c297dedf78fed13e1f779589c429dd7c3 Mon Sep 17 00:00:00 2001
+From 7c7db2830d0dffbe4893a043d295f2976d1aae30 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 10 Dec 2026 22:38:11 +0100
-Subject: [PATCH] impeller, flutter_gpu (prismarine): Vulkan descriptor sets
- kept across frames
+Subject: [PATCH 44/44] impeller, flutter_gpu (prismarine): Vulkan descriptor
+ sets kept across frames
 
 The passes of Flutter GPU take their descriptor sets from a cache of the
 context (DescriptorSetCacheVK) and keep them past their pass and frame. A set

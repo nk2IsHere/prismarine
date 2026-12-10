@@ -35,8 +35,13 @@ base class DrawRecords extends NativeFieldWrapperClass1 {
   /// sends, -1 for an index out of range, else the first part that differs:
   /// 1 the pipeline, 2 the number of bindings, 3 the vertex buffers, 4 the
   /// index buffer, 5 the counts, 6 the indirect buffer, 7 the stencil
-  /// reference, 8 the viewport or the scissor and 100 + k binding k. A
-  /// buffer of a frame table counts by its place in the table.
+  /// reference and 8 the viewport or the scissor. Binding k gives
+  /// 100 + 100 k + 10 kind + what differs, the kinds being a uniform block,
+  /// a texture with its sampler, a storage buffer, a texel buffer, a texture
+  /// and a sampler and what differs 1 the kind or stage, 2 the slot, 3 the
+  /// place in the frame table, 4 the buffer, 5 the range, 6 the texture, 7
+  /// the sampler and 8 the format. A buffer of a frame table counts by its
+  /// place in the table.
   int same(int i, DrawRecords other, int j) =>
       _drawRecordsSame(_prismarineSelf, i, other._prismarineSelf, j);
 
