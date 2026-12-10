@@ -53,7 +53,18 @@ extension RunnerResources on FrameRunner {
         _ => throw UnsupportedError('no vertex format for $f'),
       };
       final n = width(a.type);
-      if (!bytes && srcFloats != null && offset % 4 == 0) {
+      if (bytes) {
+        _packUnorm(
+          g.bytes,
+          outFloats,
+          vertices,
+          g.stride,
+          offset,
+          stride ~/ 4,
+          at ~/ 4,
+          n,
+        );
+      } else if (!bytes && srcFloats != null && offset % 4 == 0) {
         _packFloats(
           srcFloats,
           outFloats,
@@ -119,6 +130,28 @@ extension RunnerResources on FrameRunner {
       final from = v * srcStride + srcAt, to = v * outStride + outAt;
       for (var k = 0; k < n; k++) {
         out[to + k] = k < have ? src[from + k] : (k == 3 ? 1.0 : 0.0);
+      }
+    }
+  }
+
+  /// Copies [n] unsigned normalized bytes of an input from each of
+  /// [vertices] vertices of [src] ([srcStride] bytes a vertex, the input at
+  /// byte [srcAt]) into [n] floats at [outAt] of each vertex of [out]
+  /// ([outStride] floats a vertex), each byte over 255.
+  static void _packUnorm(
+    Uint8List src,
+    Float32List out,
+    int vertices,
+    int srcStride,
+    int srcAt,
+    int outStride,
+    int outAt,
+    int n,
+  ) {
+    for (var v = 0; v < vertices; v++) {
+      final from = v * srcStride + srcAt, to = v * outStride + outAt;
+      for (var k = 0; k < n; k++) {
+        out[to + k] = src[from + k] / 255;
       }
     }
   }
