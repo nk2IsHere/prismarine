@@ -85,6 +85,9 @@ class _PulledFrame {
 /// whole holds while it is the same.
 int _pulledFormsEpoch = 0;
 
+/// Counts the cooked scenes let go (runner_kept_draws.dart).
+int _pulledScenesFreed = 0;
+
 /// Six planes that keep every cluster: no normal, a far-off distance.
 final _keepAllPlanes = Float32List(24)
   ..[3] = 1e30
@@ -759,14 +762,6 @@ extension _RunnerPulled on FrameRunner {
         'renderer: pulled: $draws draws in $buckets buckets, '
         '${rest.length} left to their records $why',
       );
-
-  /// Records the buckets of [p] into [pass], one indirect draw each of the
-  /// clusters that the culling kept.
-  void _pulledRecord(gpu.RenderPass pass, _PulledPrepared p, UniformRing host) {
-    for (var i = 0; i < p.ranges.length; i++) {
-      _pulledRecordOne(pass, p, i, host);
-    }
-  }
 
   /// Records bucket [i] of [p] into [pass].
   void _pulledRecordOne(

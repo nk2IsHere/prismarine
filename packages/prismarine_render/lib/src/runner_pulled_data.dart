@@ -318,6 +318,7 @@ class _CookedSceneGpu {
   void free() {
     dead = true;
     _pulledFormsEpoch++;
+    _pulledScenesFreed++;
     for (final p in _pools.values) {
       p.indices.buffer.prismarineRelease();
       for (final v in p.streams.values) {

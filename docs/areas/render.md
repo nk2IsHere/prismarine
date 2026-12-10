@@ -38,6 +38,17 @@ A role block that the runner bound before is bound by its identity when the plan
 `PlanReader`'s plans do. In a plan from a builder in the same isolate, the runner takes the bytes of every role block
 again each run, since the builder may write new bytes into the same object.
 
+A run whose plan has `fixedBlocks`, on a runner with `keepBlocks` and an engine with `prismarineKeptDrawsSupported`,
+keeps the engine's record of each draw (flutter_gpu `DrawRecords`). A draw that is the same object as a draw that the
+last run recorded in the same pass, whose record bound nothing that changes from run to run, is sent again from its
+record, and a run of such draws takes one call into the engine. A pulled pass keeps the records of its buckets while a
+bucket has the same first draw, first cluster and cluster count. The uniform ring gives each role and declared size a
+place at the start of each frame's first block, written in each run before any draw, so that a role binds the same
+place in every frame. The buffers that take turns between frames, the ring's blocks, the plan's buffers and the pulled
+buffers, are given to each pass as its frame table. A block that goes into the ring for one frame, a new inline buffer
+and a texel buffer of a role's bytes make a record that is not sent again. A new target, a change of the plan's
+buffers, a start-over of the block store, new role places and a released scene make every draw record again.
+
 ## Assets
 
 The runner asks a `RenderAssets` of your application for everything that a plan names by string: shaders by id with
@@ -85,6 +96,7 @@ open `prismarine_archive` archive, a compressed pool read and inflated on a work
 | `PRISMARINE_RENDER_TRACE` | `1` logs each draw as it is recorded. |
 | `PRISMARINE_RENDER_PASS_LOG` | A file that receives the last frame's GPU work, an encoder a line. |
 | `PRISMARINE_FRAME_LOG` | Set, logs what each run did for the first time. |
+| `PRISMARINE_KEPT_DRAWS` | `off` records every draw. `check` records every draw, compares each draw that would have been sent from its record with that record and logs the first difference of a pass. `log` logs the counts of kept draws every 600 runs. Kept draws are on by default. |
 
 Each variable also reads its `MCSM_` form, such as `MCSM_PULLED_STATS`, when the `PRISMARINE_` form is not set.
 

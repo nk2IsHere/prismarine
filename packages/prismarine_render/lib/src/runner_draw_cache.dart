@@ -28,6 +28,13 @@ final class _DrawCache {
   /// The inputs of its pulled stages as the first draw of a bucket
   /// (runner_pulled_binds.dart).
   _PulledInputs? pulledVertex, pulledPixel;
+
+  /// The record of the draw in its pass and of the bucket that the draw is
+  /// the first of (runner_kept_draws.dart).
+  // alloc: with the draw's cache, on its first run
+  final kept = _KeptEntry();
+  // alloc: with the draw's cache, on its first run
+  final bucketKept = _KeptEntry();
 }
 
 /// The shaders, pipeline and vertex sources of a recorded draw. Once its

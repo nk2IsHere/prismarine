@@ -63,20 +63,32 @@ extension _RunnerSlots on FrameRunner {
       final role = c.roles[i];
       final want = c.bytes[i];
       if (role != null && role.run == _runs && role.want == want) {
+        if (role.ring) _kept.unsteady = true;
         return role.view!;
       }
-      final view = _uniform(host, block, want);
+      final unsteady = _kept.unsteady;
+      _kept.unsteady = false;
+      final view = role != null && _kept.keeping
+          ? _roleView(host, block!, role, want)
+          : _uniform(host, block, want);
+      final ring = _kept.unsteady;
+      _kept.unsteady = unsteady || ring;
       if (role != null) {
         role
           ..run = _runs
           ..want = want
-          ..view = view;
+          ..view = view
+          ..ring = ring;
       }
       return view;
     }
     final e = c.entries[i];
     if (e != null) {
-      if (e.run == _runs) return e.view;
+      if (e.run == _runs) {
+        // A view of the ring is another one in the next run.
+        if (e.epoch < 0) _kept.unsteady = true;
+        return e.view;
+      }
       final store = _store;
       if (store != null && e.epoch == store.epoch) {
         e.run = _runs;
@@ -95,7 +107,10 @@ extension _RunnerSlots on FrameRunner {
     _UniformView? at;
     for (var u = had; u != null; u = u.next) {
       if (u.want != want) continue;
-      if (u.run == _runs) return u;
+      if (u.run == _runs) {
+        if (u.epoch < 0) _kept.unsteady = true;
+        return u;
+      }
       at = u;
       break;
     }
@@ -123,6 +138,7 @@ extension _RunnerSlots on FrameRunner {
       }
     }
     final view = host.emplace(data);
+    _kept.unsteady = true;
     if (at != null) {
       // A block bound in an earlier run is written to the ring of this run
       // again and its entry is kept.
@@ -135,6 +151,37 @@ extension _RunnerSlots on FrameRunner {
     final made = _UniformView(want, view, had)..run = _runs;
     _uniformViews[key] = made;
     return made;
+  }
+
+  /// Returns the view of the role [block] at [want] bytes in its place of
+  /// this frame, which stays at the same offset from frame to frame. A role
+  /// without room in the places goes into the ring.
+  gpu.BufferView _roleView(
+    UniformRing host,
+    Uint8List block,
+    _RoleView role,
+    int want,
+  ) {
+    final places = role.places;
+    for (var i = 0; i < places.length; i++) {
+      final p = places[i];
+      if (p.gen != host.placesGen) {
+        // The places started over. The role's places are all of the old ones.
+        places.clear();
+        break;
+      }
+      if (p.want == want) return host.viewOf(p);
+    }
+    final p = host.place(block, want);
+    if (p == null) {
+      // A role outside the places binds another view in the next run.
+      _kept.unsteady = true;
+      _kept.roleMisses++;
+      return _uniform(host, block, want);
+    }
+    host.writePlace(p, _frameBlocks);
+    places.add(p);
+    return host.viewOf(p);
   }
 
   /// Returns [s] as a sampler of the engine, one per distinct state, looked
@@ -321,6 +368,12 @@ class _Bound {
 final class _RoleView {
   int run = -1, want = -1;
   gpu.BufferView? view;
+
+  /// True when [view] is in the ring of the run, not in a place.
+  bool ring = false;
+
+  /// The places of the role in the ring's frames, one per declared size.
+  final places = KeptList<RolePlace>();
 }
 
 /// The view of a block in the uniform ring of a run for [want] bytes with its

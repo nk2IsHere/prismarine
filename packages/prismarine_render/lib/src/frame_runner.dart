@@ -27,6 +27,7 @@ part 'runner_constants.dart';
 part 'runner_draw_cache.dart';
 part 'runner_first_uses.dart';
 part 'runner_kept.dart';
+part 'runner_kept_draws.dart';
 part 'runner_passes.dart';
 part 'runner_present.dart';
 part 'runner_programs.dart';
@@ -454,6 +455,14 @@ class FrameRunner {
     }
     _frameBlocks = plan.frameBlocks;
     _grownBlocks = plan.grownBlocks;
+    _kept.keeping = _keepsDraws(plan);
+    if (_kept.keeping) {
+      // Roles that no plan binds any more keep their places until the places
+      // start over, which makes every draw record again once.
+      if (host.placedBytes > _placesLimit) host.clearPlaces();
+      host.writePlaces(plan.frameBlocks);
+      _keptTable(plan, host);
+    }
     _runs++;
     _inlineBlocks.begin(_runs, plan.frameBlocks, fixedBlocks: plan.fixedBlocks);
     _store?.begin();
@@ -499,6 +508,7 @@ class FrameRunner {
       }
     }
     lastDraws = draws;
+    if (_kept.keeping) _keptLog();
     if (_uses case final u?) {
       u.ran(warn, record.elapsedMicroseconds);
     }
@@ -582,48 +592,9 @@ class FrameRunner {
     final pass = cb.createRenderPass(_renderTarget(p, r, store));
     _warm.shape = p.shape;
     final state = _passState..reset();
-    final stencil = d == null ? null : _stencilWrites(d);
-    var draws = r.allDraws;
-    final pulledPass = prepared != null;
-    if (prepared != null) {
-      // The stencil copy follows every draw of the pass, pulled or not.
-      if (stencil != null) {
-        for (var i = 0; i < draws.length; i++) {
-          stencil.write(draws[i]);
-        }
-      }
-      if (prepared.restAfter case final after?) {
-        // The plan's order kept: each draw left to its record goes between
-        // the buckets made before and after it.
-        final rest = prepared.rest;
-        var r = 0;
-        for (var b = 0; b <= prepared.ranges.length; b++) {
-          if (r < rest.length && after[r] <= b) {
-            // A bucket left the bindings and state of the pass unknown.
-            pass.clearBindings();
-            state.reset();
-            while (r < rest.length && after[r] <= b) {
-              _drawOne(pass, rest[r++], host, state);
-            }
-          }
-          if (b < prepared.ranges.length) {
-            _pulledRecordOne(pass, prepared, b, host);
-          }
-        }
-        return;
-      }
-      _pulledRecord(pass, prepared, host);
-      draws = prepared.rest;
-      // The pulled draws left the bindings and state of the pass unknown.
-      pass.clearBindings();
-      state.reset();
-    }
-    // By index, without an iterator.
-    for (var i = 0; i < draws.length; i++) {
-      final draw = draws[i];
-      if (!pulledPass) stencil?.write(draw);
-      _drawOne(pass, draw, host, state);
-    }
+    final kept = _keptBegin(pass, p, prepared);
+    _renderDraws(pass, r, d, prepared, host, state, kept);
+    if (kept != null) _keptEnd(pass, kept, host);
   }
 
   /// Records [draw] into [pass]: a draw that the assets cannot feed, for a
@@ -649,6 +620,9 @@ class FrameRunner {
       }
     }
   }
+
+  /// The state of kept draws (runner_kept_draws.dart).
+  final _kept = _KeptState();
 
   /// The one pass state (_PassState), reset for each pass.
   final _passState = _PassState();
@@ -847,6 +821,8 @@ class FrameRunner {
         final String format;
         if (ref is BufferTexture) {
           final b = ref.bytes;
+          // The bytes of a role change buffer from run to run.
+          if (b.isEmpty) _kept.unsteady = true;
           view = _inline(b.isEmpty ? _frameBlocks[b] ?? b : b);
           format = ref.format;
         } else if (ref is BufferTextureRef) {

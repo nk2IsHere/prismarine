@@ -28,12 +28,108 @@ class UniformRing {
   /// The uniform alignment of the context, asked once from the engine.
   late final int _align = gpu.gpuContext.minimumUniformByteAlignment;
 
-  /// Starts the blocks of the next frame.
+  /// The bytes at the start of the first block of each frame that hold the
+  /// role places, and the bytes that the places asked for so far.
+  int _head = 0, _wantHead = 0;
+  final _places = <RolePlace>[];
+
+  /// Raised when a place may hold other bytes than a view of it bound
+  /// before, which [clearPlaces] does.
+  int placesGen = 0;
+
+  /// Starts the blocks of the next frame. The places of the roles are at the
+  /// start of its first block.
   void reset() {
     _frame = (_frame + 1) % _frames;
     _block = 0;
-    _offset = 0;
     _used.fillRange(0, _used.length, 0);
+    if (_wantHead > _head) {
+      final grown = _head * 2 > _wantHead ? _head * 2 : _wantHead;
+      _head = grown > _blockBytes ? _blockBytes : grown;
+    }
+    _offset = _head;
+    if (_head > 0) _ensureBlock();
+  }
+
+  /// The blocks of this frame, in the order of their use.
+  List<gpu.DeviceBuffer> get frameBlocks => _blocks[_frame];
+
+  /// Returns a new place for [want] bytes of the role [block], or null when
+  /// the head of the frames has no room. The head then grows at the next
+  /// [reset]. A place keeps its offset until [clearPlaces].
+  RolePlace? place(Uint8List block, int want) {
+    var at = 0;
+    if (_places.isNotEmpty) {
+      final last = _places.last;
+      at = last.offset + last.want;
+    }
+    at = (at + _align - 1) ~/ _align * _align;
+    if (at + want > _head) {
+      final need = at + want;
+      if (need > _wantHead) _wantHead = need;
+      return null;
+    }
+    // alloc: a role bound at a size for the first time
+    final p = RolePlace._(block, want, at, placesGen);
+    _places.add(p);
+    return p;
+  }
+
+  /// The bytes from the start of the head to the end of the last place.
+  int get placedBytes =>
+      _places.isEmpty ? 0 : _places.last.offset + _places.last.want;
+
+  /// Forgets every place. A role takes a new place at its next bind.
+  void clearPlaces() {
+    _places.clear();
+    placesGen++;
+  }
+
+  /// Writes the bytes of each role into its place of this frame. A role that
+  /// [frameBlocks] lacks holds zeros, as a block without bytes does.
+  void writePlaces(Map<Uint8List, Uint8List> frameBlocks) {
+    for (var i = 0; i < _places.length; i++) {
+      writePlace(_places[i], frameBlocks);
+    }
+  }
+
+  /// Writes the bytes of the role of [p] into its place of this frame.
+  void writePlace(RolePlace p, Map<Uint8List, Uint8List> frameBlocks) {
+    final staging = _staging[0];
+    final bytes = frameBlocks[p.block] ?? p.block;
+    final n = bytes.length < p.want ? bytes.length : p.want;
+    staging.setRange(p.offset, p.offset + n, bytes);
+    if (n < p.want) staging.fillRange(p.offset + n, p.offset + p.want, 0);
+  }
+
+  /// Returns the view of [p] in this frame.
+  gpu.BufferView viewOf(RolePlace p) => p._views[_frame] ??= _placeView(p);
+
+  // alloc-cold: a place's first view in a frame of the ring.
+  gpu.BufferView _placeView(RolePlace p) => gpu.BufferView(
+    _blocks[_frame][0],
+    offsetInBytes: p.offset,
+    lengthInBytes: p.want,
+  );
+
+  void _ensureBlock() {
+    final list = _blocks[_frame];
+    if (list.isEmpty) {
+      gpu.GpuMemory.tag = 'buffer.ring';
+      list.add(
+        gpu.gpuContext.createDeviceBuffer(
+          gpu.StorageMode.hostVisible,
+          _blockBytes,
+        ),
+      );
+      gpu.GpuMemory.tag = null;
+    }
+    if (_staging.isEmpty) {
+      // alloc: the first frame with role places
+      _staging.add(Uint8List(_blockBytes));
+      _used.add(0);
+    }
+    _used[0] = _head;
   }
 
   /// Places [bytes] in the blocks of this frame, aligned for a uniform binding.
@@ -89,6 +185,21 @@ class UniformRing {
       }
     }
   }
+}
+
+/// The place of a frame role's bytes for one declared size at the start of
+/// each frame's first block of a [UniformRing].
+final class RolePlace {
+  RolePlace._(this.block, this.want, this.offset, this.gen);
+
+  /// The block that stands for the role in the resources of draws.
+  final Uint8List block;
+  final int want, offset;
+
+  /// The [UniformRing.placesGen] that the place belongs to.
+  final int gen;
+  // alloc: with the place, at a role's first bind at a size
+  final _views = List<gpu.BufferView?>.filled(UniformRing._frames, null);
 }
 
 /// Constant blocks that stay the same from frame to frame, written once into

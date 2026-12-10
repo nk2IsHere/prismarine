@@ -3,6 +3,80 @@
 part of 'frame_runner.dart';
 
 extension _RunnerPasses on FrameRunner {
+  /// Records the draws of [r] into [pass], the buckets of [prepared] among
+  /// them, through the kept records [kept] when the pass keeps them.
+  void _renderDraws(
+    gpu.RenderPass pass,
+    RenderPassPlan r,
+    Attachment? d,
+    _PulledPrepared? prepared,
+    UniformRing host,
+    _PassState state,
+    _KeptPass? kept,
+  ) {
+    final stencil = d == null ? null : _stencilWrites(d);
+    var draws = r.allDraws;
+    final pulledPass = prepared != null;
+    if (prepared != null) {
+      // The stencil copy follows every draw of the pass, pulled or not.
+      if (stencil != null) {
+        for (var i = 0; i < draws.length; i++) {
+          stencil.write(draws[i]);
+        }
+      }
+      if (prepared.restAfter case final after?) {
+        // The plan's order kept: each draw left to its record goes between
+        // the buckets made before and after it.
+        final rest = prepared.rest;
+        var r = 0;
+        for (var b = 0; b <= prepared.ranges.length; b++) {
+          if (r < rest.length && after[r] <= b) {
+            // A bucket left the bindings and state of the pass unknown.
+            pass.clearBindings();
+            state.reset();
+            while (r < rest.length && after[r] <= b) {
+              final draw = rest[r++];
+              if (kept == null) {
+                _drawOne(pass, draw, host, state);
+              } else {
+                _keptDraw(pass, draw, host, state, kept);
+              }
+            }
+          }
+          if (b < prepared.ranges.length) {
+            if (kept == null) {
+              _pulledRecordOne(pass, prepared, b, host);
+            } else {
+              _keptBucket(pass, prepared, b, host, kept);
+            }
+          }
+        }
+        return;
+      }
+      for (var i = 0; i < prepared.ranges.length; i++) {
+        if (kept == null) {
+          _pulledRecordOne(pass, prepared, i, host);
+        } else {
+          _keptBucket(pass, prepared, i, host, kept);
+        }
+      }
+      draws = prepared.rest;
+      // The pulled draws left the bindings and state of the pass unknown.
+      pass.clearBindings();
+      state.reset();
+    }
+    // By index, without an iterator.
+    for (var i = 0; i < draws.length; i++) {
+      final draw = draws[i];
+      if (!pulledPass) stencil?.write(draw);
+      if (kept == null) {
+        _drawOne(pass, draw, host, state);
+      } else {
+        _keptDraw(pass, draw, host, state, kept);
+      }
+    }
+  }
+
   /// Returns the range [r] of its frame buffer as a view, one object per
   /// buffer, offset and length.
   gpu.BufferView _bufferView(BufferRef r) {
@@ -168,6 +242,9 @@ final class _PassCache {
   /// The formats of the attachments, as made with [target]
   /// (runner_warm.dart).
   _PassShape? shape;
+
+  /// The records of the draws of the pass (runner_kept_draws.dart).
+  _KeptPass? kept;
 }
 
 /// The targets that a pass uses in the order of first use: its colour
