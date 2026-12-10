@@ -1,0 +1,383 @@
+From ae121e8bb9bcbdd8002537eb27e7e8086c5e9485 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Thu, 10 Dec 2026 07:15:15 +0100
+Subject: [PATCH] flutter_gpu, impeller (prismarine): writes into
+ device-private buffers
+
+DeviceBuffer_PrismarineUpload writes bytes into a device-private buffer
+through a staging buffer in host memory and a buffer-to-buffer copy on a
+command buffer that it submits at once. BlitPass gets
+PrismarineCopyBufferToBuffer, a blit on Metal and vkCmdCopyBuffer between
+two memory barriers on Vulkan. The offset and the length are multiples of 4.
+Feature bit 131072 on Metal and Vulkan.
+
+Every buffer that an app filled from the CPU was host-visible. On Vulkan
+VMA puts such a buffer into the device-local and host-visible heap, which a
+discrete GPU without resizable BAR limits to 256 MB. Once the heap is full
+the next buffers go to system memory and the GPU reads their vertices and
+storage across PCIe in each frame.
+---
+ .../renderer/backend/metal/blit_pass_mtl.h    |  5 ++
+ .../renderer/backend/metal/blit_pass_mtl.mm   | 17 ++++++
+ .../renderer/backend/vulkan/blit_pass_vk.cc   | 45 ++++++++++++++
+ .../renderer/backend/vulkan/blit_pass_vk.h    |  5 ++
+ .../backend/vulkan/blit_pass_vk_unittests.cc  | 29 ++++++++++
+ .../backend/vulkan/test/mock_vulkan.cc        | 12 ++++
+ .../src/flutter/impeller/renderer/blit_pass.h | 11 ++++
+ engine/src/flutter/lib/gpu/context.cc         |  9 ++-
+ engine/src/flutter/lib/gpu/device_buffer.cc   | 58 +++++++++++++++++++
+ engine/src/flutter/lib/gpu/device_buffer.h    | 18 ++++++
+ 10 files changed, 206 insertions(+), 3 deletions(-)
+
+diff --git a/engine/src/flutter/impeller/renderer/backend/metal/blit_pass_mtl.h b/engine/src/flutter/impeller/renderer/backend/metal/blit_pass_mtl.h
+index d5a400f18dc..b30618c6622 100644
+--- a/engine/src/flutter/impeller/renderer/backend/metal/blit_pass_mtl.h
++++ b/engine/src/flutter/impeller/renderer/backend/metal/blit_pass_mtl.h
+@@ -34,6 +34,11 @@ class BlitPassMTL final : public BlitPass {
+                                uint32_t source_mip,
+                                uint32_t source_slice) override;
+ 
++  // |BlitPass| prismarine
++  bool PrismarineCopyBufferToBuffer(BufferView source,
++                                    std::shared_ptr<DeviceBuffer> destination,
++                                    size_t destination_offset) override;
++
+  private:
+   friend class CommandBufferMTL;
+ 
+diff --git a/engine/src/flutter/impeller/renderer/backend/metal/blit_pass_mtl.mm b/engine/src/flutter/impeller/renderer/backend/metal/blit_pass_mtl.mm
+index d650e81303c..957e0112021 100644
+--- a/engine/src/flutter/impeller/renderer/backend/metal/blit_pass_mtl.mm
++++ b/engine/src/flutter/impeller/renderer/backend/metal/blit_pass_mtl.mm
+@@ -335,4 +335,21 @@ static void McsmSliceOrigin(const Texture& texture,
+   return true;
+ }
+ 
++bool BlitPassMTL::PrismarineCopyBufferToBuffer(
++    BufferView source,
++    std::shared_ptr<DeviceBuffer> destination,
++    size_t destination_offset) {
++  auto source_mtl = DeviceBufferMTL::Cast(*source.GetBuffer()).GetMTLBuffer();
++  auto destination_mtl = DeviceBufferMTL::Cast(*destination).GetMTLBuffer();
++  if (!source_mtl || !destination_mtl) {
++    return false;
++  }
++  [encoder_ copyFromBuffer:source_mtl
++              sourceOffset:source.GetRange().offset
++                  toBuffer:destination_mtl
++         destinationOffset:destination_offset
++                      size:source.GetRange().length];
++  return true;
++}
++
+ }  // namespace impeller
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc
+index ed75296aed5..7d967f73c4c 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc
+@@ -681,4 +681,49 @@ bool BlitPassVK::McsmCopyTextureToBuffer(
+   return true;
+ }
+ 
++bool BlitPassVK::PrismarineCopyBufferToBuffer(
++    BufferView source,
++    std::shared_ptr<DeviceBuffer> destination,
++    size_t destination_offset) {
++  const auto& cmd = command_buffer_->GetCommandBuffer();
++  const auto& src = DeviceBufferVK::Cast(*source.GetBuffer());
++  std::shared_ptr<const DeviceBuffer> source_buffer = source.TakeBuffer();
++  if ((source_buffer && !command_buffer_->Track(source_buffer)) ||
++      !command_buffer_->Track(destination)) {
++    return false;
++  }
++  // The stages that read or write a buffer. Earlier commands of the queue may
++  // still read the bytes that the copy replaces or write them from a shader.
++  constexpr auto kStages = vk::PipelineStageFlagBits::eDrawIndirect |
++                           vk::PipelineStageFlagBits::eVertexInput |
++                           vk::PipelineStageFlagBits::eVertexShader |
++                           vk::PipelineStageFlagBits::eFragmentShader |
++                           vk::PipelineStageFlagBits::eComputeShader |
++                           vk::PipelineStageFlagBits::eTransfer;
++  vk::MemoryBarrier before;
++  before.srcAccessMask =
++      vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferWrite;
++  before.dstAccessMask = vk::AccessFlagBits::eTransferWrite;
++  cmd.pipelineBarrier(kStages, vk::PipelineStageFlagBits::eTransfer, {}, 1,
++                      &before, 0, {}, 0, {});
++  vk::BufferCopy copy;
++  copy.srcOffset = source.GetRange().offset;
++  copy.dstOffset = destination_offset;
++  copy.size = source.GetRange().length;
++  cmd.copyBuffer(src.GetBuffer(),
++                 DeviceBufferVK::Cast(*destination).GetBuffer(), 1, &copy);
++  vk::MemoryBarrier after;
++  after.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
++  after.dstAccessMask =
++      vk::AccessFlagBits::eIndirectCommandRead |
++      vk::AccessFlagBits::eIndexRead |
++      vk::AccessFlagBits::eVertexAttributeRead |
++      vk::AccessFlagBits::eUniformRead | vk::AccessFlagBits::eShaderRead |
++      vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferRead |
++      vk::AccessFlagBits::eTransferWrite;
++  cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, kStages, {}, 1,
++                      &after, 0, {}, 0, {});
++  return true;
++}
++
+ }  // namespace impeller
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.h
+index 5109bc91db1..f8a02ec4f1d 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.h
+@@ -39,6 +39,11 @@ class BlitPassVK final : public BlitPass {
+                                uint32_t source_mip,
+                                uint32_t source_slice) override;
+ 
++  // |BlitPass| prismarine
++  bool PrismarineCopyBufferToBuffer(BufferView source,
++                                    std::shared_ptr<DeviceBuffer> destination,
++                                    size_t destination_offset) override;
++
+  private:
+   friend class CommandBufferVK;
+   FML_FRIEND_TEST(BlitPassVKTest,
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc
+index 17864d06219..502c32c10b5 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc
+@@ -54,4 +54,33 @@ TEST(BlitPassVKTest, MipmapGenerationTransitionsAllLevelsCorrectly) {
+   EXPECT_EQ(barriers[7].subresourceRange.levelCount, 6u);
+ }
+ 
++TEST(BlitPassVKTest, PrismarineCopyBufferToBufferCopiesBetweenBarriers) {
++  auto context = testing::MockVulkanContextBuilder().Build();
++  ASSERT_TRUE(context->IsValid());
++  auto allocator = context->GetResourceAllocator();
++  auto staging = allocator->CreateBuffer({
++      .storage_mode = StorageMode::kHostVisible,
++      .size = 64u,
++      .readback = true,
++  });
++  auto destination = allocator->CreateBuffer({
++      .storage_mode = StorageMode::kDevicePrivate,
++      .size = 128u,
++  });
++  ASSERT_TRUE(staging && destination);
++
++  auto cmd_buffer = context->CreateCommandBuffer();
++  ASSERT_TRUE(cmd_buffer);
++  auto blit_pass = cmd_buffer->CreateBlitPass();
++  ASSERT_TRUE(blit_pass);
++  ASSERT_TRUE(blit_pass->PrismarineCopyBufferToBuffer(
++      BufferView(staging, Range(0, 64)), destination, 64));
++
++  auto called = testing::GetMockVulkanFunctions(context->GetDevice());
++  ASSERT_GE(called->size(), 3u);
++  EXPECT_EQ(called->at(called->size() - 3), "vkCmdPipelineBarrier");
++  EXPECT_EQ(called->at(called->size() - 2), "vkCmdCopyBuffer");
++  EXPECT_EQ(called->at(called->size() - 1), "vkCmdPipelineBarrier");
++}
++
+ }  // namespace impeller
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/test/mock_vulkan.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/test/mock_vulkan.cc
+index a707ca53621..75a0607b6e3 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/test/mock_vulkan.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/test/mock_vulkan.cc
+@@ -635,6 +635,16 @@ void vkCmdPipelineBarrier(VkCommandBuffer commandBuffer,
+   }
+ }
+ 
++void vkCmdCopyBuffer(VkCommandBuffer commandBuffer,
++                     VkBuffer srcBuffer,
++                     VkBuffer dstBuffer,
++                     uint32_t regionCount,
++                     const VkBufferCopy* pRegions) {
++  MockCommandBuffer* mock_command_buffer =
++      reinterpret_cast<MockCommandBuffer*>(commandBuffer);
++  mock_command_buffer->called_functions_->push_back("vkCmdCopyBuffer");
++}
++
+ void vkCmdSetStencilReference(VkCommandBuffer commandBuffer,
+                               VkStencilFaceFlags faceMask,
+                               uint32_t reference) {
+@@ -1085,6 +1095,8 @@ PFN_vkVoidFunction GetMockVulkanProcAddress(VkInstance instance,
+     return reinterpret_cast<PFN_vkVoidFunction>(vkCmdBindPipeline);
+   } else if (strcmp("vkCmdPipelineBarrier", pName) == 0) {
+     return reinterpret_cast<PFN_vkVoidFunction>(vkCmdPipelineBarrier);
++  } else if (strcmp("vkCmdCopyBuffer", pName) == 0) {
++    return reinterpret_cast<PFN_vkVoidFunction>(vkCmdCopyBuffer);
+   } else if (strcmp("vkCmdSetStencilReference", pName) == 0) {
+     return reinterpret_cast<PFN_vkVoidFunction>(vkCmdSetStencilReference);
+   } else if (strcmp("vkCmdSetScissor", pName) == 0) {
+diff --git a/engine/src/flutter/impeller/renderer/blit_pass.h b/engine/src/flutter/impeller/renderer/blit_pass.h
+index 866d3bd274e..868163c21ec 100644
+--- a/engine/src/flutter/impeller/renderer/blit_pass.h
++++ b/engine/src/flutter/impeller/renderer/blit_pass.h
+@@ -61,6 +61,17 @@ class BlitPass {
+     return false;
+   }
+ 
++  /// prismarine: copies the bytes of [source] into [destination] at
++  /// [destination_offset]. The offset and the length are multiples of 4 and
++  /// the caller checks the range. Later commands of the queue read the bytes
++  /// in any stage. Returns false on backends other than Metal and Vulkan.
++  virtual bool PrismarineCopyBufferToBuffer(
++      BufferView source,
++      std::shared_ptr<DeviceBuffer> destination,
++      size_t destination_offset) {
++    return false;
++  }
++
+   virtual bool ConvertTextureToShaderRead(
+       const std::shared_ptr<Texture>& texture);
+ 
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index 6bfcc142ca4..c393adef150 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -293,17 +293,20 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+   //
+   // prismarine: 65536 = the embedder's HDR surfaces: on macOS
+   // FlutterViewController setPrismarineHeadroom: (Metal).
++  //
++  // prismarine: 131072 = DeviceBuffer_PrismarineUpload, writes into
++  // device-private buffers through a staging buffer (Metal and Vulkan).
+   const int64_t common = 1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768;
+   switch (backend) {
+     case 0:
+-      return common | 16 | 64 | 256 | 1024 | 2048 | 4096 | 65536;
++      return common | 16 | 64 | 256 | 1024 | 2048 | 4096 | 65536 | 131072;
+     case 1:
+       return common | 64 | 128 | 1024;
+     case 2:
+       return common | 64 | (g_mcsm_vk_viewports ? 256 : 0) | 1024 | 2048 |
+-             4096;
++             4096 | 131072;
+     default:
+-      return common | 16 | 64 | 128 | 256 | 2048 | 4096;
++      return common | 16 | 64 | 128 | 256 | 2048 | 4096 | 131072;
+   }
+ }
+ 
+diff --git a/engine/src/flutter/lib/gpu/device_buffer.cc b/engine/src/flutter/lib/gpu/device_buffer.cc
+index 1304d9b2692..901c9422d31 100644
+--- a/engine/src/flutter/lib/gpu/device_buffer.cc
++++ b/engine/src/flutter/lib/gpu/device_buffer.cc
+@@ -11,6 +11,9 @@
+ #include "impeller/core/device_buffer_descriptor.h"
+ #include "impeller/core/formats.h"
+ #include "impeller/core/range.h"
++#include "impeller/renderer/blit_pass.h"
++#include "impeller/renderer/command_buffer.h"
++#include "impeller/renderer/command_queue.h"
+ #include "third_party/tonic/typed_data/dart_byte_data.h"
+ #include "tonic/converter/dart_converter.h"
+ 
+@@ -40,6 +43,47 @@ bool DeviceBuffer::Overwrite(const tonic::DartByteData& source_bytes,
+   return true;
+ }
+ 
++bool DeviceBuffer::PrismarineUpload(impeller::Context& context,
++                                    const uint8_t* source,
++                                    size_t length,
++                                    size_t destination_offset) {
++  const auto backend = context.GetBackendType();
++  const auto& desc = device_buffer_->GetDeviceBufferDescriptor();
++  if ((backend != impeller::Context::BackendType::kMetal &&
++       backend != impeller::Context::BackendType::kVulkan) ||
++      desc.storage_mode != impeller::StorageMode::kDevicePrivate ||
++      length == 0 || length % 4 != 0 || destination_offset % 4 != 0 ||
++      destination_offset > desc.size ||
++      length > desc.size - destination_offset) {
++    return false;
++  }
++  // A readback buffer is host-visible and cached. On Vulkan it is outside the
++  // staging pool, which on a discrete GPU takes the small device-local and
++  // host-visible heap that this upload must not fill.
++  impeller::DeviceBufferDescriptor staging_desc;
++  staging_desc.storage_mode = impeller::StorageMode::kHostVisible;
++  staging_desc.size = length;
++  staging_desc.readback = true;
++  auto staging = context.GetResourceAllocator()->CreateBuffer(staging_desc);
++  if (!staging ||
++      !staging->CopyHostBuffer(source, impeller::Range(0, length), 0)) {
++    return false;
++  }
++  auto command_buffer = context.CreateCommandBuffer();
++  if (!command_buffer) {
++    return false;
++  }
++  auto blit_pass = command_buffer->CreateBlitPass();
++  if (!blit_pass ||
++      !blit_pass->PrismarineCopyBufferToBuffer(
++          impeller::BufferView(std::move(staging), impeller::Range(0, length)),
++          device_buffer_, destination_offset) ||
++      !blit_pass->EncodeCommands()) {
++    return false;
++  }
++  return context.GetCommandQueue()->Submit({command_buffer}).ok();
++}
++
+ }  // namespace gpu
+ }  // namespace flutter
+ 
+@@ -105,6 +149,20 @@ bool InternalFlutterGpu_DeviceBuffer_Overwrite(
+                                   destination_offset_in_bytes);
+ }
+ 
++bool InternalFlutterGpu_DeviceBuffer_PrismarineUpload(
++    flutter::gpu::DeviceBuffer* device_buffer,
++    flutter::gpu::Context* gpu_context,
++    Dart_Handle source_byte_data,
++    int destination_offset_in_bytes) {
++  if (destination_offset_in_bytes < 0) {
++    return false;
++  }
++  auto data = tonic::DartByteData(source_byte_data);
++  return device_buffer->PrismarineUpload(
++      gpu_context->GetContext(), reinterpret_cast<const uint8_t*>(data.data()),
++      data.length_in_bytes(), destination_offset_in_bytes);
++}
++
+ bool InternalFlutterGpu_DeviceBuffer_Flush(
+     flutter::gpu::DeviceBuffer* device_buffer,
+     int offset_in_bytes,
+diff --git a/engine/src/flutter/lib/gpu/device_buffer.h b/engine/src/flutter/lib/gpu/device_buffer.h
+index af8c8b0c9d1..c9afcfd7389 100644
+--- a/engine/src/flutter/lib/gpu/device_buffer.h
++++ b/engine/src/flutter/lib/gpu/device_buffer.h
+@@ -28,6 +28,16 @@ class DeviceBuffer : public RefCountedDartWrappable<DeviceBuffer> {
+   bool Overwrite(const tonic::DartByteData& source_bytes,
+                  size_t destination_offset_in_bytes);
+ 
++  /// prismarine: writes [length] bytes of [source] at [destination_offset]
++  /// of a device-private buffer. The bytes go through a staging buffer in
++  /// host memory and a copy on a command buffer that is submitted at once.
++  /// Commands submitted later read them. The offset and the length are
++  /// multiples of 4. Returns false on backends other than Metal and Vulkan.
++  bool PrismarineUpload(impeller::Context& context,
++                        const uint8_t* source,
++                        size_t length,
++                        size_t destination_offset);
++
+  private:
+   std::shared_ptr<impeller::DeviceBuffer> device_buffer_;
+ 
+@@ -62,6 +72,14 @@ extern bool InternalFlutterGpu_DeviceBuffer_Overwrite(
+     Dart_Handle source_byte_data,
+     int destination_offset_in_bytes);
+ 
++/// prismarine: DeviceBuffer::PrismarineUpload.
++FLUTTER_GPU_EXPORT
++extern bool InternalFlutterGpu_DeviceBuffer_PrismarineUpload(
++    flutter::gpu::DeviceBuffer* wrapper,
++    flutter::gpu::Context* gpu_context,
++    Dart_Handle source_byte_data,
++    int destination_offset_in_bytes);
++
+ FLUTTER_GPU_EXPORT
+ extern bool InternalFlutterGpu_DeviceBuffer_Flush(
+     flutter::gpu::DeviceBuffer* wrapper,
+-- 
+2.54.0 (Apple Git-157)
+
