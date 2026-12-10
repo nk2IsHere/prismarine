@@ -28,6 +28,7 @@ class PlanReader {
     final plan = _int() == 0 ? null : _plan();
     final draws = [for (var n = _int(); n > 0; n--) _draw()];
     for (final id in m.dropped) {
+      if (_backings.isNotEmpty) _backings.remove(_objects[id]);
       _objects[id] = null;
       _table.free(id);
     }
@@ -172,6 +173,7 @@ class PlanReader {
   T _done<T extends Object>(int tag, T o) => switch (tag) {
     tagBytes ||
     tagNative ||
+    tagGrown ||
     tagRole ||
     tagSampler ||
     tagFile ||
@@ -194,8 +196,37 @@ class PlanReader {
       final address = _int(), length = _int();
       return Pointer<Uint8>.fromAddress(address).asTypedList(length);
     }
+    if (tag == tagGrown) return _grownOf();
     _expect(tag, tagBytes);
     return _m.bytes[_int()];
+  }
+
+  /// The grown blocks of the plan being read, by the block they grew from.
+  Map<Uint8List, Uint8List> _grownNow = const {};
+
+  /// The buffer that holds each grown block read, with room to grow, by the
+  /// longest block read over it. Bytes past that block are free.
+  final _backings = HashMap<Uint8List, Uint8List>.identity();
+
+  // alloc-cold: a block grown since it was sent
+  /// Reads a block as the block that it grew from and the added bytes. The
+  /// block is a view of a buffer that the added bytes are written into, past
+  /// the end of the block that it grew from.
+  Uint8List _grownOf() {
+    final from = _objects[_int()]! as Uint8List;
+    final added = _m.bytes[_int()];
+    final n = from.length, length = n + added.length;
+    var backing = _backings.remove(from);
+    if (backing == null || backing.length < length) {
+      // alloc: room for the block to grow by half its length again
+      backing = Uint8List(length + (length >> 1))..setRange(0, n, from);
+    }
+    backing.setRange(n, length, added);
+    // alloc: a view per grown block
+    final b = Uint8List.sublistView(backing, 0, length);
+    _backings[b] = backing;
+    _grownNow[b] = from;
+    return b;
   }
 
   void _expect(int tag, int want) {
@@ -252,6 +283,7 @@ class PlanReader {
   final _bufferInitials = KeptList<Uint8List?>();
 
   FramePlan _plan() {
+    final grown = _grownNow = _grownMaps[_plans % 3]..clear();
     final count = _int();
     final Map<String, TargetSpec> targets;
     if (count < 0) {
@@ -292,6 +324,7 @@ class PlanReader {
       buffers: buffers,
       frameBlocks: frameBlocks,
       retained: retained,
+      grownBlocks: grown,
     );
   }
 
@@ -322,6 +355,11 @@ class PlanReader {
     KeptMap<String, int>(),
     // alloc: once per reader
     KeptMap<String, int>(),
+  ];
+  final _grownMaps = [
+    KeptMap<Uint8List, Uint8List>.identity(),
+    KeptMap<Uint8List, Uint8List>.identity(),
+    KeptMap<Uint8List, Uint8List>.identity(),
   ];
   int _plans = 0;
   final _passScratch = KeptList<PassPlan>();

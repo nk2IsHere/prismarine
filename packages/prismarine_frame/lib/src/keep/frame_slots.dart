@@ -63,6 +63,14 @@ final class FrameSlots {
     KeptSet<Uint8List>.identity(),
   ];
 
+  /// The frame's grown blocks (FramePlan.grownBlocks), in the role maps'
+  /// turn.
+  final _grown = [
+    KeptMap<Uint8List, Uint8List>.identity(),
+    KeptMap<Uint8List, Uint8List>.identity(),
+    KeptMap<Uint8List, Uint8List>.identity(),
+  ];
+
   /// Marks [bytes], a role's bytes or a block of the plan this frame, as the
   /// same bytes that the last frame gave. A mark counts only when the last
   /// frame was published.
@@ -74,6 +82,16 @@ final class FrameSlots {
   /// written since the last frame. The plan writer then copies them without hashing them. A mark on
   /// bytes that hold last frame's costs a copy and nothing else.
   void markRewritten(Uint8List bytes) => _rewritten[_frame % 3].add(bytes);
+
+  /// Marks [bytes], a block of the plan this frame, as rewritten and, when
+  /// [from] is given, as the bytes of [from] followed by more. The bytes of
+  /// [from] must not have changed since a plan first held it, as for the
+  /// source vertices of a skinning batch, which only grow. The plan writer
+  /// then sends only the added bytes when the reader holds [from].
+  void markGrown(Uint8List bytes, Uint8List? from) {
+    markRewritten(bytes);
+    if (from != null) _grown[_frame % 3][bytes] = from;
+  }
 
   /// Each role's bytes in turn ([roleCopy]), by the role's block.
   final _rings = HashMap<Uint8List, BlockRing>.identity();
@@ -122,6 +140,7 @@ final class FrameSlots {
     _retained[_frame % 3].clear();
     _steady[_frame % 3].clear();
     _rewritten[_frame % 3].clear();
+    _grown[_frame % 3].clear();
     return _roles[_frame % 3]..clear();
   }
 
@@ -197,6 +216,7 @@ final class FrameSlots {
       steadyBlocks: _steady[_frame % 3],
       steadyFrame: _frame,
       rewrittenBlocks: _rewritten[_frame % 3],
+      grownBlocks: _grown[_frame % 3],
     );
   }
 

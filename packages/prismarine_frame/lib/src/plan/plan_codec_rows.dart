@@ -128,3 +128,86 @@ extension _PassEdits on PlanWriter {
     return true;
   }
 }
+
+/// The rows of a pass as the writer sends them.
+extension _WriterRows on PlanWriter {
+  /// Writes the rows of [r] as a change to the rows of the reader. It writes
+  /// the rows whose draw is not the one sent under their id, the ids gone
+  /// since and, when the id list changed, the ids in their order: a pass
+  /// that keeps the order of its draws draws its rows in that order. The
+  /// first time the rows of a pass are sent, the reader starts its table
+  /// afresh. The id and plan lists sent last, sent again (keptRowSet),
+  /// change nothing.
+  void _rows(RenderPassPlan r) {
+    final rows = r.rows;
+    if (rows == null) {
+      _int(0);
+      return;
+    }
+    final fresh = !_sentRows.containsKey(r.name);
+    final sent = _sentRows[r.name] ??= _SentRows();
+    _int(fresh ? 2 : 1);
+    final changed = _changedRows..clear();
+    final reordered = !_sameIds(rows.ids, sent.ids);
+    if (reordered || !identical(rows.plans, sent.plans)) {
+      sent
+        ..ids = rows.ids
+        ..plans = rows.plans;
+      final stamp = ++sent.stamp;
+      final byId = sent.rows;
+      for (var i = 0; i < rows.ids.length; i++) {
+        final id = rows.ids[i], plan = rows.plans[i];
+        final had = byId[id];
+        if (had == null) {
+          changed.add(i);
+          byId[id] = _SentRow(plan, stamp);
+          continue;
+        }
+        // The changed rows are found in place without a record per row.
+        if (!identical(had.plan, plan)) changed.add(i);
+        had
+          ..plan = plan
+          ..stamp = stamp;
+      }
+    }
+    _int(changed.length);
+    for (var k = 0; k < changed.length; k++) {
+      final i = changed[k];
+      _int(rows.ids[i]);
+      _draw(rows.plans[i]);
+    }
+    final gone = _goneRows..clear();
+    _goneStamp = sent.stamp;
+    sent.rows.forEach(_goneOne_);
+    _int(gone.length);
+    for (var k = 0; k < gone.length; k++) {
+      sent.rows.remove(gone[k]);
+      _int(gone[k]);
+    }
+    _int(reordered ? rows.ids.length : -1);
+    if (reordered) {
+      for (var i = 0; i < rows.ids.length; i++) {
+        _int(rows.ids[i]);
+      }
+    }
+    // The bounds of a changed row go with it. The culling values go with
+    // every message.
+    final bounds = rows.bounds;
+    _int(bounds == null ? 0 : 1);
+    if (bounds != null) {
+      for (var k = 0; k < changed.length; k++) {
+        final i = changed[k];
+        for (var j = 0; j < 10; j++) {
+          _double(bounds[i * 10 + j]);
+        }
+      }
+    }
+    final params = rows.params;
+    _int(params?.length ?? -1);
+    if (params != null) {
+      for (var i = 0; i < params.length; i++) {
+        _double(params[i]);
+      }
+    }
+  }
+}

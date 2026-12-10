@@ -38,9 +38,13 @@ block holds what its last plan gave marks it with `FrameSlots.markSteady`. The p
 block by id without reading it when the message before carried it, or referred to a kept draw or dispatch that binds
 it while it was marked, and the plan written before was the builder's frame before (`FramePlan.steadyFrame`). A mark counts only after a published frame. A wrong mark leaves the reader with stale
 bytes, so mark only bytes that nothing wrote since the last frame. A builder that knows it wrote a block since its last
-plan, or made it new, such as a skinning batch's sources grown into a new view, marks it with
-`FrameSlots.markRewritten`, and the writer copies a marked block without hashing it. A wrong mark of this kind only
-costs a copy.
+plan, or made it new, marks it with `FrameSlots.markRewritten`, and the writer copies a marked block without hashing
+it. A wrong mark of this kind only costs a copy. A block that holds the bytes of an earlier block followed by more, such
+as a skinning batch's sources grown into a new view, is marked with `FrameSlots.markGrown` and the earlier block. The
+plan lists it in `grownBlocks`. When the reader still holds the earlier block, the writer sends only the added bytes and
+the reader writes them past the earlier bytes into a buffer with room to grow. The plan that the reader returns lists the
+block in its `grownBlocks` too, and the runner writes only the added bytes into the device buffer of the earlier block.
+The earlier block must hold the bytes that it held when a plan first carried it.
 
 The writer and the reader keep their tables in step without messages for it. Use one writer and one reader for one
 stream of plans. Read every message in the order of writing.
@@ -89,7 +93,9 @@ slot's pass, and publishes the plan by comparison with the last frame's. Its rol
 bytes the block of three that holds them, so a block given to a plan is written again only three frames on.
 
 A skinning batch skins every skinned mesh of a frame in one compute dispatch of your program. `SkinSources` holds each
-mesh's source vertices once in one buffer. Its view is a new object whenever it grows, so the codec sends it again.
+mesh's source vertices once in one buffer. Its view is a new object whenever it grows. Mark the new view with
+`FrameSlots.markGrown` and last frame's view: the codec then sends only the added bytes, and the reader appends them to
+a buffer with room to grow that holds the earlier bytes.
 `SkinGroups` gives each mesh whole 64-thread groups and keeps the bytes view of its table while the count holds.
 `SkinDispatch` keeps the dispatch while its group count and its sources hold. Your builder gives the program, the
 source bytes and the rows of each mesh.

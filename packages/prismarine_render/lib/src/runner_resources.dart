@@ -409,7 +409,47 @@ extension RunnerResources on FrameRunner {
       had.run = _runs;
       return had.view;
     }
+    if (_grownBlocks.isNotEmpty) {
+      if (_grownBlocks[bytes] case final from? when bytes.isNotEmpty) {
+        return _grownInline(bytes, from);
+      }
+    }
     return _newInline(_inlineBuffers, bytes, 'buffer.inline');
+  }
+
+  // alloc-cold: a block grown since a run bound it.
+  /// Returns a device buffer with [bytes], which hold the bytes of [from]
+  /// followed by more. The buffer of [from] takes the added bytes when it
+  /// has room. Otherwise a buffer with room for half as many bytes again
+  /// takes all of them. The frames in flight read only the bytes of [from].
+  gpu.BufferView _grownInline(Uint8List bytes, Uint8List from) {
+    final n = from.length, length = bytes.length;
+    final had = _inlineBuffers[from];
+    gpu.DeviceBuffer buffer;
+    if (had != null && had.grows && length <= had.view.buffer.sizeInBytes) {
+      // The new block takes the buffer over. The one of [from] is not let go.
+      _inlineBuffers.remove(from);
+      buffer = had.view.buffer
+        ..overwrite(ByteData.sublistView(bytes, n), destinationOffsetInBytes: n)
+        ..flush(offsetInBytes: n, lengthInBytes: length - n);
+    } else {
+      gpu.GpuMemory.tag = 'buffer.inline';
+      buffer = gpu.gpuContext.createDeviceBuffer(
+        gpu.StorageMode.hostVisible,
+        length + (length >> 1),
+      );
+      gpu.GpuMemory.tag = null;
+      buffer
+        ..overwrite(ByteData.sublistView(bytes))
+        ..flush(lengthInBytes: length);
+    }
+    final view = gpu.BufferView(
+      buffer,
+      offsetInBytes: 0,
+      lengthInBytes: length,
+    );
+    _inlineBuffers[bytes] = _InlineBuffer(view, _runs)..grows = true;
+    return view;
   }
 
   // alloc-cold: a bytes object's first use as an inline buffer.
@@ -622,6 +662,9 @@ final class _InlineBuffer {
   _InlineBuffer(this.view, this.run);
   final gpu.BufferView view;
   int run;
+
+  /// True for a grown block's buffer, whose bytes past [view] are free.
+  bool grows = false;
 }
 
 final class _InlineSlot {

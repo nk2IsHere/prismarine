@@ -18,8 +18,9 @@ final class SkinSources {
   Uint8List bytes;
   int length = 0;
 
-  /// The sources as bound: a new object whenever they grew, so the plan
-  /// codec sends them again.
+  /// The sources as bound: a new object whenever they grew. The bytes of an
+  /// earlier view stay as they were, which lets a builder mark the new view
+  /// grown from the last one (FrameSlots.markGrown).
   Uint8List view = Uint8List(0);
 
   // alloc-cold: a mesh's first skinning

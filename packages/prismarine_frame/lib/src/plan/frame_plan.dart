@@ -14,6 +14,7 @@ class FramePlan {
     this.steadyBlocks = const {},
     this.steadyFrame = -1,
     this.rewrittenBlocks = const {},
+    this.grownBlocks = const {},
   }) : buffers = buffers ?? {},
        frameBlocks = frameBlocks ?? HashMap.identity();
 
@@ -52,6 +53,12 @@ class FramePlan {
   /// which the plan codec then copies without hashing them
   /// ([FrameSlots.markRewritten]). A block left out is read as before.
   final Set<Uint8List> rewrittenBlocks;
+
+  /// The blocks of the plan that hold the bytes of another block followed
+  /// by more, each with the block that it grew from ([FrameSlots.markGrown]).
+  /// The plan codec then sends only the added bytes, and a runner may write
+  /// only those into the buffer that holds the shorter block.
+  final Map<Uint8List, Uint8List> grownBlocks;
 
   /// Returns the constant block [b] of a draw as this frame binds it. A role
   /// gives its bytes for the frame and any other block is returned as it is.

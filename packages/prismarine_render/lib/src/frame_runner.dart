@@ -158,6 +158,9 @@ class FrameRunner {
   /// The role blocks of the frame being recorded (FramePlan.frameBlocks).
   Map<Uint8List, Uint8List> _frameBlocks = const {};
 
+  /// The grown blocks of the frame being recorded (FramePlan.grownBlocks).
+  Map<Uint8List, Uint8List> _grownBlocks = const {};
+
   /// The view of each frame role in the run that last bound it, by block.
   final _roleViews = HashMap<Uint8List, _RoleView>.identity();
 
@@ -448,6 +451,7 @@ class FrameRunner {
       _dropUnnamed();
     }
     _frameBlocks = plan.frameBlocks;
+    _grownBlocks = plan.grownBlocks;
     _runs++;
     _store?.begin();
     var cb = gpu.gpuContext.createCommandBuffer();

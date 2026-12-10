@@ -81,6 +81,11 @@ const tagRenderReshape = 30;
 /// follow as for a new pass, as their changes since they were last sent.
 const tagRenderRows = 31;
 
+/// A block that holds the bytes of a block sent before followed by more
+/// (FramePlan.grownBlocks). The id of the shorter block follows, then the
+/// place of the added bytes among the message's byte blocks.
+const tagGrown = 32;
+
 /// Memory outside the Dart heap that holds the bytes of frame roles of a
 /// writer. The reader on another isolate of the process reads it in place.
 /// Only plans refer to the block of a role. The block stays until both
