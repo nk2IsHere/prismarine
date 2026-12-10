@@ -126,6 +126,18 @@ extension RunnerResources on FrameRunner {
     int have,
     int n,
   ) {
+    // An input of four floats that has them all, such as a particle's
+    // position, copied without a test per float.
+    if (n == 4 && have >= 4) {
+      for (var v = 0; v < vertices; v++) {
+        final from = v * srcStride + srcAt, to = v * outStride + outAt;
+        out[to] = src[from];
+        out[to + 1] = src[from + 1];
+        out[to + 2] = src[from + 2];
+        out[to + 3] = src[from + 3];
+      }
+      return;
+    }
     for (var v = 0; v < vertices; v++) {
       final from = v * srcStride + srcAt, to = v * outStride + outAt;
       for (var k = 0; k < n; k++) {
