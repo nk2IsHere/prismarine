@@ -180,3 +180,15 @@ holds the list and throws otherwise.
   driver compiles the pipeline with the value in place, which removes the code of a disabled feature. Without
   `constants` a pipeline takes the shaders' defaults. A pipeline is one combination of values, so two
   combinations need two pipelines. Other engines throw an `UnsupportedError`.
+
+## G20: writes into device-private buffers
+
+- `natives.dart` has `_prismarineEngineUploads`, true when the process exports
+  `InternalFlutterGpu_DeviceBuffer_PrismarineUpload` of engine patch 0042, and `prismarineUploadsSupported`, true
+  when the backend also has feature bit 131072, Metal or Vulkan.
+- `overwrite` of `buffer.dart` writes into a buffer of `StorageMode.devicePrivate` there. The engine copies the bytes
+  into a staging buffer in host memory and submits a copy into the buffer at once, and commands submitted later read
+  them. The offset and the length are multiples of 4 and such a buffer needs no `flush`. A `DeviceBuffer` keeps the
+  context that made it for these writes. A discrete GPU reads a device-private buffer from its own memory. A
+  host-visible buffer that does not fit the small window of host-visible device memory, 256 MB without resizable
+  BAR, is read across the bus in each frame.

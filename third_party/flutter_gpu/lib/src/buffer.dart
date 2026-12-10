@@ -44,7 +44,8 @@ base class DeviceBuffer extends NativeFieldWrapperClass1 {
     StorageMode storageMode,
     int sizeInBytes,
   ) : storageMode = storageMode,
-      sizeInBytes = sizeInBytes {
+      sizeInBytes = sizeInBytes,
+      _prismarineContext = gpuContext {
     _valid = _initialize(gpuContext, storageMode.index, sizeInBytes);
     if (_valid) GpuMemory._track(this, _prismarineKind, sizeInBytes);
   }
@@ -52,13 +53,18 @@ base class DeviceBuffer extends NativeFieldWrapperClass1 {
   /// Creates a new host visible DeviceBuffer with data copied from the host.
   DeviceBuffer._initializeWithHostData(GpuContext gpuContext, ByteData data)
     : storageMode = StorageMode.hostVisible,
-      sizeInBytes = data.lengthInBytes {
+      sizeInBytes = data.lengthInBytes,
+      _prismarineContext = gpuContext {
     _valid = _initializeWithHostData(gpuContext, data);
     if (_valid) GpuMemory._track(this, _prismarineKind, sizeInBytes);
   }
 
   final StorageMode storageMode;
   final int sizeInBytes;
+
+  /// prismarine G20: the context that made this buffer, for the uploads into
+  /// a device-private buffer.
+  final GpuContext _prismarineContext;
 
   /// prismarine G4: the kind this buffer counts under, fixed when it is made.
   final String _prismarineKind = GpuMemory.tag ?? 'buffer';
@@ -154,6 +160,12 @@ base class DeviceBuffer extends NativeFieldWrapperClass1 {
   /// This method can only be used if the [DeviceBuffer] was created with
   /// [StorageMode.hostVisible]. An exception will be thrown otherwise.
   ///
+  /// prismarine G20: with [prismarineUploadsSupported] a buffer of
+  /// [StorageMode.devicePrivate] takes the bytes too. They go through a
+  /// staging buffer and a copy that the engine submits at once, and commands
+  /// submitted later read them. The offset and the length of [sourceBytes]
+  /// must then be multiples of 4. Such a buffer needs no [flush].
+  ///
   /// After new writes have been staged, the [DeviceBuffer.flush] should be
   /// called prior to accessing the data. Otherwise, the updated data will not
   /// be copied to the GPU on devices that don't have host coherent memory.
@@ -166,6 +178,25 @@ base class DeviceBuffer extends NativeFieldWrapperClass1 {
   /// Returns [true] if the write was successful, or [false] if the write
   /// failed due to an internal error.
   bool overwrite(ByteData sourceBytes, {int destinationOffsetInBytes = 0}) {
+    if (storageMode == StorageMode.devicePrivate &&
+        prismarineUploadsSupported) {
+      if (destinationOffsetInBytes % 4 != 0 ||
+          sourceBytes.lengthInBytes % 4 != 0) {
+        throw Exception(
+          'DeviceBuffer.overwrite of a device-private buffer takes an offset '
+          'and a length that are multiples of 4',
+        );
+      }
+      if (destinationOffsetInBytes < 0 ||
+          destinationOffsetInBytes + sourceBytes.lengthInBytes > sizeInBytes) {
+        throw Exception('The bytes must fit within the buffer');
+      }
+      return _prismarineUpload(
+        _prismarineContext,
+        sourceBytes,
+        destinationOffsetInBytes,
+      );
+    }
     if (storageMode != StorageMode.hostVisible) {
       throw Exception(
         'DeviceBuffer.overwrite can only be used with DeviceBuffers that are host visible',
@@ -181,6 +212,15 @@ base class DeviceBuffer extends NativeFieldWrapperClass1 {
     symbol: 'InternalFlutterGpu_DeviceBuffer_Overwrite',
   )
   external bool _overwrite(ByteData bytes, int destinationOffsetInBytes);
+
+  @Native<Bool Function(Pointer<Void>, Pointer<Void>, Handle, Int)>(
+    symbol: 'InternalFlutterGpu_DeviceBuffer_PrismarineUpload',
+  )
+  external bool _prismarineUpload(
+    GpuContext gpuContext,
+    ByteData bytes,
+    int destinationOffsetInBytes,
+  );
 
   /// Flush the contents of the [DeviceBuffer] to the GPU.
   ///

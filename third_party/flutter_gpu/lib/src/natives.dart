@@ -68,6 +68,19 @@ final bool _prismarineEngineConstants = DynamicLibrary.process().providesSymbol(
   'InternalFlutterGpu_RenderPipeline_PrismarineSetConstants',
 );
 
+// prismarine G20: whether the engine writes into device-private buffers
+// (third_party/flutter_engine patch 0042).
+final bool _prismarineEngineUploads = DynamicLibrary.process().providesSymbol(
+  'InternalFlutterGpu_DeviceBuffer_PrismarineUpload',
+);
+
+/// prismarine G20: whether [DeviceBuffer.overwrite] writes into a buffer of
+/// [StorageMode.devicePrivate] on the running engine and backend, Metal or
+/// Vulkan. Ask after the first use of [gpuContext].
+bool get prismarineUploadsSupported =>
+    _prismarineEngineUploads &&
+    (_prismarineFeaturesNative() & (1024 | 131072)) == (1024 | 131072);
+
 /// prismarine G19: whether [GpuContext.createRenderPipeline] takes
 /// specialization constants (a prismarine5 engine).
 bool get prismarineConstantsSupported => _prismarineEngineConstants;
