@@ -86,6 +86,8 @@ extension _RunnerPasses on FrameRunner {
       _viewsGen = _bufferGen;
     }
     final length = r.size ?? b.sizeInBytes - r.offset;
+    // A view to the end of the buffer changes with the buffer's size.
+    if (r.size == null) _keptSize(r.buffer);
     final views = _bufferViews[b] ?? _viewsOf(b);
     final key = r.offset * 0x100000000 + length;
     return views[key] ?? _newBufferView(views, key, b, r.offset, length);

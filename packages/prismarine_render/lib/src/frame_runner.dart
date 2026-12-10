@@ -460,7 +460,9 @@ class FrameRunner {
       // Roles that no plan binds any more keep their places until the places
       // start over, which makes every draw record again once.
       if (host.placedBytes > _placesLimit) host.clearPlaces();
+      final t0 = _kept.clock.elapsedTicks;
       host.writePlaces(plan.frameBlocks);
+      _kept.placeTicks += _kept.clock.elapsedTicks - t0;
       _keptTable(plan, host);
     }
     _runs++;

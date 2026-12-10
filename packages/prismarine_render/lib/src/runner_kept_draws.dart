@@ -36,6 +36,14 @@ final class _KeptState {
   /// to run.
   bool unsteady = false;
 
+  /// The pass whose draws are being recorded.
+  _KeptPass? recording;
+
+  /// The time in the engine's replays, in the records of draws and in the
+  /// writes of the role places, for the log.
+  final clock = Stopwatch()..start();
+  int replayTicks = 0, recordTicks = 0, placeTicks = 0, recordStart = 0;
+
   /// The draws sent again from their records, recorded, not sent, compared
   /// and found different.
   int sent = 0, recorded = 0, missed = 0, checked = 0, differ = 0;
@@ -48,8 +56,8 @@ final class _KeptState {
   /// whose place, first cluster, cluster count or views changed.
   int roleMisses = 0, bucketMoves = 0;
 
-  /// The moves of each part of the stamp: targets, plan buffers, block
-  /// store, role places, cooked scenes let go and cooked scenes closed.
+  /// The moves of each part of the stamp: targets, none, block store, role
+  /// places, cooked scenes let go and cooked scenes closed.
   final moves = Int32List(6);
 }
 
@@ -76,6 +84,10 @@ final class _KeptPass {
   /// The pulled frame of the pass in this run.
   _PulledPrepared? prepared;
 
+  /// The plan buffers that [kept] binds to their end, with their sizes then.
+  final sizeNames = KeptList<String>();
+  final sizes = KeptList<int>();
+
   /// True once the check mode reported a difference in this pass.
   bool reported = false;
 }
@@ -89,10 +101,10 @@ final class _KeptEntry {
   int run = -1;
   bool steady = false;
 
-  /// A bucket's place, arrays, first cluster, cluster count and the lengths
-  /// of the pulled views and of its cluster view when it was recorded.
+  /// A bucket's place, arrays, first cluster and the lengths of the pulled
+  /// views and of its cluster view when it was recorded.
   Object? arrays;
-  int index = 0, start = 0, clusters = 0;
+  int index = 0, start = 0;
   int instances = 0, objects = 0, materials = 0, clusterBytes = 0;
 }
 
@@ -115,7 +127,10 @@ extension _RunnerKeptDraws on FrameRunner {
       '${_kept.fresh} new, ${_kept.stale} stale, ${_kept.unsteadyRecords} '
       'unsteady, the stamp moved ${_kept.stampMoves} times '
       '(${_kept.moves.join(' ')}), ${_kept.roleMisses} roles outside the '
-      'places, ${_kept.bucketMoves} buckets moved',
+      'places, ${_kept.bucketMoves} buckets moved; a run: '
+      '${_keptMs(_kept.replayTicks)} ms in replays, '
+      '${_keptMs(_kept.recordTicks)} ms in records, '
+      '${_keptMs(_kept.placeTicks)} ms in role places',
     );
     _kept
       ..sent = 0
@@ -129,6 +144,9 @@ extension _RunnerKeptDraws on FrameRunner {
       ..stampMoves = 0
       ..roleMisses = 0
       ..bucketMoves = 0
+      ..replayTicks = 0
+      ..recordTicks = 0
+      ..placeTicks = 0
       ..moves.fillRange(0, 6, 0);
   }
 
@@ -140,21 +158,21 @@ extension _RunnerKeptDraws on FrameRunner {
     final places = _host?.placesGen ?? -1;
     final scenes = pulled?._scenes.epoch ?? -1;
     if (k[0] != _texGen ||
-        k[1] != _bufferGen ||
+        k[1] != 0 ||
         k[2] != epoch ||
         k[3] != places ||
         k[4] != _pulledScenesFreed ||
         k[5] != scenes) {
       final m = _kept.moves;
       if (k[0] != _texGen) m[0]++;
-      if (k[1] != _bufferGen) m[1]++;
+      if (k[1] != 0) m[1]++;
       if (k[2] != epoch) m[2]++;
       if (k[3] != places) m[3]++;
       if (k[4] != _pulledScenesFreed) m[4]++;
       if (k[5] != scenes) m[5]++;
       k
         ..[0] = _texGen
-        ..[1] = _bufferGen
+        ..[1] = 0
         ..[2] = epoch
         ..[3] = places
         ..[4] = _pulledScenesFreed
@@ -240,14 +258,43 @@ extension _RunnerKeptDraws on FrameRunner {
       ..prepared = prepared;
     k.draws.clear();
     k.buckets.clear();
-    if (k.stamp != _keptStampNow()) k.gen++;
+    // The sizes that the records depend on stay while the records do.
+    if (k.stamp != _keptStampNow() || !_keptSizesHold(k)) {
+      k.gen++;
+      k.sizeNames.clear();
+      k.sizes.clear();
+    }
+    _kept.recording = k;
     return k;
+  }
+
+  /// Returns true when the plan buffers that the records of [k] bind to their
+  /// end have the sizes they had.
+  bool _keptSizesHold(_KeptPass k) {
+    for (var i = 0; i < k.sizeNames.length; i++) {
+      if (_bufferSizes[k.sizeNames[i]] != k.sizes[i]) return false;
+    }
+    return true;
+  }
+
+  /// Notes that the pass being recorded binds the plan buffer [name] to its
+  /// end, which its records depend on.
+  void _keptSize(String name) {
+    final k = _kept.recording;
+    if (k == null) return;
+    final names = k.sizeNames;
+    for (var i = 0; i < names.length; i++) {
+      if (identical(names[i], name) || names[i] == name) return;
+    }
+    names.add(name);
+    k.sizes.add(_bufferSizes[name] ?? -1);
   }
 
   /// Sends the waiting records, ends the recording and makes this run's list
   /// the one that the next run sends from.
   void _keptEnd(gpu.RenderPass pass, _KeptPass k, UniformRing host) {
     _keptFlush(pass, k, host);
+    _kept.recording = null;
     pass.stopRecording();
     final made = k.next;
     k
@@ -302,7 +349,6 @@ extension _RunnerKeptDraws on FrameRunner {
         e.index == b.index &&
         identical(e.arrays, b.arrays) &&
         e.start == b.start &&
-        e.clusters == b.clusters &&
         e.instances == p.instances.lengthInBytes &&
         e.objects == p.objects.lengthInBytes &&
         e.materials == p.materials.lengthInBytes &&
@@ -324,6 +370,10 @@ extension _RunnerKeptDraws on FrameRunner {
     _keptFlush(pass, k, host);
     _keptRecordBucket(pass, p, i, host, k);
   }
+
+  /// Returns [ticks] of the kept clock as ms a run of the log.
+  String _keptMs(int ticks) =>
+      (ticks / _kept.clock.frequency * 1000 / _logRuns).toStringAsFixed(2);
 
   /// Returns the record entry of the draw of [c] in the pass of [k]. A draw
   /// keeps an entry for each of up to [_entriesPerDraw] passes, such as a
@@ -359,10 +409,7 @@ extension _RunnerKeptDraws on FrameRunner {
   /// [_pulledRecordOne] binds it. The cluster buffers of the frames may
   /// differ in size.
   int _clusterViewBytes(_PulledPrepared p, _PulledBucket b) =>
-      ((b.clusters * 8 + 255) & ~255).clamp(
-        8,
-        p.clusters.sizeInBytes - b.start * 8,
-      );
+      (b.capacity * 8).clamp(8, p.clusters.sizeInBytes - b.start * 8);
 
   /// Adds the record at [at] of the last list to the run waiting to be sent,
   /// for the draw [d] or the bucket [bucket]. A record that does not follow
@@ -389,7 +436,9 @@ extension _RunnerKeptDraws on FrameRunner {
     final n = k.draws.length;
     if (n == 0) return;
     final from = k.length;
+    final t0 = _kept.clock.elapsedTicks;
     final sent = pass.replay(k.kept, k.first, n);
+    _kept.replayTicks += _kept.clock.elapsedTicks - t0;
     k.length += sent;
     for (var j = 0; j < sent; j++) {
       final d = k.draws[j];
@@ -454,7 +503,6 @@ extension _RunnerKeptDraws on FrameRunner {
       ..arrays = b.arrays
       ..index = b.index
       ..start = b.start
-      ..clusters = b.clusters
       ..instances = p.instances.lengthInBytes
       ..objects = p.objects.lengthInBytes
       ..materials = p.materials.lengthInBytes
@@ -464,6 +512,7 @@ extension _RunnerKeptDraws on FrameRunner {
   /// Starts the record of one draw. Returns the length of this run's list.
   int _keptBefore(_KeptPass k) {
     _kept.unsteady = false;
+    _kept.recordStart = _kept.clock.elapsedTicks;
     return k.length;
   }
 
@@ -471,6 +520,7 @@ extension _RunnerKeptDraws on FrameRunner {
   /// record is steady when the draw made one engine draw and bound nothing
   /// that changes from run to run.
   void _keptAfter(_KeptPass k, _KeptEntry e, int before) {
+    _kept.recordTicks += _kept.clock.elapsedTicks - _kept.recordStart;
     final after = k.next.length;
     k.length = after;
     e

@@ -77,6 +77,10 @@ class _PulledFrame {
 
   /// The buckets in cluster order and their base words.
   final ranges = KeptList<_PulledBucket>();
+
+  /// The end of the last bucket's range in the cluster buffer and the
+  /// clusters that the buckets needed, in clusters.
+  int rangeEnd = 0, rangeNeed = 0;
   var words = Uint32List(0);
   var wordBytes = Uint8List(0);
 }
@@ -621,25 +625,38 @@ extension _RunnerPulled on FrameRunner {
       _tracePulled(instanceCount, buckets.length, rest, why);
     }
     // The cluster range of each bucket, on a 256-byte boundary for the
-    // offset alignment of Metal, as many clusters as its instances have. The
-    // bases and the arguments of the indirect draws start with their counts
-    // at zero. The ranges are kept per pass.
+    // offset alignment of Metal, with room for at least as many clusters as
+    // its instances have. A bucket keeps its range from frame to frame while
+    // it has room and no bucket before it reaches into it, so that its draw
+    // binds the same view. The bases and the arguments of the indirect draws
+    // start with their counts at zero. The ranges are kept per pass.
     final ranges = f.ranges..clear();
     final bases = f.bases..reset();
     final args = f.args..reset();
-    var next = 0;
+    var next = 0, needed = 0;
+    // Ranges left by buckets that shrank or went start over once they hold
+    // twice the clusters that the last frame needed.
+    final compact = f.rangeEnd > 2 * f.rangeNeed + 1024;
     for (final b in buckets.values) {
       b.scene.lastRun = _runs;
-      next = (next + 31) & ~31;
-      ranges.add(b..start = next);
-      bases.addUint32Pair(next, 0);
+      // A cascade row may draw into every cascade.
+      if (bounds != null) b.clusters *= _cascadeCount;
+      needed += b.clusters;
+      if (compact || b.capacity < b.clusters || b.placed < next) {
+        b
+          ..placed = (next + 31) & ~31
+          ..capacity = (b.clusters + (b.clusters >> 2) + 63) & ~31;
+      }
+      ranges.add(b..start = b.placed);
+      bases.addUint32Pair(b.start, 0);
       args
         ..addUint32Pair(192, 0)
         ..addUint32Pair(0, 0);
-      // A cascade row may draw into every cascade.
-      if (bounds != null) b.clusters *= _cascadeCount;
-      next += b.clusters;
+      next = b.start + b.capacity;
     }
+    f
+      ..rangeEnd = next
+      ..rangeNeed = needed;
     // The bases, a uint each. The pairs above hold one in their first. The
     // words go through the own data view of the bases.
     if (f.words.length < buckets.length) {
@@ -782,10 +799,7 @@ extension _RunnerPulled on FrameRunner {
           b.clusterViews,
           p.clusters,
           start * 8,
-          ((b.clusters * 8 + 255) & ~255).clamp(
-            8,
-            p.clusters.sizeInBytes - start * 8,
-          ),
+          (b.capacity * 8).clamp(8, p.clusters.sizeInBytes - start * 8),
         ),
         b.view(b.argViews, p.args.buffer, b.index * 16, 16),
         p.instances,

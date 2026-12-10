@@ -21,6 +21,10 @@ class _PulledBucket {
   /// [_RunnerPulled] sets them and its record reads them right after.
   int clusters = 0, start = 0;
 
+  /// The range of the bucket in the cluster buffer as placed in an earlier
+  /// frame: its first cluster and its room in clusters, a multiple of 32.
+  int placed = -1, capacity = 0;
+
   /// The recent views of its record, a few of each kind, taken again by
   /// [view] while they hold. The buffers of the frames take turns.
   final clusterViews = List<gpu.BufferView?>.filled(4, null);
