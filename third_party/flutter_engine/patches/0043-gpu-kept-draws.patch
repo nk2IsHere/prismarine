@@ -1,4 +1,4 @@
-From 6309617dc1b41b093e431ebc7f4a7edbf73c9168 Mon Sep 17 00:00:00 2001
+From d91755f9a64e8c8c9f1b74351ab3c1547bbefe01 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 10 Dec 2026 22:09:34 +0100
 Subject: [PATCH 43/44] flutter_gpu (prismarine): kept draws of every kind with
@@ -29,14 +29,18 @@ since a backend takes the buffers out of the views it is given and the
 records must own their buffers. A replay sends no vertex buffers for a draw
 without them. With PRISMARINE_KEPT_LOG set, a compare that finds a binding
 different logs both, and failed replays are logged by cause every 1,000.
+
+On Metal a replay leaves out a binding that the draw replayed before it in
+the same replay sent to the same index, as patch 0008 did, and a record's
+places are checked without making views.
 ---
  engine/src/flutter/lib/gpu/BUILD.gn       |   2 +
  engine/src/flutter/lib/gpu/context.cc     |   8 +-
  engine/src/flutter/lib/gpu/kept_draw.h    |  94 ++++
- engine/src/flutter/lib/gpu/kept_draws.cc  | 564 ++++++++++++++++++++++
- engine/src/flutter/lib/gpu/render_pass.cc | 208 +-------
- engine/src/flutter/lib/gpu/render_pass.h  |  93 ++--
- 6 files changed, 744 insertions(+), 225 deletions(-)
+ engine/src/flutter/lib/gpu/kept_draws.cc  | 641 ++++++++++++++++++++++
+ engine/src/flutter/lib/gpu/render_pass.cc | 208 +------
+ engine/src/flutter/lib/gpu/render_pass.h  | 111 ++--
+ 6 files changed, 839 insertions(+), 225 deletions(-)
  create mode 100644 engine/src/flutter/lib/gpu/kept_draw.h
  create mode 100644 engine/src/flutter/lib/gpu/kept_draws.cc
 
@@ -181,10 +185,10 @@ index 00000000000..7e49ade8350
 +#endif  // FLUTTER_LIB_GPU_KEPT_DRAW_H_
 diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
 new file mode 100644
-index 00000000000..ca9d009d3f5
+index 00000000000..7b53fe11579
 --- /dev/null
 +++ b/engine/src/flutter/lib/gpu/kept_draws.cc
-@@ -0,0 +1,564 @@
+@@ -0,0 +1,641 @@
 +// Copyright 2013 The Flutter Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -206,6 +210,7 @@ index 00000000000..ca9d009d3f5
 +#include "flutter/lib/gpu/render_pass.h"
 +#include "impeller/core/device_buffer.h"
 +#include "impeller/renderer/pipeline.h"
++#include "impeller/renderer/vertex_descriptor.h"
 +
 +namespace flutter {
 +namespace gpu {
@@ -372,6 +377,44 @@ index 00000000000..ca9d009d3f5
 +  return kept;
 +}
 +
++bool RenderPass::Placed(const KeptBuffer& kept) const {
++  if (kept.place < 0) {
++    return true;
++  }
++  return static_cast<size_t>(kept.place) < frame_table_.size() &&
++         frame_table_[kept.place] &&
++         kept.range.offset + kept.range.length <=
++             frame_table_[kept.place]->GetDeviceBufferDescriptor().size;
++}
++
++bool RenderPass::ReplaySame(int space,
++                            impeller::ShaderStage stage,
++                            size_t index,
++                            const void* a,
++                            size_t offset,
++                            size_t length) {
++  if (!retained_bindings_ || index >= kTrackedIndices) {
++    return false;
++  }
++  auto& sent =
++      replay_sent_[space][stage == impeller::ShaderStage::kVertex ? 0 : 1]
++                  [index];
++  if (sent.resource == a && sent.offset == offset && sent.length == length) {
++    return true;
++  }
++  sent = {a, offset, length};
++  return false;
++}
++
++void RenderPass::ReplayForget(int space,
++                              impeller::ShaderStage stage,
++                              size_t index) {
++  if (index < kTrackedIndices) {
++    replay_sent_[space][stage == impeller::ShaderStage::kVertex ? 0 : 1]
++                [index] = {};
++  }
++}
++
 +impeller::BufferView RenderPass::Resolve(const KeptBuffer& kept,
 +                                         bool& ok) const {
 +  if (kept.place < 0) {
@@ -503,15 +546,12 @@ index 00000000000..ca9d009d3f5
 +  // the encoder's draw state empty.
 +  bool ok = true;
 +  for (const auto& b : d.bindings) {
-+    if (b.buffer.place >= 0) {
-+      Resolve(b.buffer, ok);
-+    }
++    ok = ok && Placed(b.buffer);
 +  }
 +  for (const auto& v : d.vertex_buffers) {
-+    Resolve(v, ok);
++    ok = ok && Placed(v);
 +  }
-+  Resolve(d.index_buffer, ok);
-+  Resolve(d.indirect, ok);
++  ok = ok && Placed(d.index_buffer) && Placed(d.indirect);
 +  if (!ok) {
 +    NoteFailure(1);
 +    return false;
@@ -523,6 +563,10 @@ index 00000000000..ca9d009d3f5
 +    switch (b.kind) {
 +      case KeptKind::kUniform: {
 +        auto view = Resolve(b.buffer, ok);
++        if (ReplaySame(0, b.stage, b.uniform_slot.ext_res_0, view.GetBuffer(),
++                       view.GetRange().offset, view.GetRange().length)) {
++          break;
++        }
 +        if (retained_bindings_) {
 +          render_pass_->BindResource(b.stage,
 +                                     impeller::DescriptorType::kUniformBuffer,
@@ -540,6 +584,8 @@ index 00000000000..ca9d009d3f5
 +        break;
 +      }
 +      case KeptKind::kTexture:
++        ReplayForget(1, b.stage, b.image_slot.texture_index);
++        ReplayForget(2, b.stage, b.image_slot.texture_index);
 +        if (retained_bindings_) {
 +          render_pass_->BindResource(
 +              b.stage, impeller::DescriptorType::kSampledImage, b.image_slot,
@@ -556,13 +602,23 @@ index 00000000000..ca9d009d3f5
 +              b.texture, b.sampler);
 +        }
 +        break;
-+      case KeptKind::kStorage:
++      case KeptKind::kStorage: {
++        auto view = Resolve(b.buffer, ok);
++        if (ReplaySame(0, b.stage, b.uniform_slot.ext_res_0, view.GetBuffer(),
++                       view.GetRange().offset, view.GetRange().length)) {
++          break;
++        }
 +        render_pass_->BindResource(b.stage,
 +                                   impeller::DescriptorType::kStorageBuffer,
 +                                   b.uniform_slot, &kNoMetadata,
-+                                   Resolve(b.buffer, ok));
++                                   std::move(view));
 +        break;
++      }
 +      case KeptKind::kTexel:
++        ReplayForget(1, b.stage, b.mcsm_slot.ext_res_0);
++        if (b.mcsm_slot.ext_res_1 != ~size_t{0}) {
++          ReplayForget(0, b.stage, b.mcsm_slot.ext_res_1);
++        }
 +        render_pass_->McsmBindTexelBuffer(
 +            b.stage,
 +            {.metal_texture = b.mcsm_slot.ext_res_0,
@@ -572,10 +628,18 @@ index 00000000000..ca9d009d3f5
 +            Resolve(b.buffer, ok), b.format);
 +        break;
 +      case KeptKind::kSeparateTexture:
++        if (ReplaySame(1, b.stage, b.mcsm_slot.ext_res_0, b.texture.get(), 0,
++                       0)) {
++          break;
++        }
 +        render_pass_->McsmBindSeparateTexture(b.stage, b.mcsm_slot.ext_res_0,
 +                                              b.mcsm_slot.binding, b.texture);
 +        break;
 +      case KeptKind::kSeparateSampler:
++        if (ReplaySame(2, b.stage, b.mcsm_slot.ext_res_0,
++                       b.sampler.operator->(), 0, 0)) {
++          break;
++        }
 +        render_pass_->McsmBindSeparateSampler(b.stage, b.mcsm_slot.ext_res_0,
 +                                              b.mcsm_slot.binding, b.sampler);
 +        break;
@@ -590,6 +654,12 @@ index 00000000000..ca9d009d3f5
 +  // Vulkan refuses a bind of no vertex buffers.
 +  if (vb_count > 0) {
 +    render_pass_->SetVertexBuffer(vb.data(), vb_count);
++    // Metal binds vertex buffer i at buffer index kReservedVertexBufferIndex
++    // - i of the vertex stage.
++    for (size_t k = 0; k < vb_count; k++) {
++      ReplayForget(0, impeller::ShaderStage::kVertex,
++                   impeller::VertexDescriptor::kReservedVertexBufferIndex - k);
++    }
 +  }
 +  render_pass_->SetIndexBuffer(Resolve(d.index_buffer, ok), d.index_type);
 +  render_pass_->SetElementCount(d.element_count);
@@ -617,6 +687,15 @@ index 00000000000..ca9d009d3f5
 +    return false;
 +  }
 +  return true;
++}
++
++void RenderPass::ReplayStart() {
++  // The encoder's bindings from before the replay are not known.
++  for (auto& space : replay_sent_) {
++    for (auto& stage : space) {
++      stage.fill({});
++    }
++  }
 +}
 +
 +void RenderPass::AfterReplay() {
@@ -654,6 +733,7 @@ index 00000000000..ca9d009d3f5
 +    return false;  // mcsm7
 +  }
 +  bool ok = true;
++  ReplayStart();
 +  for (size_t n = 0; n < count; n++) {
 +    const int32_t i = indices[n];
 +    if (i < 0 || static_cast<size_t>(i) >= list.draws.size()) {
@@ -675,6 +755,7 @@ index 00000000000..ca9d009d3f5
 +  count = std::min(count, list.draws.size() - first);
 +  const bool append = recording_ && recording_.get() != &list;
 +  size_t sent = 0;
++  ReplayStart();
 +  for (; sent < count; sent++) {
 +    const auto& draw = list.draws[first + sent];
 +    if (!ReplayOne(*draw)) {
@@ -1004,7 +1085,7 @@ index bdc1d1a0866..2c718b3463c 100644
  
  }  // namespace gpu
 diff --git a/engine/src/flutter/lib/gpu/render_pass.h b/engine/src/flutter/lib/gpu/render_pass.h
-index d146eaa796c..cc59fc7b047 100644
+index d146eaa796c..e00218ad9ce 100644
 --- a/engine/src/flutter/lib/gpu/render_pass.h
 +++ b/engine/src/flutter/lib/gpu/render_pass.h
 @@ -13,6 +13,7 @@
@@ -1099,7 +1180,7 @@ index d146eaa796c..cc59fc7b047 100644
    // mcsm9: the storage buffers bound (RenderPass::McsmBindStorageBuffer).
    struct McsmStorageBinding {
      impeller::ShaderStage stage;
-@@ -363,7 +349,15 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+@@ -363,7 +349,33 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
            pipeline,
        size_t element_count,
        size_t instance_count,
@@ -1113,10 +1194,28 @@ index d146eaa796c..cc59fc7b047 100644
 +  impeller::BufferView Resolve(const KeptBuffer& kept, bool& ok) const;
 +  bool ReplayOne(const KeptDraw& draw);
 +  void AfterReplay();
++  bool Placed(const KeptBuffer& kept) const;
++  // On Metal, what a replay sent to each buffer, texture and sampler index of
++  // each stage, so that a replayed draw leaves out what the draw before it
++  // sent (ReplaySame), and its reset at the start of a replay.
++  struct ReplaySent {
++    const void* resource = nullptr;
++    size_t offset = 0;
++    size_t length = 0;
++  };
++  std::array<std::array<std::array<ReplaySent, 32>, 2>, 3> replay_sent_;
++  bool ReplaySame(int space,
++                  impeller::ShaderStage stage,
++                  size_t index,
++                  const void* resource,
++                  size_t offset,
++                  size_t length);
++  void ReplayForget(int space, impeller::ShaderStage stage, size_t index);
++  void ReplayStart();
  
    /// Lookup an Impeller pipeline by building a descriptor based on the current
    /// command state.
-@@ -614,6 +608,33 @@ FLUTTER_GPU_EXPORT
+@@ -614,6 +626,33 @@ FLUTTER_GPU_EXPORT
  extern void InternalFlutterGpu_RenderPass_EndRecording(
      flutter::gpu::RenderPass* wrapper);
  

@@ -1,4 +1,4 @@
-From a75cdfabc92855989fbfd26cb1d3efcdf57a1a4d Mon Sep 17 00:00:00 2001
+From 63a672dd97bbe2293e2a0fbaaae79f7619a89ab3 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 10 Dec 2026 22:38:11 +0100
 Subject: [PATCH 44/44] impeller, flutter_gpu (prismarine): Vulkan descriptor
