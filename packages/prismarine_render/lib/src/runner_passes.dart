@@ -88,6 +88,11 @@ extension _RunnerPasses on FrameRunner {
     final length = r.size ?? b.sizeInBytes - r.offset;
     // A view to the end of the buffer changes with the buffer's size.
     if (r.size == null) _keptSize(r.buffer);
+    // A plan buffer without a place in the frame table is another one in the
+    // next run.
+    if (_kept.keeping && (_kept.tablePlanBuffers[r.buffer] ?? -1) < 0) {
+      _kept.unsteady = true;
+    }
     final views = _bufferViews[b] ?? _viewsOf(b);
     final key = r.offset * 0x100000000 + length;
     return views[key] ?? _newBufferView(views, key, b, r.offset, length);

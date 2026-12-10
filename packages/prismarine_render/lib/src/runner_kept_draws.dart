@@ -10,7 +10,7 @@ final _keptMode = envVar('KEPT_DRAWS');
 
 /// The places of a frame table: the ring's blocks of the frame, the pulled
 /// buffers of a pass and the plan's buffers by the order of first use.
-const _tableRing = 8, _tablePulled = 5, _tableMax = 64;
+const _tableRing = 8, _tablePulled = 5, _tableMax = 256;
 
 /// The passes of a draw whose records it keeps.
 const _entriesPerDraw = 6;
@@ -29,6 +29,9 @@ final class _KeptState {
   final table = KeptList<gpu.DeviceBuffer?>();
   final tableScratch = Uint64List(_tableMax);
   final tablePlanBuffers = <String, int>{};
+
+  /// The plan buffers with a place in the table.
+  int tablePlaced = 0;
   final stamps = Int64List(6)..fillRange(0, 6, -2);
   int stamp = 0;
 
@@ -207,7 +210,7 @@ extension _RunnerKeptDraws on FrameRunner {
     for (var i = 0; i < _tablePulled; i++) {
       t[_tableRing + i] = null;
     }
-    t.length = _tableRing + _tablePulled + _kept.tablePlanBuffers.length;
+    t.length = _tableRing + _tablePulled + _kept.tablePlaced;
     for (var i = _tableRing + _tablePulled; i < t.length; i++) {
       t[i] = null;
     }
@@ -219,9 +222,10 @@ extension _RunnerKeptDraws on FrameRunner {
 
   // alloc-cold: a plan buffer's first run.
   int _newTablePlace(String name, KeptList<gpu.DeviceBuffer?> t) {
-    final at = _tableRing + _tablePulled + _kept.tablePlanBuffers.length;
+    final at = _tableRing + _tablePulled + _kept.tablePlaced;
     if (at >= _tableMax) return _kept.tablePlanBuffers[name] = -1;
     _kept.tablePlanBuffers[name] = at;
+    _kept.tablePlaced++;
     t.add(null);
     return at;
   }
