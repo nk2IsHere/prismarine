@@ -531,6 +531,33 @@ void main() {
     }
   });
 
+  // The draws of a pass kept by id for many messages are looked up once;
+  // the sweep keeps them while messages refer to the pass.
+  test('a pass kept by id keeps its draws through the sweeps', () {
+    final w = PlanWriter(), r = PlanReader();
+    final first = _plan(_Shared(), 0);
+    final pass = first.passes.whereType<RenderPassPlan>().first;
+    FramePlan only(RenderPassPlan p) => FramePlan({...first.targets}, [p]);
+    RenderPassPlan? kept;
+    for (var f = 0; f < 4 * planKeep; f++) {
+      final (back, _) = r.read(w.write(only(pass)));
+      expect(_json(back), _json(only(pass)));
+      final p = back!.passes.single;
+      if (f > 2) expect(p, same(kept));
+      kept = p as RenderPassPlan;
+    }
+    // The same draws in a pass of their own go by id and read back equal.
+    final again = RenderPassPlan('again', pass.colors, pass.depth, [
+      ...pass.draws,
+    ]);
+    final (back, _) = r.read(w.write(only(again)));
+    expect(_json(back), _json(only(again)));
+    expect(
+      (back!.passes.single as RenderPassPlan).draws.first,
+      same(kept!.draws.first),
+    );
+  });
+
   test('unused objects are dropped on both sides and ids reused', () {
     final w = PlanWriter(), r = PlanReader();
     for (var f = 0; f < 10 * planKeep; f++) {

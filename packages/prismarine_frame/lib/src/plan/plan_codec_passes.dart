@@ -50,10 +50,7 @@ extension _PassKeep on PlanWriter {
       _lastUse[id] = _message;
       // The draws stay in both tables while a message refers to the pass. A
       // pass that changes later still refers to them by id.
-      final draws = r.draws;
-      for (var i = 0; i < draws.length; i++) {
-        if (_ids[draws[i]] case final k?) _lastUse[k] = _message;
-      }
+      _touches.touch(this, at, _keptPass[at]!, r.draws);
       return true;
     }
     return _keepNew(at, r);
@@ -115,4 +112,62 @@ bool _sameAttachment(Attachment? a, Attachment? b) {
     if (x[i] != y[i]) return false;
   }
   return true;
+}
+
+/// The messages that referred to each kept pass by id, by position, which
+/// [_sweep] gives its draws as their last use before it drops what is
+/// unused: a pass kept for many messages has its draws' ids looked up once.
+final class _PassTouches {
+  final _pass = <RenderPassPlan?>[];
+  final _ids = <Int32List?>[];
+  final _at = <int>[];
+
+  /// Notes that message [w]._message refers to the kept pass [kept] at
+  /// [at], whose draws are [draws].
+  void touch(PlanWriter w, int at, RenderPassPlan kept, List<DrawPlan> draws) {
+    while (_pass.length <= at) {
+      _pass.add(null);
+      _ids.add(null);
+      _at.add(0);
+    }
+    if (!identical(_pass[at], kept)) {
+      apply(w, at);
+      _pass[at] = null;
+      _ids[at] = null;
+      // alloc: a pass kept for the first time at its position
+      final ids = Int32List(draws.length);
+      for (var i = 0; i < draws.length; i++) {
+        final k = w._ids[draws[i]];
+        if (k == null) {
+          // A draw without an id: this message's uses go now.
+          for (var j = 0; j < draws.length; j++) {
+            if (w._ids[draws[j]] case final k?) w._lastUse[k] = w._message;
+          }
+          return;
+        }
+        ids[i] = k;
+      }
+      _pass[at] = kept;
+      _ids[at] = ids;
+    }
+    _at[at] = w._message;
+  }
+
+  /// Gives the draws of the pass at [at] its last message as their last use
+  /// when they have none later.
+  void apply(PlanWriter w, int at) {
+    final ids = at < _ids.length ? _ids[at] : null;
+    if (ids == null) return;
+    final t = _at[at], lastUse = w._lastUse;
+    for (var i = 0; i < ids.length; i++) {
+      if (lastUse[ids[i]] < t) lastUse[ids[i]] = t;
+    }
+  }
+
+  /// [apply] for every position.
+  void applyAll(PlanWriter w) {
+    for (var at = 0; at < _ids.length; at++) {
+      apply(w, at);
+    }
+  }
 }

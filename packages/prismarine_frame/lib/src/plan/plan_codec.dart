@@ -277,6 +277,7 @@ class PlanWriter {
   int get tableSize => _ids.length + _roleIds.length;
 
   void _sweep() {
+    _touches.applyAll(this);
     final before = _message - planKeep;
     for (var id = 0; id < _objects.length; id++) {
       final o = _objects[id];
@@ -713,6 +714,7 @@ class PlanWriter {
 
   /// The pass object each kept id was given for, by position.
   final _keptPass = <RenderPassPlan?>[];
+  final _touches = _PassTouches();
 
   /// Writes a dispatch as a draw goes. A dispatch sent in the last message
   /// and in this one is kept on both sides and sent by id after that.
