@@ -68,6 +68,18 @@ final class _DrawFixed {
     return _streamViews[r._frame] ??= _makeStreamViews(r, g);
   }
 
+  /// Returns the buffers of the streams of [g] that a view binds to their
+  /// end.
+  List<String> streamsToEnd(DrawMeshGeometry g) =>
+      _streamsToEnd ??= _makeStreamsToEnd(g);
+  List<String>? _streamsToEnd;
+
+  // alloc-cold: once per draw with streams.
+  static List<String> _makeStreamsToEnd(DrawMeshGeometry g) => [
+    for (final (ref, _, _) in g.streams.values)
+      if (ref.size == null) ref.buffer,
+  ];
+
   // alloc-cold: once per frame slot while the plan buffers stand.
   static List<gpu.BufferView> _makeStreamViews(
     FrameRunner r,
@@ -234,6 +246,14 @@ extension _RunnerRecord on FrameRunner {
       if (g.streams.isNotEmpty) {
         // By index, without an iterator.
         final streams = fixed.streamViewsFor(this, g);
+        // The views are kept per frame slot. A stream to the end of its
+        // buffer depends on the buffer's size in every record.
+        if (_kept.recording != null) {
+          final toEnd = fixed.streamsToEnd(g);
+          for (var n = 0; n < toEnd.length; n++) {
+            _keptSize(toEnd[n]);
+          }
+        }
         for (var n = 0; n < streams.length; n++) {
           final view = streams[n];
           if (state.newVertex(k, view)) pass.bindVertexBuffer(view, slot: k);

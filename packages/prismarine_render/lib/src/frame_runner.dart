@@ -832,6 +832,7 @@ class FrameRunner {
           // texel binds bind what they bound before.
           final r = ref.ref;
           format = r.format ?? 'R32G32B32A32_FLOAT';
+          if (r.size == null) _keptSize(r.buffer);
           final had = last[blocks + i];
           final buf = _current[r.buffer];
           if (had is _TexelBound &&
