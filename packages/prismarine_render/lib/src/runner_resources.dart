@@ -29,6 +29,17 @@ extension RunnerResources on FrameRunner {
     final vertices = g.bytes.length ~/ g.stride;
     final src = ByteData.sublistView(g.bytes);
     final out = ByteData(stride * vertices);
+    // The float inputs of aligned vertices are copied through float views,
+    // which read and write each value as the ByteData calls do.
+    final aligned = g.bytes.offsetInBytes % 4 == 0 && g.stride % 4 == 0;
+    final srcFloats = aligned
+        ? Float32List.view(
+            g.bytes.buffer,
+            g.bytes.offsetInBytes,
+            g.bytes.length ~/ 4,
+          )
+        : null;
+    final outFloats = out.buffer.asFloat32List();
     final attrs = <gpu.VertexAttribute>[];
     var at = 0;
     for (final (a, f, offset) in inputs) {
@@ -42,15 +53,29 @@ extension RunnerResources on FrameRunner {
         _ => throw UnsupportedError('no vertex format for $f'),
       };
       final n = width(a.type);
-      for (var v = 0; v < vertices; v++) {
-        for (var k = 0; k < n; k++) {
-          final at0 = v * g.stride + offset;
-          final x = k >= have
-              ? (k == 3 ? 1.0 : 0.0)
-              : bytes
-              ? src.getUint8(at0 + k) / 255
-              : src.getFloat32(at0 + 4 * k, Endian.little);
-          out.setFloat32(v * stride + at + 4 * k, x, Endian.little);
+      if (!bytes && srcFloats != null && offset % 4 == 0) {
+        _packFloats(
+          srcFloats,
+          outFloats,
+          vertices,
+          g.stride ~/ 4,
+          offset ~/ 4,
+          stride ~/ 4,
+          at ~/ 4,
+          have,
+          n,
+        );
+      } else {
+        for (var v = 0; v < vertices; v++) {
+          for (var k = 0; k < n; k++) {
+            final at0 = v * g.stride + offset;
+            final x = k >= have
+                ? (k == 3 ? 1.0 : 0.0)
+                : bytes
+                ? src.getUint8(at0 + k) / 255
+                : src.getFloat32(at0 + 4 * k, Endian.little);
+            out.setFloat32(v * stride + at + 4 * k, x, Endian.little);
+          }
         }
       }
       attrs.add(
@@ -73,6 +98,29 @@ extension RunnerResources on FrameRunner {
       ),
       out.buffer.asUint8List(),
     );
+  }
+
+  /// Copies [have] floats of an input from each of [vertices] vertices of
+  /// [src] ([srcStride] floats a vertex, the input at [srcAt]) into [n]
+  /// floats at [outAt] of each vertex of [out] ([outStride] floats a vertex),
+  /// with 0 for the missing x, y and z and 1 for a missing w.
+  static void _packFloats(
+    Float32List src,
+    Float32List out,
+    int vertices,
+    int srcStride,
+    int srcAt,
+    int outStride,
+    int outAt,
+    int have,
+    int n,
+  ) {
+    for (var v = 0; v < vertices; v++) {
+      final from = v * srcStride + srcAt, to = v * outStride + outAt;
+      for (var k = 0; k < n; k++) {
+        out[to + k] = k < have ? src[from + k] : (k == 3 ? 1.0 : 0.0);
+      }
+    }
   }
 
   /// Fills the targets of the plan that take texels from the CPU
