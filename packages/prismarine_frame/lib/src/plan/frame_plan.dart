@@ -605,4 +605,9 @@ class DrawPlan {
   /// runner and not to the plan. A kept draw finds them without a lookup
   /// per frame.
   Object? runnerState;
+
+  /// The state that the builder of the plan keeps with this draw. It belongs
+  /// to the builder and not to the plan. A kept draw finds it without a
+  /// lookup per frame.
+  Object? builderState;
 }
