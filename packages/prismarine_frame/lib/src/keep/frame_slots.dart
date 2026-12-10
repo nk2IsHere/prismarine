@@ -82,9 +82,20 @@ final class FrameSlots {
   /// ring of three blocks: last frame's block while the bytes hold, else
   /// the next block, written in place. A block a plan holds is written
   /// again only after two more changes, three frames on at the soonest:
-  /// the role maps' turn (perf: a block per changing role a frame).
-  Uint8List roleCopy(FrameRole role, Uint8List bytes) =>
-      (_rings[role.block] ??= BlockRing()).give(bytes, _frame)!;
+  /// the role maps' turn (perf: a block per changing role a frame). The
+  /// block is marked steady when no frame since the last wrote it, else
+  /// rewritten.
+  Uint8List roleCopy(FrameRole role, Uint8List bytes) {
+    // alloc: a role's first frame
+    final ring = _rings[role.block] ??= BlockRing();
+    final block = ring.give(bytes, _frame)!;
+    if (ring._turned == _frame) {
+      markRewritten(block);
+    } else {
+      markSteady(block);
+    }
+    return block;
+  }
 
   /// The frame being built, counted from 0 ([BlockRing.give]'s turns).
   int get frame => _frame;
