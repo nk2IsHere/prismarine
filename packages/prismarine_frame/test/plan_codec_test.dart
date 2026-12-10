@@ -408,6 +408,46 @@ void main() {
     expect(back(rewritten: true), 7);
   });
 
+  test('a steady block that a kept dispatch binds goes by id when a new '
+      'dispatch binds it', () {
+    final w = PlanWriter(), r = PlanReader();
+    final b = Uint8List.fromList([1, 2, 3, 4, 5, 6, 7, 8]);
+    DispatchPlan dispatch(int groups) => DispatchPlan('d', 'cs', [
+      groups,
+      1,
+      1,
+    ], StageResources(storage: {'s': InlineBuffer(b)}));
+    var frame = 0;
+    int back(DispatchPlan d) {
+      final plan = r
+          .read(
+            w.write(
+              FramePlan(
+                const {},
+                [d],
+                steadyBlocks: {b},
+                steadyFrame: frame += 1,
+              ),
+            ),
+          )
+          .$1!;
+      final read = plan.passes.single as DispatchPlan;
+      return (read.resources.storage['s']! as InlineBuffer).bytes[0];
+    }
+
+    final kept = dispatch(1);
+    expect(back(kept), 1);
+    // Sent again, the dispatch is kept on both sides and then goes by id.
+    expect(back(kept), 1);
+    for (var i = 0; i < 4; i++) {
+      expect(back(kept), 1);
+    }
+    // A change that the builder left unmarked stays unread: the block was
+    // steady in every message since the last that carried it.
+    b[0] = 9;
+    expect(back(dispatch(2)), 1);
+  });
+
   test('a kept pass with a draw replaced is edited in place', () {
     final w = PlanWriter(), r = PlanReader();
     DrawPlan draw(int v) => DrawPlan(

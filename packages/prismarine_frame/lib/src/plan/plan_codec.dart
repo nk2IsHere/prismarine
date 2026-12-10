@@ -372,8 +372,16 @@ class PlanWriter {
     _lastUse[id] = _message;
     _name(id);
     if (_kids[id] case final kids?) {
+      final last = _message - 1;
       for (var i = 0; i < kids.length; i++) {
-        _lastUse[kids[i]] = _message;
+        final k = kids[i];
+        _lastUse[k] = _message;
+        // A steady block that the reader held as of the last message holds
+        // it now too. A block that only kept draws or dispatches refer to is
+        // then still trusted when a new draw binds it.
+        if (_checked[k] == last && _steady.contains(_objects[k])) {
+          _checked[k] = _message;
+        }
       }
     }
     return true;
