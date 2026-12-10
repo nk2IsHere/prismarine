@@ -5,9 +5,12 @@ buffers, then records each pass on one command buffer with each shader's constan
 buffers bound by name. It keeps what stays the same from frame to frame: a draw's pipeline and bindings, the blocks
 that do not change and the passes whose retained stamp is unchanged. A storage block that the plan lists as grown
 (`FramePlan.grownBlocks`) gets a device buffer with room for half its length again. The next block grown from it writes
-only its added bytes into that buffer while the buffer has room. It needs the engine fork's flutter_gpu, which the
-package's pubspec takes from `third_party/flutter_gpu`. `onGpuSubmit` receives the number of each command buffer that
-the runner submits, before the submit, for a GPU pass log.
+only its added bytes into that buffer while the buffer has room. The pools of the cooked scenes and the blocks of 64 KB
+or more that the runner keeps across frames go into device-private buffers where the engine writes into them, which
+Metal and Vulkan engines with patch 0042 do. A discrete GPU then reads them from its own memory. The buffers that the
+runner writes in each frame stay host-visible. It needs the engine fork's flutter_gpu, which the package's pubspec
+takes from `third_party/flutter_gpu`. `onGpuSubmit` receives the number of each command buffer that the runner
+submits, before the submit, for a GPU pass log.
 
 Flutter GPU has no timestamp queries. For the GPU time of parts of a frame you set `timedParts` to the passes that
 start a part. The runner records each part into a command buffer of its own and submits them in order after the last

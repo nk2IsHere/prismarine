@@ -440,6 +440,24 @@ first release with the patch.
   frames a second where the timer gave 60, with the same stage times. `fl_engine_test`'s `VsyncOnPeriodGrid` checks the
   grid. The mock engine of the unit tests gets `GetCurrentTime` and `OnVsync`, which the start of the engine calls.
   `flutter_linux_unittests` builds in under a minute in a copy of the out dir `host_debug`.
+- `0042-gpu-device-private-uploads.patch` writes bytes into a device-private buffer.
+  `InternalFlutterGpu_DeviceBuffer_PrismarineUpload` copies them into a staging buffer in host memory and submits a
+  buffer-to-buffer copy at once, through `BlitPass::PrismarineCopyBufferToBuffer`. The copy is a blit on Metal and
+  `vkCmdCopyBuffer` between two memory barriers on Vulkan. The offset and the length are multiples of 4. Feature bit
+  131072 is set on Metal and Vulkan and flutter_gpu's G20 uses it. Without the patch every buffer that an app fills
+  from the CPU is host-visible. On Vulkan such a buffer goes into the heap that is device-local and host-visible, which
+  a discrete GPU without resizable BAR limits to 256 MB, and the buffers past it go into system memory. The GPU reads
+  those across PCIe in each frame. On the RTX 4060 Ti without resizable BAR a forest scene of a game with 780 to
+  900 MB of cooked geometry took 37 to 61 ms of GPU time a frame at the median and 64 to 66 ms at p90, at 19 to 20
+  frames a second. With its geometry in device-private buffers the scene took 2.8 to 2.9 ms and 9 to 12 ms at 65
+  frames a second, and the BAR held 167 MB in place of 239 to 245 MB. A scene of a second game that fits the BAR kept
+  its times. On an M2 Pro both scenes kept their times and their frames byte for byte. gpu_smoke passes on Metal, with
+  and without Metal's API validation, and on Vulkan on the RTX, with and without the Khronos validation layer, which
+  reported no error. `BlitPassVKTest` checks the copy and its barriers on the mock of Vulkan. It has not run yet and
+  needs the test build of the engine. On the tree of prismarine8 the patch rebuilt the Linux engine library in 2
+  minutes at 10 jobs and the macOS arm64 out dir in about a minute at 6 jobs. In a copy of the macOS out dir the
+  `FlutterMacOS.xcframework` kept the old library after the build and `flutter/sky/tools/create_xcframework.py` had
+  to run again. Check the xcframework for the export before packing it.
 
 ## Checks of the current release
 
