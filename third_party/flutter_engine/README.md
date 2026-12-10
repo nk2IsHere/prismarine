@@ -467,7 +467,10 @@ first release with the patch.
   in the table of the replaying pass. `RenderPass_PrismarineReplayRange` sends a range of records again and appends
   them to the list that the pass records into. A replay whose table lacks a place fails before it sends anything. A
   draw recorded without a viewport or scissor gets the whole target. `DrawList_PrismarineSame` compares two records by
-  part. Feature bit 262144 on Metal and Vulkan, flutter_gpu G21. gpu_smoke's `lib/kept_draws.dart` checks it.
+  part. A recording pass sends copies of its vertex buffer views to the backend, which takes the buffers out of the
+  views it gets, so that the records own their buffers. With `PRISMARINE_KEPT_LOG` set, a compare that finds a binding
+  different logs both, and the replays that failed are logged by cause. Feature bit 262144 on Metal and Vulkan,
+  flutter_gpu G21. gpu_smoke's `lib/kept_draws.dart` checks it.
 - `0044-vulkan-kept-descriptor-sets.patch` keeps the Vulkan descriptor sets of Flutter GPU's passes across frames in a
   cache of the context, `DescriptorSetCacheVK`. A set is keyed by its layout, the key of its pipeline and, for each
   write, the binding, the descriptor type and the ids of its resources. A buffer has an id that no other buffer of the
@@ -476,6 +479,7 @@ first release with the patch.
   set that no pass found in 4,096 passes is let go. Before, each draw allocated and wrote a set from its command
   buffer's pool unless the same pass had written the same set, and nearly every pulled bucket did so in every frame.
   `PRISMARINE_VK_KEPT_SETS=0` turns the cache off. Impeller's own passes keep the sets of their command buffer.
+  `RenderPassVK` does not bind an empty list of vertex buffers, which Vulkan refuses.
 
 ## Checks of the current release
 

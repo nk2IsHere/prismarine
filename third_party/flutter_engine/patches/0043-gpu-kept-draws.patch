@@ -1,4 +1,4 @@
-From b1b79955dab0fa6242bab3a962d5d2470a2a9e8c Mon Sep 17 00:00:00 2001
+From 6309617dc1b41b093e431ebc7f4a7edbf73c9168 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 10 Dec 2026 22:09:34 +0100
 Subject: [PATCH 43/44] flutter_gpu (prismarine): kept draws of every kind with
@@ -23,14 +23,20 @@ own bindings and viewport again with its next draw.
 DrawList_PrismarineSame compares two records by part.
 
 Feature bit 262144 on Metal and Vulkan.
+
+A recording pass sends copies of its vertex buffer views to the backend,
+since a backend takes the buffers out of the views it is given and the
+records must own their buffers. A replay sends no vertex buffers for a draw
+without them. With PRISMARINE_KEPT_LOG set, a compare that finds a binding
+different logs both, and failed replays are logged by cause every 1,000.
 ---
  engine/src/flutter/lib/gpu/BUILD.gn       |   2 +
  engine/src/flutter/lib/gpu/context.cc     |   8 +-
  engine/src/flutter/lib/gpu/kept_draw.h    |  94 ++++
- engine/src/flutter/lib/gpu/kept_draws.cc  | 512 ++++++++++++++++++++++
- engine/src/flutter/lib/gpu/render_pass.cc | 194 +-------
- engine/src/flutter/lib/gpu/render_pass.h  |  90 ++--
- 6 files changed, 676 insertions(+), 224 deletions(-)
+ engine/src/flutter/lib/gpu/kept_draws.cc  | 564 ++++++++++++++++++++++
+ engine/src/flutter/lib/gpu/render_pass.cc | 208 +-------
+ engine/src/flutter/lib/gpu/render_pass.h  |  93 ++--
+ 6 files changed, 744 insertions(+), 225 deletions(-)
  create mode 100644 engine/src/flutter/lib/gpu/kept_draw.h
  create mode 100644 engine/src/flutter/lib/gpu/kept_draws.cc
 
@@ -175,10 +181,10 @@ index 00000000000..7e49ade8350
 +#endif  // FLUTTER_LIB_GPU_KEPT_DRAW_H_
 diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
 new file mode 100644
-index 00000000000..ce478d69691
+index 00000000000..ca9d009d3f5
 --- /dev/null
 +++ b/engine/src/flutter/lib/gpu/kept_draws.cc
-@@ -0,0 +1,512 @@
+@@ -0,0 +1,564 @@
 +// Copyright 2013 The Flutter Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -189,7 +195,11 @@ index 00000000000..ce478d69691
 +// their place in the pass's frame table.
 +
 +#include <algorithm>
++#include <cstdlib>
 +#include <memory>
++#include <sstream>
++
++#include "flutter/fml/logging.h"
 +
 +#include "flutter/lib/gpu/device_buffer.h"
 +#include "flutter/lib/gpu/kept_draw.h"
@@ -466,8 +476,27 @@ index 00000000000..ce478d69691
 +  recording_->draws.push_back(std::move(d));
 +}
 +
++namespace {
++// With PRISMARINE_KEPT_LOG set, the replays that failed by cause, logged
++// every 1,000 failures.
++void NoteFailure(int cause) {
++  static const bool log = std::getenv("PRISMARINE_KEPT_LOG") != nullptr;
++  if (!log) {
++    return;
++  }
++  static std::array<size_t, 4> counts{};
++  counts[cause]++;
++  if ((counts[0] + counts[1] + counts[2] + counts[3]) % 1000 == 0) {
++    FML_LOG(ERROR) << "kept draws: replays failed: " << counts[0]
++                   << " not keepable, " << counts[1] << " without a place, "
++                   << counts[2] << " viewports, " << counts[3] << " draws";
++  }
++}
++}  // namespace
++
 +bool RenderPass::ReplayOne(const KeptDraw& d) {
 +  if (!d.keepable || !d.pipeline) {
++    NoteFailure(0);
 +    return false;
 +  }
 +  // Every place resolves before anything is sent, so a failed draw leaves
@@ -484,6 +513,7 @@ index 00000000000..ce478d69691
 +  Resolve(d.index_buffer, ok);
 +  Resolve(d.indirect, ok);
 +  if (!ok) {
++    NoteFailure(1);
 +    return false;
 +  }
 +  const auto backend = GetContext()->GetBackendType();
@@ -557,7 +587,10 @@ index 00000000000..ce478d69691
 +  for (size_t k = 0; k < vb_count; k++) {
 +    vb[k] = Resolve(d.vertex_buffers[k], ok);
 +  }
-+  render_pass_->SetVertexBuffer(vb.data(), vb_count);
++  // Vulkan refuses a bind of no vertex buffers.
++  if (vb_count > 0) {
++    render_pass_->SetVertexBuffer(vb.data(), vb_count);
++  }
 +  render_pass_->SetIndexBuffer(Resolve(d.index_buffer, ok), d.index_type);
 +  render_pass_->SetElementCount(d.element_count);
 +  render_pass_->SetInstanceCount(d.instance_count);
@@ -566,6 +599,7 @@ index 00000000000..ce478d69691
 +  if (!d.viewports.empty()) {
 +    if (!render_pass_->McsmSetViewports(d.viewports.data(), d.scissors.data(),
 +                                        d.viewports.size())) {
++      NoteFailure(2);
 +      return false;
 +    }
 +  } else {
@@ -578,7 +612,11 @@ index 00000000000..ce478d69691
 +  if (d.indirect) {
 +    render_pass_->McsmSetIndirect(Resolve(d.indirect, ok));
 +  }
-+  return render_pass_->Draw().ok();
++  if (!render_pass_->Draw().ok()) {
++    NoteFailure(3);
++    return false;
++  }
++  return true;
 +}
 +
 +void RenderPass::AfterReplay() {
@@ -689,13 +727,43 @@ index 00000000000..ce478d69691
 +      static_cast<size_t>(j) >= b->draws.size()) {
 +    return -1;
 +  }
-+  return flutter::gpu::CompareKeptDraws(*a->draws[i], *b->draws[j]);
++  const int part = flutter::gpu::CompareKeptDraws(*a->draws[i], *b->draws[j]);
++  // With PRISMARINE_KEPT_LOG set, a binding that differs is logged with its
++  // place, buffer and range in both records.
++  static const bool log = std::getenv("PRISMARINE_KEPT_LOG") != nullptr;
++  if (log && part >= 200) {
++    const size_t k = static_cast<size_t>(part - 100) / 100;
++    const auto& x = a->draws[i]->bindings[k];
++    const auto& y = b->draws[j]->bindings[k];
++    auto line = [](const flutter::gpu::KeptBinding& v) {
++      std::ostringstream o;
++      o << "kind " << static_cast<int>(v.kind) << " binding "
++        << v.uniform_slot.binding << " place " << v.buffer.place;
++      const auto r = v.buffer.place >= 0 ? v.buffer.range : v.buffer.view.GetRange();
++      o << " buffer " << v.buffer.view.GetBuffer() << " offset " << r.offset
++        << " length " << r.length;
++      return o.str();
++    };
++    FML_LOG(ERROR) << "kept draws: part " << part << ": " << line(x) << " / "
++                   << line(y);
++  }
++  return part;
 +}
 diff --git a/engine/src/flutter/lib/gpu/render_pass.cc b/engine/src/flutter/lib/gpu/render_pass.cc
-index bdc1d1a0866..2ae29517bd5 100644
+index bdc1d1a0866..2c718b3463c 100644
 --- a/engine/src/flutter/lib/gpu/render_pass.cc
 +++ b/engine/src/flutter/lib/gpu/render_pass.cc
-@@ -775,205 +775,27 @@ bool RenderPass::Draw(size_t element_count,
+@@ -735,8 +735,7 @@ bool RenderPass::Draw(size_t element_count,
+       vertex_buffer_dirty[i] = false;
+     }
+     if (send_vertex_buffers) {
+-      render_pass_->SetVertexBuffer(vertex_buffers.data(),
+-                                    vertex_buffer_count);
++      SendVertexBuffers();
+     }
+   } else {
+     SendAllBindings();
+@@ -775,203 +774,38 @@ bool RenderPass::Draw(size_t element_count,
    }
  
    // mcsm9: an indirect draw's counts come from its argument buffer.
@@ -901,16 +969,42 @@ index bdc1d1a0866..2ae29517bd5 100644
 -    for (auto& [_, entry] : *map) {
 -      entry.dirty = true;
 -    }
--  }
++void RenderPass::SendVertexBuffers() {
++  // prismarine: a backend takes the buffers out of the views it is given. A
++  // recording pass sends copies, so that the views it records still own
++  // their buffers.
++  if (!recording_) {
++    render_pass_->SetVertexBuffer(vertex_buffers.data(), vertex_buffer_count);
++    return;
+   }
 -  vertex_buffer_dirty.fill(true);
 -  return ok;
--}
--
++  std::array<impeller::BufferView, kMaxVertexBufferSlots> copies;
++  std::copy_n(vertex_buffers.begin(), vertex_buffer_count, copies.begin());
++  render_pass_->SetVertexBuffer(copies.data(), vertex_buffer_count);
+ }
+ 
  void RenderPass::SendAllBindings() {
-   // mcsm8: Vulkan reads only the binding index (RenderPassVK ignores the
-   // metadata), so there is no metadata copy per binding per draw.
+@@ -1003,7 +837,7 @@ void RenderPass::SendAllBindings() {
+                                  texture.slot, nullptr,
+                                  texture.texture.resource, texture.sampler);
+     }
+-    render_pass_->SetVertexBuffer(vertex_buffers.data(), vertex_buffer_count);
++    SendVertexBuffers();
+     return;
+   }
+   for (const auto& [_, buffer] : vertex_uniform_bindings) {
+@@ -1039,7 +873,7 @@ void RenderPass::SendAllBindings() {
+         texture.texture.resource, texture.sampler);
+   }
+ 
+-  render_pass_->SetVertexBuffer(vertex_buffers.data(), vertex_buffer_count);
++  SendVertexBuffers();
+ }
+ 
+ }  // namespace gpu
 diff --git a/engine/src/flutter/lib/gpu/render_pass.h b/engine/src/flutter/lib/gpu/render_pass.h
-index d146eaa796c..866acec5d59 100644
+index d146eaa796c..cc59fc7b047 100644
 --- a/engine/src/flutter/lib/gpu/render_pass.h
 +++ b/engine/src/flutter/lib/gpu/render_pass.h
 @@ -13,6 +13,7 @@
@@ -995,7 +1089,17 @@ index d146eaa796c..866acec5d59 100644
   private:
    // mcsm7: the current pipeline state and targets as a key, rebuilt when
    // the state version moves (the pipelines themselves are cached on each
-@@ -363,7 +346,15 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+@@ -262,6 +245,9 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+   /// Every binding, vertex and index buffer, each time (non-Metal backends).
+   void SendAllBindings();
+ 
++  /// The vertex buffers of the draw to the backend.
++  void SendVertexBuffers();
++
+   // mcsm9: the storage buffers bound (RenderPass::McsmBindStorageBuffer).
+   struct McsmStorageBinding {
+     impeller::ShaderStage stage;
+@@ -363,7 +349,15 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
            pipeline,
        size_t element_count,
        size_t instance_count,
@@ -1012,7 +1116,7 @@ index d146eaa796c..866acec5d59 100644
  
    /// Lookup an Impeller pipeline by building a descriptor based on the current
    /// command state.
-@@ -614,6 +605,33 @@ FLUTTER_GPU_EXPORT
+@@ -614,6 +608,33 @@ FLUTTER_GPU_EXPORT
  extern void InternalFlutterGpu_RenderPass_EndRecording(
      flutter::gpu::RenderPass* wrapper);
  

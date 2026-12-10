@@ -284,7 +284,9 @@ Each step is a commit series that lands alone, with its checks and A/B figures.
    uses it yet.
 2. The runner: roles at fixed places, frame tables, kept records and the check mode. Measured on the Mac and on the
    RTX with the engine of step 1.
-3. Engine patch 0044, descriptor sets kept across frames on Vulkan, with the record's set. Measured on the RTX.
+3. Engine patch 0044, descriptor sets kept across frames on Vulkan. Measured on the RTX with
+   `PRISMARINE_VK_KEPT_SETS=0` as its A.
 4. Only if step 3's measurements call for it: secondary command buffers.
 
-Steps 1 and 3 need an engine release, which the owner makes. Step 2 runs on a locally built engine until then.
+Steps 1 and 3 need an engine release, which the owner makes. Step 2 runs on a locally built engine until then and on
+an engine without 0043 records every draw as before.

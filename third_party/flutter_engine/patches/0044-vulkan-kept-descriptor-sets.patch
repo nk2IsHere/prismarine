@@ -1,4 +1,4 @@
-From 7c7db2830d0dffbe4893a043d295f2976d1aae30 Mon Sep 17 00:00:00 2001
+From a75cdfabc92855989fbfd26cb1d3efcdf57a1a4d Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 10 Dec 2026 22:38:11 +0100
 Subject: [PATCH 44/44] impeller, flutter_gpu (prismarine): Vulkan descriptor
@@ -24,6 +24,9 @@ wrote a new set in every frame.
 
 PRISMARINE_VK_KEPT_SETS=0 turns the cache off. Impeller's own passes keep
 the sets of their command buffer.
+
+RenderPassVK does not bind an empty list of vertex buffers, which Vulkan
+refuses (VUID-vkCmdBindVertexBuffers-bindingCount-arraylength).
 ---
  .../impeller/renderer/backend/vulkan/BUILD.gn |   2 +
  .../renderer/backend/vulkan/context_vk.cc     |   1 +
@@ -32,11 +35,11 @@ the sets of their command buffer.
  .../backend/vulkan/descriptor_set_cache_vk.h  | 105 ++++++++++++
  .../backend/vulkan/device_buffer_vk.cc        |  12 +-
  .../backend/vulkan/device_buffer_vk.h         |   5 +
- .../renderer/backend/vulkan/render_pass_vk.cc |  64 ++++++-
+ .../renderer/backend/vulkan/render_pass_vk.cc |  67 +++++++-
  .../renderer/backend/vulkan/render_pass_vk.h  |   9 +
  .../flutter/impeller/renderer/render_pass.h   |   6 +
  engine/src/flutter/lib/gpu/render_pass.cc     |  10 ++
- 11 files changed, 377 insertions(+), 3 deletions(-)
+ 11 files changed, 379 insertions(+), 4 deletions(-)
  create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.cc
  create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.h
 
@@ -434,7 +437,7 @@ index 653b4942a73..b815f9e9179 100644
    // |DeviceBuffer|
    uint8_t* OnGetContents() const override;
 diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
-index 47580044d9d..a0ed6eeca44 100644
+index 47580044d9d..fbf38b6c4e0 100644
 --- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
 +++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
 @@ -637,6 +637,12 @@ bool RenderPassVK::McsmAlreadyTracked(const void* object) {
@@ -450,7 +453,17 @@ index 47580044d9d..a0ed6eeca44 100644
  // |RenderPass|
  void RenderPassVK::SetElementCount(size_t count) {
    element_count_ = count;
-@@ -821,7 +827,27 @@ fml::Status RenderPassVK::Draw() {
+@@ -673,7 +679,8 @@ bool RenderPassVK::SetVertexBuffer(BufferView vertex_buffers[],
+     same = buffers[i] == mcsm_vertex_buffers_[i] &&
+            vertex_buffer_offsets[i] == mcsm_vertex_offsets_[i];
+   }
+-  if (!same) {
++  // prismarine: Vulkan refuses a bind of no buffers.
++  if (!same && vertex_buffer_count > 0) {
+     command_buffer_vk_.bindVertexBuffers(0u, vertex_buffer_count, buffers,
+                                          vertex_buffer_offsets);
+     for (size_t i = 0; i < vertex_buffer_count; i++) {
+@@ -821,7 +828,27 @@ fml::Status RenderPassVK::Draw() {
    key.clear();
    key.push_back(reinterpret_cast<uint64_t>(
        static_cast<VkDescriptorSetLayout>(pipeline_vk.GetDescriptorSetLayout())));
@@ -479,7 +492,7 @@ index 47580044d9d..a0ed6eeca44 100644
      const auto& w = write_workspace_[i];
      key.push_back((static_cast<uint64_t>(w.dstBinding) << 32) |
                    static_cast<uint64_t>(w.descriptorType));
-@@ -844,7 +870,29 @@ fml::Status RenderPassVK::Draw() {
+@@ -844,7 +871,29 @@ fml::Status RenderPassVK::Draw() {
    vk::DescriptorSet descriptor_set = mcsm_bound_set_;
    bool reuse_set = mcsm_bound_set_ && key == mcsm_set_key_;
    uint64_t key_hash = 1469598103934665603ull;
@@ -510,7 +523,7 @@ index 47580044d9d..a0ed6eeca44 100644
      for (uint64_t v : key) {
        key_hash = (key_hash ^ v) * 1099511628211ull;
      }
-@@ -998,6 +1046,8 @@ bool RenderPassVK::BindResource(size_t binding,
+@@ -998,6 +1047,8 @@ bool RenderPassVK::BindResource(size_t binding,
    }
  
    uint32_t offset = view.GetRange().offset;
@@ -519,7 +532,7 @@ index 47580044d9d..a0ed6eeca44 100644
  
    vk::DescriptorBufferInfo buffer_info;
    buffer_info.buffer = buffer;
-@@ -1052,6 +1102,8 @@ bool RenderPassVK::BindResource(ShaderStage stage,
+@@ -1052,6 +1103,8 @@ bool RenderPassVK::BindResource(ShaderStage stage,
    image_info.sampler = sampler_vk.GetSampler();
    image_info.imageView = texture_vk.GetImageView();
    image_workspace_[bound_image_offset_++] = image_info;
@@ -528,7 +541,7 @@ index 47580044d9d..a0ed6eeca44 100644
  
    vk::WriteDescriptorSet write_set;
    write_set.dstBinding = slot.binding;
-@@ -1088,6 +1140,10 @@ bool RenderPassVK::McsmBindTexelBuffer(ShaderStage stage,
+@@ -1088,6 +1141,10 @@ bool RenderPassVK::McsmBindTexelBuffer(ShaderStage stage,
    }
    vk::BufferView& slot_view = mcsm_texel_workspace_[descriptor_write_offset_];
    slot_view = texel->Get();
@@ -539,7 +552,7 @@ index 47580044d9d..a0ed6eeca44 100644
    vk::WriteDescriptorSet write_set;
    write_set.dstBinding = slot.binding;
    write_set.descriptorCount = 1u;
-@@ -1115,6 +1171,8 @@ bool RenderPassVK::McsmBindSeparateTexture(ShaderStage stage,
+@@ -1115,6 +1172,8 @@ bool RenderPassVK::McsmBindSeparateTexture(ShaderStage stage,
    image_info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
    image_info.imageView = texture_vk.GetImageView();
    image_workspace_[bound_image_offset_++] = image_info;
@@ -548,7 +561,7 @@ index 47580044d9d..a0ed6eeca44 100644
    vk::WriteDescriptorSet write_set;
    write_set.dstBinding = binding;
    write_set.descriptorCount = 1u;
-@@ -1134,6 +1192,8 @@ bool RenderPassVK::McsmBindSeparateSampler(ShaderStage stage,
+@@ -1134,6 +1193,8 @@ bool RenderPassVK::McsmBindSeparateSampler(ShaderStage stage,
    vk::DescriptorImageInfo image_info;
    image_info.sampler = SamplerVK::Cast(*sampler).GetSampler();
    image_workspace_[bound_image_offset_++] = image_info;
@@ -602,7 +615,7 @@ index ab5e0f5f76b..473912dc994 100644
    /// The number of elements to draw. When only a vertex buffer is set, this is
    /// the vertex count. When an index buffer is set, this is the index count.
 diff --git a/engine/src/flutter/lib/gpu/render_pass.cc b/engine/src/flutter/lib/gpu/render_pass.cc
-index 2ae29517bd5..a1a757d2e1d 100644
+index 2c718b3463c..106073ca901 100644
 --- a/engine/src/flutter/lib/gpu/render_pass.cc
 +++ b/engine/src/flutter/lib/gpu/render_pass.cc
 @@ -4,6 +4,7 @@
