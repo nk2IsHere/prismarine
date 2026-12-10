@@ -426,22 +426,17 @@ extension RunnerResources on FrameRunner {
     final n = from.length, length = bytes.length;
     final had = _inlineBuffers[from];
     gpu.DeviceBuffer buffer;
-    if (had != null && had.grows && length <= had.view.buffer.sizeInBytes) {
+    if (had != null &&
+        had.grows &&
+        _up4(length) <= had.view.buffer.sizeInBytes) {
       // The new block takes the buffer over. The one of [from] is not let go.
       _inlineBuffers.remove(from);
-      buffer = had.view.buffer
-        ..overwrite(ByteData.sublistView(bytes, n), destinationOffsetInBytes: n)
-        ..flush(offsetInBytes: n, lengthInBytes: length - n);
+      buffer = had.view.buffer;
+      _writeFrom(buffer, bytes, n);
     } else {
       gpu.GpuMemory.tag = 'buffer.inline';
-      buffer = gpu.gpuContext.createDeviceBuffer(
-        gpu.StorageMode.hostVisible,
-        length + (length >> 1),
-      );
+      buffer = _staticBuffer(bytes, size: _up4(length + (length >> 1)));
       gpu.GpuMemory.tag = null;
-      buffer
-        ..overwrite(ByteData.sublistView(bytes))
-        ..flush(lengthInBytes: length);
     }
     final view = gpu.BufferView(
       buffer,
@@ -468,11 +463,9 @@ extension RunnerResources on FrameRunner {
   /// census.
   static gpu.BufferView _newBuffer(Uint8List bytes, String tag) {
     gpu.GpuMemory.tag = tag;
-    final b = gpu.gpuContext.createDeviceBufferWithCopy(
-      ByteData.sublistView(bytes),
-    );
+    final b = _staticBuffer(bytes);
     gpu.GpuMemory.tag = null;
-    return _whole(b);
+    return gpu.BufferView(b, offsetInBytes: 0, lengthInBytes: bytes.length);
   }
 
   static gpu.BufferView _whole(gpu.DeviceBuffer b) =>

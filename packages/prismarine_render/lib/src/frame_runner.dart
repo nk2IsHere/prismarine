@@ -45,6 +45,7 @@ part 'runner_stencil.dart';
 part 'runner_stores.dart';
 part 'runner_targets.dart';
 part 'runner_timing.dart';
+part 'runner_uploads.dart';
 part 'runner_warm.dart';
 part 'runner_warm_binds.dart';
 

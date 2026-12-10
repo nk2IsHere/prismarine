@@ -370,16 +370,11 @@ class _CookedSceneGpu {
               : files.read(path)),
     );
     gpu.BufferView view(Uint8List b) {
+      final bytes = b.isEmpty ? Uint8List(16) : b;
       gpu.GpuMemory.tag = 'buffer.pulledPool';
-      final buf = gpu.gpuContext.createDeviceBufferWithCopy(
-        ByteData.sublistView(b.isEmpty ? Uint8List(16) : b),
-      );
+      final buf = _staticBuffer(bytes);
       gpu.GpuMemory.tag = null;
-      return gpu.BufferView(
-        buf,
-        offsetInBytes: 0,
-        lengthInBytes: buf.sizeInBytes,
-      );
+      return gpu.BufferView(buf, offsetInBytes: 0, lengthInBytes: bytes.length);
     }
 
     return _PoolGpu(view(parts.indices), {
