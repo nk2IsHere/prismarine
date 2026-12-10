@@ -567,11 +567,17 @@ class PlanWriter {
       _rewrittenNative(st, role, b, known);
       return;
     }
+    // Bytes that another role of this message carried are not hashed again.
+    if (known != null && _checked[known] == _message) {
+      _int(tagRef);
+      _int(known);
+      _lastUse[known] = _message;
+      return;
+    }
     final h = _hash(b);
     int? same;
     if (known != null) {
-      if (_checked[known] == _message ||
-          (_sentLength[known] == b.length && _sent[known] == h)) {
+      if (_sentLength[known] == b.length && _sent[known] == h) {
         same = known;
       } else {
         _drop(known);
