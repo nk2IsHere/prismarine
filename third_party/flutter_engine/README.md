@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine8`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine9`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,10 +51,10 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine8 on the tree of
-prismarine7 the patch was 0041, which changes only the Linux embedder. Each macOS out dir then took 4 to 6 s at 6 jobs
-and each Linux out dir 15 to 45 s at 6 jobs. The Windows out dirs took 4 minutes each in release and 7 minutes for x64
-and 3 for arm64 in debug, at 10 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine9 on the tree of
+prismarine8 the patch was 0042, which changes the blit passes of Impeller and Flutter GPU. Each macOS out dir then took
+about 70 s at 6 jobs and each Linux out dir 2 to 2¾ minutes at 6 jobs. The Windows out dirs took 10 minutes for x64
+and 5½ for arm64 in release and 5 minutes each in debug, at 10 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -440,51 +440,54 @@ first release with the patch.
   frames a second where the timer gave 60, with the same stage times. `fl_engine_test`'s `VsyncOnPeriodGrid` checks the
   grid. The mock engine of the unit tests gets `GetCurrentTime` and `OnVsync`, which the start of the engine calls.
   `flutter_linux_unittests` builds in under a minute in a copy of the out dir `host_debug`.
-- `0042-gpu-device-private-uploads.patch` writes bytes into a device-private buffer.
+- `0042-gpu-device-private-uploads.patch` (prismarine9) writes bytes into a device-private buffer.
   `InternalFlutterGpu_DeviceBuffer_PrismarineUpload` copies them into a staging buffer in host memory and submits a
   buffer-to-buffer copy at once, through `BlitPass::PrismarineCopyBufferToBuffer`. The copy is a blit on Metal and
-  `vkCmdCopyBuffer` between two memory barriers on Vulkan. The offset and the length are multiples of 4. Feature bit
-  131072 is set on Metal and Vulkan and flutter_gpu's G20 uses it. Without the patch every buffer that an app fills
-  from the CPU is host-visible. On Vulkan such a buffer goes into the heap that is device-local and host-visible, which
-  a discrete GPU without resizable BAR limits to 256 MB, and the buffers past it go into system memory. The GPU reads
-  those across PCIe in each frame. On the RTX 4060 Ti without resizable BAR a forest scene of a game with 780 to
-  900 MB of cooked geometry took 37 to 61 ms of GPU time a frame at the median and 64 to 66 ms at p90, at 19 to 20
-  frames a second. With its geometry in device-private buffers the scene took 2.8 to 2.9 ms and 9 to 12 ms at 65
-  frames a second, and the BAR held 167 MB in place of 239 to 245 MB. A scene of a second game that fits the BAR kept
-  its times. On an M2 Pro both scenes kept their times and their frames byte for byte. gpu_smoke passes on Metal, with
-  and without Metal's API validation, and on Vulkan on the RTX, with and without the Khronos validation layer, which
-  reported no error. `BlitPassVKTest` checks the copy and its barriers on the mock of Vulkan. It has not run yet and
-  needs the test build of the engine. On the tree of prismarine8 the patch rebuilt the Linux engine library in 2
-  minutes at 10 jobs and the macOS arm64 out dir in about a minute at 6 jobs. In a copy of the macOS out dir the
-  `FlutterMacOS.xcframework` kept the old library after the build and `flutter/sky/tools/create_xcframework.py` had
-  to run again. Check the xcframework for the export before packing it.
+  `vkCmdCopyBuffer` between two memory barriers on Vulkan. The offset and the length are multiples of 4. The staging
+  buffer is a cached host-visible one, and a device without cached host-visible memory gets one of the staging pool.
+  Feature bit 131072 is set on Metal and Vulkan and flutter_gpu's G20 uses it. Without the patch every buffer that an
+  app fills from the CPU is host-visible. On Vulkan such a buffer goes into the heap that is device-local and
+  host-visible, which a discrete GPU without resizable BAR limits to 256 MB, and the buffers past it go into system
+  memory. The GPU reads those across PCIe in each frame. On the RTX 4060 Ti without resizable BAR a forest scene of a
+  game with 780 to 900 MB of cooked geometry took 37 to 61 ms of GPU time a frame at the median and 64 to 66 ms at
+  p90, at 19 to 20 frames a second. With its geometry in device-private buffers the scene took 2.8 to 2.9 ms and 9 to
+  12 ms at 65 frames a second, and the BAR held 167 MB in place of 239 to 245 MB. A scene of a second game that fits
+  the BAR kept its times. On an M2 Pro both scenes kept their times and their frames byte for byte.
+  `BlitPassVKTest.PrismarineCopyBufferToBufferCopiesBetweenBarriers` checks the copy and its barriers on the mock of
+  Vulkan. It copies between two device-private buffers. A host-visible buffer of the mock is not always made. In a copy
+  of a macOS out dir made with `cp -c`, `FlutterMacOS.xcframework` kept the old library after the build and
+  `flutter/sky/tools/create_xcframework.py` had to run again. The builds in place of prismarine9 made it with the
+  export.
 
 ## Checks of the current release
 
-These checks ran on release prismarine8. It is prismarine7 with patch 0041, which gives the Linux embedder a vsync at
-the refresh rate of the monitor. The macOS and Windows engines hold the code of prismarine7.
+These checks ran on release prismarine9. It is prismarine8 with patch 0042, which writes into device-private buffers
+through a staging buffer.
 
-- gpu_smoke passes every check on Metal from the fetched macOS arm64 archive and on Vulkan on an RTX 4060 Ti with
-  NVIDIA's driver 610 under a headless GNOME Shell from the fetched Linux x64 archive, with and without the Khronos
-  validation layer, which reported no error. The checks of prismarine7 draw with a pixel stage whose one resource is a
-  texture declared apart, with an unread uniform block bound and with that block left unbound. No draw was skipped for
-  a missing uniform block. The checks of prismarine5 draw with the shaders' default constants, with a fragment constant
-  and with a vertex constant. The checks of prismarine1 compact the old space from 69 MB to 37 MB of capacity after
-  64 MB of small objects with every other one dropped.
-- `flutter_linux_unittests` with the GL renderer under a headless GNOME Shell passes 762 tests with 0041 and 761
-  without it. The extra test is `VsyncOnPeriodGrid`. The same 5 tests fail on both, 4 of `FlGnomeSettingsTest` and
-  `FlViewTest.StateUpdateDoesNotHappenInInit`.
-- A game on prismarine built on the fetched Linux x64 archive ran the first scene of a route at 99 and 108 frames a
-  second in two rounds on a headless GNOME Shell at 3840 × 2160 and 120 Hz, with a median frame gap of 8.33 ms. The
-  game's earlier release on prismarine7 ran the same scene at 48 and 57 frames a second with a median gap of 16.67 ms.
-  The load average of the 16 cores was 15 to 27.
+- gpu_smoke passes every check on Metal from the fetched macOS arm64 archive, with and without Metal's API validation,
+  and on Vulkan on an RTX 4060 Ti with NVIDIA's driver 610 under a headless GNOME Shell from the fetched Linux x64
+  archive, with and without the Khronos validation layer. The layer came from Ubuntu's `vulkan-validationlayers`,
+  unpacked without an install, and the loader's log showed it loaded. It reported no error. The checks of 0042 draw
+  from a vertex buffer, a uniform block and a storage buffer that are device-private, write at an offset, write over
+  bytes that a submitted draw reads, write the last bytes of a 64 MB buffer and refuse writes that are not a multiple
+  of 4 or past the end. The checks of prismarine7, prismarine5 and prismarine1 pass as before.
+- `impeller_unittests` of a debug test build with SwiftShader, run under Xvfb with the validation layers of the build,
+  passes `BlitPassVKTest.PrismarineCopyBufferToBufferCopiesBetweenBarriers` 100 times in 100. Every Vulkan test of the
+  target, `*VK*:*Vk*:*Vulkan*` without the playgrounds, gave the same 3 failures with 0042 and without it,
+  `RendererTest.CachesRenderPassAndFramebuffer`, `…Mixed` and `…NonMSAA`.
+- A game on prismarine built on the fetched Linux x64 archive ran a forest scene on the RTX at 63 and 71 frames a
+  second in two rounds, with 2.8 ms of GPU time a frame at the median and 11 to 12 ms at p90 and 167 MB in the BAR.
+  The same build on the engine of prismarine8 ran it at 20 and 28 frames a second with 32 and 43 ms at the median and
+  239 to 245 MB in the BAR. Built on the fetched macOS arm64 archive, the game gave the frames of its D1 reference byte
+  for byte and played the first scene of a route.
 - The impellerc of prismarine7 and the one of prismarine6 built the same bundles from the programs of a game on
   prismarine, 4,044 shaders for Metal and Vulkan in 414 bundles. Every bundle without an unread block is
   byte-identical. The two bundles with an unread block differ only in the mark of that block, and their code and
   reflection are identical.
 - The Windows archives are built in a VM, fetched there and gpu_smoke builds on them. The VM has no Vulkan device and no
-  arm64 CPU. gpu_smoke ran on no Windows machine for this release. On release mcsm11 the checks of release 11 passed
-  on Vulkan and on ANGLE on an Intel UHD 620.
+  arm64 CPU. gpu_smoke ran on no Windows machine for this release. The `flutter_windows.dll` of each of the four
+  Windows archives has the export of 0042. On release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE
+  on an Intel UHD 620.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
   under Rosetta passed the checks of prismarine5 and every check but the gaps of the worker group, whose worst gap is
