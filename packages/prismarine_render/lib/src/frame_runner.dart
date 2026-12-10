@@ -15,6 +15,7 @@ import 'package:vector_math/vector_math.dart';
 import 'env.dart';
 import 'gpu_state.dart';
 import 'gpu_submit.dart';
+import 'inline_blocks.dart';
 import 'load_tally.dart';
 import 'loose_map.dart';
 import 'render_assets.dart';
@@ -454,6 +455,7 @@ class FrameRunner {
     _frameBlocks = plan.frameBlocks;
     _grownBlocks = plan.grownBlocks;
     _runs++;
+    _inlineBlocks.begin(_runs, plan.frameBlocks, fixedBlocks: plan.fixedBlocks);
     _store?.begin();
     var cb = gpu.gpuContext.createCommandBuffer();
     _uploadTargets(cb, plan, host);
@@ -940,7 +942,10 @@ class FrameRunner {
 
   // Whole-buffer views by bytes object, each holding its buffer. They are let
   // go once unbound for a while.
-  final _inlineBuffers = Map<Uint8List, _InlineBuffer>.identity();
+  final _inlineBlocks = InlineBlocks<_InlineBuffer>(_releaseInline);
+  Map<Uint8List, _InlineBuffer> get _inlineBuffers => _inlineBlocks.byBlock;
+  static void _releaseInline(_InlineBuffer b) =>
+      b.view.buffer.prismarineRelease();
   final _vertexBuffers = Map<Uint8List, _InlineBuffer>.identity();
 
   /// The run in which the inline bytes of a draw were first bound

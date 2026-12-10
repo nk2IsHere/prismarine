@@ -17,6 +17,7 @@ viewport and the resources of each stage. Formats have the form of DXGI names wi
 | `FrameRole` | A constant block that a draw binds by its role, such as the camera's block. The plan gives the bytes of each role for the frame in `frameBlocks`. A draw that binds only roles and kept blocks stays the same object from frame to frame. |
 | `retained` | A stamp per pass. A runner may leave out a pass that ran with the same stamp on targets that nothing has drawn into since, such as the shadow map of a light while nothing it sees moves. |
 | `RowSet` | The kept rows of a pass, drawn before its other draws and culled on the GPU. The codec sends a row again only when its draw changes, and the order of the rows whenever their ids change. |
+| `fixedBlocks` | Whether no byte block of the plan changes after a plan first held it, as in the plans of a `PlanReader`. A runner binds such a plan's role blocks by their identity. |
 | `runnerState` | A slot on passes, draws and stage resources for the objects of a runner. It is not part of the plan. |
 | `builderState` | A slot on draws for the objects of the builder that made them, such as its record of a kept draw. It is not part of the plan. |
 

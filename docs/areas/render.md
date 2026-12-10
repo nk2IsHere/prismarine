@@ -34,6 +34,10 @@ takes its constants the same way in its pulled form, and draws with other consta
 A draw's `frontCounterClockwise` counts the winding on the render target with y down, as Direct3D does. The
 counter-clockwise front faces of glTF and OpenGL in clip space are clockwise there and need `false`, the default.
 
+A role block that the runner bound before is bound by its identity when the plan has `fixedBlocks`, as a
+`PlanReader`'s plans do. In a plan from a builder in the same isolate, the runner takes the bytes of every role block
+again each run, since the builder may write new bytes into the same object.
+
 ## Assets
 
 The runner asks a `RenderAssets` of your application for everything that a plan names by string: shaders by id with

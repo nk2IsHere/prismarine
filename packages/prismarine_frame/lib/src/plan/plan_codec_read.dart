@@ -325,6 +325,7 @@ class PlanReader {
       frameBlocks: frameBlocks,
       retained: retained,
       grownBlocks: grown,
+      fixedBlocks: true,
     );
   }
 
