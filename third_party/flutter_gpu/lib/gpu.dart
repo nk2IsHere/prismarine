@@ -37,6 +37,7 @@ part 'src/compute.dart';
 part 'src/compute_natives.dart';
 part 'src/context.dart';
 part 'src/formats.dart';
+part 'src/kept_draws.dart';
 part 'src/natives.dart';
 part 'src/texture.dart';
 part 'src/surface.dart';

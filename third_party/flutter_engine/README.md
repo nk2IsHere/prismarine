@@ -458,6 +458,24 @@ first release with the patch.
   of a macOS out dir made with `cp -c`, `FlutterMacOS.xcframework` kept the old library after the build and
   `flutter/sky/tools/create_xcframework.py` had to run again. The builds in place of prismarine9 made it with the
   export.
+- `0043-gpu-kept-draws.patch` keeps draws of every kind in `lib/gpu` (`kept_draw.h`, `kept_draws.cc`). A `DrawList`
+  holds `KeptDraw`s, which lists share and which do not change once made. A record holds everything that the draw sent:
+  the Impeller pipeline, uniform blocks, textures with samplers, storage buffers, texel buffers, separate textures and
+  samplers, vertex and index buffers, the counts, the indirect argument buffer, the stencil reference and the viewport,
+  scissor or viewport array. `RenderPass_PrismarineSetFrameTable` gives a pass the buffers of the frame that take
+  turns. A recorded binding of such a buffer keeps its place in the table, and a replay binds the buffer at that place
+  in the table of the replaying pass. `RenderPass_PrismarineReplayRange` sends a range of records again and appends
+  them to the list that the pass records into. A replay whose table lacks a place fails before it sends anything. A
+  draw recorded without a viewport or scissor gets the whole target. `DrawList_PrismarineSame` compares two records by
+  part. Feature bit 262144 on Metal and Vulkan, flutter_gpu G21. gpu_smoke's `lib/kept_draws.dart` checks it.
+- `0044-vulkan-kept-descriptor-sets.patch` keeps the Vulkan descriptor sets of Flutter GPU's passes across frames in a
+  cache of the context, `DescriptorSetCacheVK`. A set is keyed by its layout, the key of its pipeline and, for each
+  write, the binding, the descriptor type and the ids of its resources. A buffer has an id that no other buffer of the
+  process gets, a texture the id of its texture source and a sampler its object. A command buffer that binds a set
+  tracks it, and the set goes back to the cache's own pools once the cache and every such command buffer let it go. A
+  set that no pass found in 4,096 passes is let go. Before, each draw allocated and wrote a set from its command
+  buffer's pool unless the same pass had written the same set, and nearly every pulled bucket did so in every frame.
+  `PRISMARINE_VK_KEPT_SETS=0` turns the cache off. Impeller's own passes keep the sets of their command buffer.
 
 ## Checks of the current release
 

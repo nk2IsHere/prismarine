@@ -1,0 +1,634 @@
+From c0cb2b6c297dedf78fed13e1f779589c429dd7c3 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Thu, 10 Dec 2026 22:38:11 +0100
+Subject: [PATCH] impeller, flutter_gpu (prismarine): Vulkan descriptor sets
+ kept across frames
+
+The passes of Flutter GPU take their descriptor sets from a cache of the
+context (DescriptorSetCacheVK) and keep them past their pass and frame. A set
+is keyed by its layout, the key of its pipeline and, for each write, the
+binding, the descriptor type and the ids of its resources: a buffer by an id
+that no other buffer of the process gets, a texture by the id of its texture
+source, a sampler by its object, a texel view by its buffer, range and
+format, with a buffer's offset and range and an image's layout. Handles are
+not in the key, since a key outlives the frame and a handle may name another
+object later. A set is written once. A command buffer that binds one tracks
+it, and the set goes back to the cache's own pools once the cache and every
+such command buffer let it go. A set that no pass found in 4,096 passes is
+let go, checked every 1,024 passes.
+
+Each draw built a key, allocated a set from the command buffer's pool and
+wrote it when no draw of the same pass had the same writes. A pulled bucket's
+cluster view has an offset of its own, so nearly every bucket allocated and
+wrote a new set in every frame.
+
+PRISMARINE_VK_KEPT_SETS=0 turns the cache off. Impeller's own passes keep
+the sets of their command buffer.
+---
+ .../impeller/renderer/backend/vulkan/BUILD.gn |   2 +
+ .../renderer/backend/vulkan/context_vk.cc     |   1 +
+ .../renderer/backend/vulkan/context_vk.h      |   6 +
+ .../backend/vulkan/descriptor_set_cache_vk.cc | 160 ++++++++++++++++++
+ .../backend/vulkan/descriptor_set_cache_vk.h  | 105 ++++++++++++
+ .../backend/vulkan/device_buffer_vk.cc        |  12 +-
+ .../backend/vulkan/device_buffer_vk.h         |   5 +
+ .../renderer/backend/vulkan/render_pass_vk.cc |  64 ++++++-
+ .../renderer/backend/vulkan/render_pass_vk.h  |   9 +
+ .../flutter/impeller/renderer/render_pass.h   |   6 +
+ engine/src/flutter/lib/gpu/render_pass.cc     |  10 ++
+ 11 files changed, 377 insertions(+), 3 deletions(-)
+ create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.cc
+ create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.h
+
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/BUILD.gn b/engine/src/flutter/impeller/renderer/backend/vulkan/BUILD.gn
+index 988f87a1a48..c951d69e8f9 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/BUILD.gn
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/BUILD.gn
+@@ -78,6 +78,8 @@ impeller_component("vulkan") {
+     "debug_report_vk.h",
+     "descriptor_pool_vk.cc",
+     "descriptor_pool_vk.h",
++    "descriptor_set_cache_vk.cc",
++    "descriptor_set_cache_vk.h",
+     "device_buffer_vk.cc",
+     "device_buffer_vk.h",
+     "device_holder_vk.h",
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc
+index 991a4343cb9..dd868ecc12e 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc
+@@ -492,6 +492,7 @@ void ContextVK::Setup(Settings settings) {
+   resource_manager_ = std::move(resource_manager);
+   command_pool_recycler_ = std::move(command_pool_recycler);
+   descriptor_pool_recycler_ = std::move(descriptor_pool_recycler);
++  mcsm_set_cache_ = std::make_unique<DescriptorSetCacheVK>(device_holder_);
+   device_name_ = std::string(physical_device_properties.deviceName);
+   command_queue_vk_ = std::make_shared<CommandQueueVK>(weak_from_this());
+   should_enable_surface_control_ = settings.enable_surface_control;
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.h
+index 45df8c82dcb..efd65d7e37f 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.h
+@@ -14,6 +14,7 @@
+ #include "impeller/base/backend_cast.h"
+ #include "impeller/core/formats.h"
+ #include "impeller/core/runtime_types.h"
++#include "impeller/renderer/backend/vulkan/descriptor_set_cache_vk.h"
+ #include "impeller/renderer/backend/vulkan/command_pool_vk.h"
+ #include "impeller/renderer/backend/vulkan/device_holder_vk.h"
+ #include "impeller/renderer/backend/vulkan/driver_info_vk.h"
+@@ -215,6 +216,10 @@ class ContextVK final : public Context,
+ 
+   std::shared_ptr<DescriptorPoolRecyclerVK> GetDescriptorPoolRecycler() const;
+ 
++  /// prismarine: the descriptor sets kept across frames for the passes of
++  /// Flutter GPU.
++  DescriptorSetCacheVK& McsmSetCache() const { return *mcsm_set_cache_; }
++
+   std::shared_ptr<CommandQueue> GetCommandQueue() const override;
+ 
+   std::shared_ptr<GPUTracerVK> GetGPUTracer() const;
+@@ -297,6 +302,7 @@ class ContextVK final : public Context,
+   std::shared_ptr<FenceWaiterVK> fence_waiter_;
+   std::shared_ptr<ResourceManagerVK> resource_manager_;
+   std::shared_ptr<DescriptorPoolRecyclerVK> descriptor_pool_recycler_;
++  std::unique_ptr<DescriptorSetCacheVK> mcsm_set_cache_;
+   std::shared_ptr<CommandPoolRecyclerVK> command_pool_recycler_;
+   std::string device_name_;
+   std::shared_ptr<fml::ConcurrentMessageLoop> raster_message_loop_;
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.cc
+new file mode 100644
+index 00000000000..5c76f617e3b
+--- /dev/null
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.cc
+@@ -0,0 +1,160 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "impeller/renderer/backend/vulkan/descriptor_set_cache_vk.h"
++
++#include "impeller/base/validation.h"
++
++namespace impeller {
++
++namespace {
++
++// The sets and descriptors of each pool of the cache. A pool that runs out
++// is followed by a new one.
++constexpr uint32_t kPoolSets = 1024;
++constexpr uint32_t kPoolBuffers = 4096;
++constexpr uint32_t kPoolImages = 4096;
++
++}  // namespace
++
++KeptSetVK::KeptSetVK(std::shared_ptr<KeptSetPoolsVK> pools,
++                     vk::DescriptorPool pool,
++                     vk::DescriptorSet set)
++    : pools_(std::move(pools)), pool_(pool), set_(set) {}
++
++KeptSetVK::~KeptSetVK() {
++  Lock lock(pools_->mutex);
++  [[maybe_unused]] auto result =
++      pools_->device_holder->GetDevice().freeDescriptorSets(pool_, 1, &set_);
++}
++
++DescriptorSetCacheVK::DescriptorSetCacheVK(
++    std::shared_ptr<DeviceHolderVK> device_holder)
++    : pools_(std::make_shared<KeptSetPoolsVK>()) {
++  pools_->device_holder = std::move(device_holder);
++}
++
++DescriptorSetCacheVK::~DescriptorSetCacheVK() = default;
++
++vk::UniqueDescriptorPool DescriptorSetCacheVK::CreatePool() const {
++  std::vector<vk::DescriptorPoolSize> sizes = {
++      {vk::DescriptorType::eCombinedImageSampler, kPoolImages},
++      {vk::DescriptorType::eUniformBuffer, kPoolBuffers},
++      {vk::DescriptorType::eUniformBufferDynamic, kPoolBuffers},
++      {vk::DescriptorType::eStorageBuffer, kPoolBuffers},
++      {vk::DescriptorType::eStorageImage, kPoolImages},
++      {vk::DescriptorType::eUniformTexelBuffer, kPoolImages},
++      {vk::DescriptorType::eStorageTexelBuffer, kPoolImages},
++      {vk::DescriptorType::eSampledImage, kPoolImages},
++      {vk::DescriptorType::eSampler, kPoolImages},
++      {vk::DescriptorType::eInputAttachment, 64u}};
++  vk::DescriptorPoolCreateInfo info;
++  info.setFlags(vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet);
++  info.setMaxSets(kPoolSets);
++  info.setPoolSizes(sizes);
++  auto [result, pool] =
++      pools_->device_holder->GetDevice().createDescriptorPoolUnique(info);
++  if (result != vk::Result::eSuccess) {
++    VALIDATION_LOG << "Could not create a pool of kept descriptor sets: "
++                   << vk::to_string(result);
++    return {};
++  }
++  return std::move(pool);
++}
++
++std::shared_ptr<KeptSetVK> DescriptorSetCacheVK::Find(
++    const std::vector<uint64_t>& key,
++    uint64_t hash) {
++  Lock lock(mutex_);
++  auto found = entries_.find(hash);
++  if (found == entries_.end()) {
++    return nullptr;
++  }
++  for (auto& entry : found->second) {
++    if (entry.key == key) {
++      entry.used = passes_;
++      return entry.set;
++    }
++  }
++  return nullptr;
++}
++
++std::shared_ptr<KeptSetVK> DescriptorSetCacheVK::Make(
++    const std::vector<uint64_t>& key,
++    uint64_t hash,
++    vk::DescriptorSetLayout layout,
++    vk::WriteDescriptorSet* writes,
++    size_t count) {
++  const vk::Device& device = pools_->device_holder->GetDevice();
++  vk::DescriptorSet set;
++  vk::DescriptorPool from;
++  {
++    Lock lock(pools_->mutex);
++    vk::DescriptorSetAllocateInfo info;
++    info.setPSetLayouts(&layout);
++    info.setDescriptorSetCount(1);
++    auto result = vk::Result::eErrorOutOfPoolMemory;
++    if (!pools_->pools.empty()) {
++      from = pools_->pools.back().get();
++      info.setDescriptorPool(from);
++      result = device.allocateDescriptorSets(&info, &set);
++    }
++    if (result == vk::Result::eErrorOutOfPoolMemory ||
++        result == vk::Result::eErrorFragmentedPool) {
++      auto pool = CreatePool();
++      if (!pool) {
++        return nullptr;
++      }
++      from = pool.get();
++      pools_->pools.push_back(std::move(pool));
++      info.setDescriptorPool(from);
++      result = device.allocateDescriptorSets(&info, &set);
++    }
++    if (result != vk::Result::eSuccess) {
++      VALIDATION_LOG << "Could not allocate a kept descriptor set: "
++                     << vk::to_string(result);
++      return nullptr;
++    }
++  }
++  for (size_t i = 0; i < count; i++) {
++    writes[i].dstSet = set;
++  }
++  device.updateDescriptorSets(count, writes, 0u, nullptr);
++  auto kept = std::make_shared<KeptSetVK>(pools_, from, set);
++  Lock lock(mutex_);
++  entries_[hash].push_back({key, kept, passes_});
++  size_++;
++  return kept;
++}
++
++void DescriptorSetCacheVK::Pass() {
++  Lock lock(mutex_);
++  passes_++;
++  if (passes_ % kSweepPasses != 0 || passes_ < kKeepPasses) {
++    return;
++  }
++  const uint64_t oldest = passes_ - kKeepPasses;
++  for (auto it = entries_.begin(); it != entries_.end();) {
++    auto& list = it->second;
++    size_t kept = 0;
++    for (size_t i = 0; i < list.size(); i++) {
++      if (list[i].used >= oldest) {
++        if (kept != i) {
++          list[kept] = std::move(list[i]);
++        }
++        kept++;
++      }
++    }
++    size_ -= list.size() - kept;
++    list.resize(kept);
++    it = list.empty() ? entries_.erase(it) : std::next(it);
++  }
++}
++
++size_t DescriptorSetCacheVK::Size() const {
++  Lock lock(mutex_);
++  return size_;
++}
++
++}  // namespace impeller
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.h
+new file mode 100644
+index 00000000000..03bcaa6fda1
+--- /dev/null
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.h
+@@ -0,0 +1,105 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_DESCRIPTOR_SET_CACHE_VK_H_
++#define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_DESCRIPTOR_SET_CACHE_VK_H_
++
++#include <cstdint>
++#include <memory>
++#include <unordered_map>
++#include <vector>
++
++#include "impeller/base/thread.h"
++#include "impeller/renderer/backend/vulkan/device_holder_vk.h"
++#include "impeller/renderer/backend/vulkan/shared_object_vk.h"
++#include "impeller/renderer/backend/vulkan/vk.h"
++
++namespace impeller {
++
++/// prismarine: the pools of a DescriptorSetCacheVK, kept alive by every set
++/// that came from them.
++struct KeptSetPoolsVK {
++  std::shared_ptr<DeviceHolderVK> device_holder;
++  Mutex mutex;
++  std::vector<vk::UniqueDescriptorPool> pools IPLR_GUARDED_BY(mutex);
++};
++
++/// prismarine: a descriptor set of a DescriptorSetCacheVK. It is written once
++/// and not changed. A command buffer that binds it tracks it, and the set
++/// goes back to its pool when the cache and every such command buffer let
++/// it go.
++class KeptSetVK final : public SharedObjectVK {
++ public:
++  KeptSetVK(std::shared_ptr<KeptSetPoolsVK> pools,
++            vk::DescriptorPool pool,
++            vk::DescriptorSet set);
++  ~KeptSetVK() override;
++
++  vk::DescriptorSet Get() const { return set_; }
++
++ private:
++  std::shared_ptr<KeptSetPoolsVK> pools_;
++  vk::DescriptorPool pool_;
++  vk::DescriptorSet set_;
++
++  KeptSetVK(const KeptSetVK&) = delete;
++  KeptSetVK& operator=(const KeptSetVK&) = delete;
++};
++
++/// prismarine: descriptor sets kept across frames, by a key of the set
++/// layout and the ids of the resources that the set holds. Resource ids are
++/// not reused, so a set of a resource that is gone is not found again. A set
++/// that no pass found for [kKeepPasses] passes is let go.
++class DescriptorSetCacheVK {
++ public:
++  explicit DescriptorSetCacheVK(
++      std::shared_ptr<DeviceHolderVK> device_holder);
++
++  ~DescriptorSetCacheVK();
++
++  /// Returns the set of [key], whose hash is [hash], or null.
++  std::shared_ptr<KeptSetVK> Find(const std::vector<uint64_t>& key,
++                                  uint64_t hash);
++
++  /// Makes the set of [key] with [layout] and [writes], whose dstSet this
++  /// sets, and keeps it. Returns null when no set could be allocated.
++  std::shared_ptr<KeptSetVK> Make(const std::vector<uint64_t>& key,
++                                  uint64_t hash,
++                                  vk::DescriptorSetLayout layout,
++                                  vk::WriteDescriptorSet* writes,
++                                  size_t count);
++
++  /// Counts a pass. Every [kSweepPasses] passes the sets not found in the
++  /// last [kKeepPasses] passes are let go.
++  void Pass();
++
++  /// The number of sets kept.
++  size_t Size() const;
++
++  static constexpr uint64_t kKeepPasses = 4096;
++  static constexpr uint64_t kSweepPasses = 1024;
++
++ private:
++  struct Entry {
++    std::vector<uint64_t> key;
++    std::shared_ptr<KeptSetVK> set;
++    uint64_t used = 0;
++  };
++
++  std::shared_ptr<KeptSetPoolsVK> pools_;
++  mutable Mutex mutex_;
++  std::unordered_map<uint64_t, std::vector<Entry>> entries_
++      IPLR_GUARDED_BY(mutex_);
++  size_t size_ IPLR_GUARDED_BY(mutex_) = 0;
++  uint64_t passes_ IPLR_GUARDED_BY(mutex_) = 0;
++
++  vk::UniqueDescriptorPool CreatePool() const;
++
++  DescriptorSetCacheVK(const DescriptorSetCacheVK&) = delete;
++  DescriptorSetCacheVK& operator=(const DescriptorSetCacheVK&) = delete;
++};
++
++}  // namespace impeller
++
++#endif  // FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_DESCRIPTOR_SET_CACHE_VK_H_
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/device_buffer_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/device_buffer_vk.cc
+index 0f43ee8d6da..b33778dd034 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/device_buffer_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/device_buffer_vk.cc
+@@ -4,6 +4,8 @@
+ 
+ #include "impeller/renderer/backend/vulkan/device_buffer_vk.h"
+ 
++#include <atomic>
++
+ #include "impeller/renderer/backend/vulkan/formats_vk.h"
+ 
+ #include "flutter/flutter_vma/flutter_vma.h"
+@@ -11,6 +13,13 @@
+ 
+ namespace impeller {
+ 
++namespace {
++uint64_t McsmNextBufferId() {
++  static std::atomic<uint64_t> next{1};
++  return next.fetch_add(1, std::memory_order_relaxed);
++}
++}  // namespace
++
+ DeviceBufferVK::DeviceBufferVK(DeviceBufferDescriptor desc,
+                                std::weak_ptr<Context> context,
+                                UniqueBufferVMA buffer,
+@@ -23,7 +32,8 @@ DeviceBufferVK::DeviceBufferVK(DeviceBufferDescriptor desc,
+                     std::move(buffer),  //
+                     info                //
+                 }),
+-      is_host_coherent_(is_host_coherent) {}
++      is_host_coherent_(is_host_coherent),
++      mcsm_id_(McsmNextBufferId()) {}
+ 
+ DeviceBufferVK::~DeviceBufferVK() = default;
+ 
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/device_buffer_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/device_buffer_vk.h
+index 653b4942a73..b815f9e9179 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/device_buffer_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/device_buffer_vk.h
+@@ -46,6 +46,10 @@ class DeviceBufferVK final : public DeviceBuffer,
+   // Visible for testing.
+   bool IsHostCoherent() const;
+ 
++  /// prismarine: an id that no other buffer of the process gets, for keys
++  /// that outlive the buffer.
++  uint64_t McsmId() const { return mcsm_id_; }
++
+  private:
+   friend class AllocatorVK;
+ 
+@@ -71,6 +75,7 @@ class DeviceBufferVK final : public DeviceBuffer,
+   std::weak_ptr<Context> context_;
+   UniqueResourceVKT<BufferResource> resource_;
+   bool is_host_coherent_ = false;
++  const uint64_t mcsm_id_;
+ 
+   // |DeviceBuffer|
+   uint8_t* OnGetContents() const override;
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
+index 47580044d9d..a0ed6eeca44 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
+@@ -637,6 +637,12 @@ bool RenderPassVK::McsmAlreadyTracked(const void* object) {
+   return false;
+ }
+ 
++// |RenderPass|
++void RenderPassVK::McsmKeepSets() {
++  mcsm_keep_sets_ = true;
++  ContextVK::Cast(*context_).McsmSetCache().Pass();
++}
++
+ // |RenderPass|
+ void RenderPassVK::SetElementCount(size_t count) {
+   element_count_ = count;
+@@ -821,7 +827,27 @@ fml::Status RenderPassVK::Draw() {
+   key.clear();
+   key.push_back(reinterpret_cast<uint64_t>(
+       static_cast<VkDescriptorSetLayout>(pipeline_vk.GetDescriptorSetLayout())));
+-  for (auto i = 0u; i < descriptor_write_offset_; i++) {
++  if (mcsm_keep_sets_) {
++    // prismarine: resources by ids that are not reused, since the key
++    // outlives the frame and a handle may name another object later.
++    key.push_back(static_cast<uint64_t>(pipeline_vk.GetPipelineKey()));
++    for (auto i = 0u; i < descriptor_write_offset_; i++) {
++      const auto& w = write_workspace_[i];
++      const auto& ids = mcsm_write_ids_[i];
++      key.push_back((static_cast<uint64_t>(w.dstBinding) << 32) |
++                    static_cast<uint64_t>(w.descriptorType));
++      key.push_back(ids[0]);
++      key.push_back(ids[1]);
++      key.push_back(ids[2]);
++      if (w.pBufferInfo != nullptr) {
++        key.push_back(w.pBufferInfo->offset);
++        key.push_back(w.pBufferInfo->range);
++      } else if (w.pImageInfo != nullptr) {
++        key.push_back(static_cast<uint64_t>(w.pImageInfo->imageLayout));
++      }
++    }
++  }
++  for (auto i = 0u; !mcsm_keep_sets_ && i < descriptor_write_offset_; i++) {
+     const auto& w = write_workspace_[i];
+     key.push_back((static_cast<uint64_t>(w.dstBinding) << 32) |
+                   static_cast<uint64_t>(w.descriptorType));
+@@ -844,7 +870,29 @@ fml::Status RenderPassVK::Draw() {
+   vk::DescriptorSet descriptor_set = mcsm_bound_set_;
+   bool reuse_set = mcsm_bound_set_ && key == mcsm_set_key_;
+   uint64_t key_hash = 1469598103934665603ull;
+-  if (!reuse_set) {
++  if (!reuse_set && mcsm_keep_sets_) {
++    for (uint64_t v : key) {
++      key_hash = (key_hash ^ v) * 1099511628211ull;
++    }
++    auto& cache = context_vk.McsmSetCache();
++    auto kept = cache.Find(key, key_hash);
++    if (!kept) {
++      kept = cache.Make(key, key_hash, pipeline_vk.GetDescriptorSetLayout(),
++                        write_workspace_.data(), descriptor_write_offset_);
++    }
++    if (!kept) {
++      ResetDrawState();
++      return fml::Status(fml::StatusCode::kAborted,
++                         "Could not allocate a kept descriptor set.");
++    }
++    if (!McsmAlreadyTracked(kept.get())) {
++      command_buffer_->Track(std::static_pointer_cast<SharedObjectVK>(kept));
++    }
++    descriptor_set = kept->Get();
++    mcsm_set_key_ = key;
++    reuse_set = descriptor_set == mcsm_bound_set_;
++  }
++  if (!reuse_set && !mcsm_keep_sets_) {
+     for (uint64_t v : key) {
+       key_hash = (key_hash ^ v) * 1099511628211ull;
+     }
+@@ -998,6 +1046,8 @@ bool RenderPassVK::BindResource(size_t binding,
+   }
+ 
+   uint32_t offset = view.GetRange().offset;
++  mcsm_write_ids_[descriptor_write_offset_] = {
++      DeviceBufferVK::Cast(*view.GetBuffer()).McsmId(), 0u, 0u};
+ 
+   vk::DescriptorBufferInfo buffer_info;
+   buffer_info.buffer = buffer;
+@@ -1052,6 +1102,8 @@ bool RenderPassVK::BindResource(ShaderStage stage,
+   image_info.sampler = sampler_vk.GetSampler();
+   image_info.imageView = texture_vk.GetImageView();
+   image_workspace_[bound_image_offset_++] = image_info;
++  mcsm_write_ids_[descriptor_write_offset_] = {
++      texture_vk.McsmSourceId(), reinterpret_cast<uint64_t>(&sampler_vk), 0u};
+ 
+   vk::WriteDescriptorSet write_set;
+   write_set.dstBinding = slot.binding;
+@@ -1088,6 +1140,10 @@ bool RenderPassVK::McsmBindTexelBuffer(ShaderStage stage,
+   }
+   vk::BufferView& slot_view = mcsm_texel_workspace_[descriptor_write_offset_];
+   slot_view = texel->Get();
++  mcsm_write_ids_[descriptor_write_offset_] = {
++      buffer.McsmId(), view.GetRange().offset,
++      (static_cast<uint64_t>(view.GetRange().length) << 16) |
++          static_cast<uint64_t>(format)};
+   vk::WriteDescriptorSet write_set;
+   write_set.dstBinding = slot.binding;
+   write_set.descriptorCount = 1u;
+@@ -1115,6 +1171,8 @@ bool RenderPassVK::McsmBindSeparateTexture(ShaderStage stage,
+   image_info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+   image_info.imageView = texture_vk.GetImageView();
+   image_workspace_[bound_image_offset_++] = image_info;
++  mcsm_write_ids_[descriptor_write_offset_] = {texture_vk.McsmSourceId(), 0u,
++                                               0u};
+   vk::WriteDescriptorSet write_set;
+   write_set.dstBinding = binding;
+   write_set.descriptorCount = 1u;
+@@ -1134,6 +1192,8 @@ bool RenderPassVK::McsmBindSeparateSampler(ShaderStage stage,
+   vk::DescriptorImageInfo image_info;
+   image_info.sampler = SamplerVK::Cast(*sampler).GetSampler();
+   image_workspace_[bound_image_offset_++] = image_info;
++  mcsm_write_ids_[descriptor_write_offset_] = {
++      reinterpret_cast<uint64_t>(&SamplerVK::Cast(*sampler)), 0u, 0u};
+   vk::WriteDescriptorSet write_set;
+   write_set.dstBinding = binding;
+   write_set.descriptorCount = 1u;
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
+index af690a60178..e4c50ac3ccf 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
+@@ -102,6 +102,12 @@ class RenderPassVK final : public RenderPass {
+   vk::DeviceSize mcsm_index_offset_ = 0;
+   vk::IndexType mcsm_index_type_ = vk::IndexType::eUint16;
+   std::array<const void*, 64> mcsm_tracked_ = {};
++  // prismarine: with kept sets, the ids of the resources of each write (the
++  // buffer, texture source or sampler and the words that tell a texel view),
++  // which key a set in the context's cache in place of handles.
++  bool mcsm_keep_sets_ = false;
++  std::array<std::array<uint64_t, 3>, kMaxBindings + kMaxBindings>
++      mcsm_write_ids_;
+   size_t mcsm_tracked_next_ = 0;
+   // Whether [object] was tracked already by this pass (remembering it if not).
+   bool McsmAlreadyTracked(const void* object);
+@@ -133,6 +139,9 @@ class RenderPassVK final : public RenderPass {
+                         const IRect32* scissors,
+                         size_t count) override;
+ 
++  // |RenderPass|
++  void McsmKeepSets() override;
++
+   // |RenderPass|
+   void SetElementCount(size_t count) override;
+ 
+diff --git a/engine/src/flutter/impeller/renderer/render_pass.h b/engine/src/flutter/impeller/renderer/render_pass.h
+index ab5e0f5f76b..473912dc994 100644
+--- a/engine/src/flutter/impeller/renderer/render_pass.h
++++ b/engine/src/flutter/impeller/renderer/render_pass.h
+@@ -92,6 +92,12 @@ class RenderPass : public ResourceBinder {
+                                 const IRect32* scissors,
+                                 size_t count);
+ 
++  //----------------------------------------------------------------------------
++  /// prismarine: the draws of this pass take descriptor sets that the context
++  /// keeps across frames, where the backend keeps them (Vulkan).
++  ///
++  virtual void McsmKeepSets() {}
++
+   //----------------------------------------------------------------------------
+   /// The number of elements to draw. When only a vertex buffer is set, this is
+   /// the vertex count. When an index buffer is set, this is the index count.
+diff --git a/engine/src/flutter/lib/gpu/render_pass.cc b/engine/src/flutter/lib/gpu/render_pass.cc
+index 2ae29517bd5..a1a757d2e1d 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.cc
++++ b/engine/src/flutter/lib/gpu/render_pass.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "flutter/lib/gpu/render_pass.h"
+ #include <algorithm>
++#include <cstdlib>
+ #include <cstring>
+ #include <future>
+ #include <memory>
+@@ -99,6 +100,15 @@ bool RenderPass::Begin(flutter::gpu::CommandBuffer& command_buffer) {
+     ended_ = std::make_shared<bool>(false);
+   }
+   command_buffer.AddRenderPass(render_pass_, ended_);
++  // prismarine: the draws take descriptor sets that the context keeps across
++  // frames, unless PRISMARINE_VK_KEPT_SETS is 0.
++  static const bool keep_sets = [] {
++    const char* v = std::getenv("PRISMARINE_VK_KEPT_SETS");
++    return v == nullptr || std::strcmp(v, "0") != 0;
++  }();
++  if (keep_sets) {
++    render_pass_->McsmKeepSets();
++  }
+   // mcsm7: every target's colour descriptor exists from the start (as
+   // GetOrCreatePipeline would add it at the first draw), so the pipeline key
+   // doesn't change shape when it does.
+-- 
+2.54.0 (Apple Git-157)
+

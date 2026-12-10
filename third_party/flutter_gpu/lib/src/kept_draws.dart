@@ -1,0 +1,138 @@
+// prismarine G21: kept draws (third_party/flutter_engine patch 0043).
+part of flutter_gpu;
+
+// Whether the engine keeps draws of every kind with frame tables.
+final bool _prismarineEngineKeptDraws = DynamicLibrary.process().providesSymbol(
+  'InternalFlutterGpu_RenderPass_PrismarineReplayRange',
+);
+
+/// prismarine G21: whether render passes keep and replay draws
+/// ([DrawRecords]) on the running engine and backend, Metal or Vulkan. Ask
+/// after the first use of [gpuContext].
+bool get prismarineKeptDrawsSupported =>
+    _prismarineEngineKeptDraws &&
+    (_prismarineFeaturesNative() & (1024 | 262144)) == (1024 | 262144);
+
+/// Records of draws that the engine keeps. A pass appends each draw that it
+/// sends while it records into the list ([PrismarineRenderPassKept.record]).
+/// A record holds everything that the draw sent and keeps its buffers,
+/// textures and pipeline alive. Lists share records.
+base class DrawRecords extends NativeFieldWrapperClass1 {
+  /// Makes an empty list.
+  DrawRecords() {
+    _initialize();
+  }
+
+  late final Pointer<Void> _prismarineSelf = _prismarinePointerOf(this);
+
+  /// The number of records.
+  int get length => _drawRecordsLength(_prismarineSelf);
+
+  /// Removes every record from this list.
+  void clear() => _drawRecordsClear(_prismarineSelf);
+
+  /// Returns 0 when record [i] of this list sends what record [j] of [other]
+  /// sends, -1 for an index out of range, else the first part that differs:
+  /// 1 the pipeline, 2 the number of bindings, 3 the vertex buffers, 4 the
+  /// index buffer, 5 the counts, 6 the indirect buffer, 7 the stencil
+  /// reference, 8 the viewport or the scissor and 100 + k binding k. A
+  /// buffer of a frame table counts by its place in the table.
+  int same(int i, DrawRecords other, int j) =>
+      _drawRecordsSame(_prismarineSelf, i, other._prismarineSelf, j);
+
+  @Native<Void Function(Handle)>(
+    symbol: 'InternalFlutterGpu_DrawList_Initialize',
+  )
+  external void _initialize();
+}
+
+/// prismarine G21: kept draws on a render pass.
+extension PrismarineRenderPassKept on RenderPass {
+  /// Gives the pass the buffers of this frame that take turns, such as the
+  /// copies of a buffer that frames in flight hold, in an order that the
+  /// caller keeps from frame to frame. A record keeps such a buffer as its
+  /// place in this list and a replay binds the buffer at that place in the
+  /// list of its own pass. A null entry is a place without a buffer in this
+  /// frame, and a record that binds it is not replayed. [scratch] holds the
+  /// pointers and must have room for every entry.
+  void setFrameTable(List<DeviceBuffer?> buffers, Uint64List scratch) {
+    for (var i = 0; i < buffers.length; i++) {
+      scratch[i] = buffers[i]?._prismarineSelf.address ?? 0;
+    }
+    _renderPassSetFrameTable(
+      _prismarineSelf,
+      scratch.address,
+      buffers.length,
+    );
+  }
+
+  /// Appends each draw that follows to [into], until [stopRecording].
+  void record(DrawRecords into) =>
+      _renderPassBeginRecording(_prismarineSelf, into._prismarineSelf);
+
+  /// Ends the recording of [record].
+  void stopRecording() => _renderPassEndRecording(_prismarineSelf);
+
+  /// Sends records [first] to [first] + [count] - 1 of [from] again, with
+  /// their pipelines, bindings and counts, and appends them to the list that
+  /// the pass records into. The bindings and state that the caller set on
+  /// the pass stay as they were. Returns the number of records sent before
+  /// one failed, such as a record whose frame table place this pass lacks.
+  int replay(DrawRecords from, int first, int count) => _renderPassReplayRange(
+    _prismarineSelf,
+    from._prismarineSelf,
+    first,
+    count,
+  );
+}
+
+@Native<Int Function(Pointer<Void>)>(
+  symbol: 'InternalFlutterGpu_DrawList_GetLength',
+  isLeaf: true,
+)
+external int _drawRecordsLength(Pointer<Void> list);
+
+@Native<Void Function(Pointer<Void>)>(
+  symbol: 'InternalFlutterGpu_DrawList_Clear',
+  isLeaf: true,
+)
+external void _drawRecordsClear(Pointer<Void> list);
+
+@Native<Int Function(Pointer<Void>, Int, Pointer<Void>, Int)>(
+  symbol: 'InternalFlutterGpu_DrawList_PrismarineSame',
+  isLeaf: true,
+)
+external int _drawRecordsSame(Pointer<Void> a, int i, Pointer<Void> b, int j);
+
+@Native<Void Function(Pointer<Void>, Pointer<Uint64>, Int)>(
+  symbol: 'InternalFlutterGpu_RenderPass_PrismarineSetFrameTable',
+  isLeaf: true,
+)
+external void _renderPassSetFrameTable(
+  Pointer<Void> pass,
+  Pointer<Uint64> buffers,
+  int count,
+);
+
+@Native<Void Function(Pointer<Void>, Pointer<Void>)>(
+  symbol: 'InternalFlutterGpu_RenderPass_BeginRecording',
+  isLeaf: true,
+)
+external void _renderPassBeginRecording(Pointer<Void> pass, Pointer<Void> list);
+
+@Native<Void Function(Pointer<Void>)>(
+  symbol: 'InternalFlutterGpu_RenderPass_EndRecording',
+  isLeaf: true,
+)
+external void _renderPassEndRecording(Pointer<Void> pass);
+
+@Native<Int Function(Pointer<Void>, Pointer<Void>, Int, Int)>(
+  symbol: 'InternalFlutterGpu_RenderPass_PrismarineReplayRange',
+  isLeaf: true,
+)
+external int _renderPassReplayRange(
+  Pointer<Void> pass,
+  Pointer<Void> list,
+  int first,
+  int count,
+);

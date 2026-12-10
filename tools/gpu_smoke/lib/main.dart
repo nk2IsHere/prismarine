@@ -16,6 +16,7 @@ import 'package:prismarine_scene/prismarine_scene.dart' show ScreenCopy;
 import 'package:vector_math/vector_math.dart';
 
 import 'buffer_uploads.dart';
+import 'kept_draws.dart';
 import 'old_space_rounds.dart';
 import 'release_10.dart';
 import 'release_11.dart';
@@ -193,6 +194,7 @@ Future<int> _smoke() async {
   final releasePrismarine5 = await releasePrismarine5Checks(_log);
   final releasePrismarine7 = await releasePrismarine7Checks(_log);
   final uploads = await bufferUploadChecks(_log);
+  final kept = await keptDrawChecks(_log);
   final rounds = await oldSpaceRoundChecks(_log);
   final group = await workerGroupChecks(_log);
   if (firstEmpty) {
@@ -245,6 +247,7 @@ Future<int> _smoke() async {
           releasePrismarine5 &&
           releasePrismarine7 &&
           uploads &&
+          kept &&
           rounds &&
           group
       ? 0

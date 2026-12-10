@@ -1,0 +1,1019 @@
+From c02d6b3a0b6d959b13d2e23bd5eb09e790e9307d Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Thu, 10 Dec 2026 22:09:34 +0100
+Subject: [PATCH] flutter_gpu (prismarine): kept draws of every kind with frame
+ tables
+
+A DrawList of patch 0008 holds KeptDraws, shared and not changed once made.
+A record holds everything that the draw sent: the Impeller pipeline, uniform
+blocks, textures with samplers, storage buffers, texel buffers, separate
+textures and samplers, vertex and index buffers, the counts, the indirect
+argument buffer, the stencil reference and the viewport, scissor or
+viewport array. Draws of every kind are recorded, indirect draws included.
+
+RenderPass_PrismarineSetFrameTable gives a pass the buffers of the frame
+that take turns. A recorded binding of such a buffer keeps its place in the
+table, and a replay binds the buffer at that place in the replaying pass's
+table. A replay whose table lacks a place fails before it sends anything.
+
+RenderPass_PrismarineReplayRange sends a range of records again and appends
+them to the list that the pass records into. A draw recorded without a
+viewport or scissor gets the whole target. After a replay the pass sends its
+own bindings and viewport again with its next draw.
+DrawList_PrismarineSame compares two records by part.
+
+Feature bit 262144 on Metal and Vulkan.
+---
+ engine/src/flutter/lib/gpu/BUILD.gn       |   2 +
+ engine/src/flutter/lib/gpu/context.cc     |   8 +-
+ engine/src/flutter/lib/gpu/kept_draw.h    |  92 +++++
+ engine/src/flutter/lib/gpu/kept_draws.cc  | 482 ++++++++++++++++++++++
+ engine/src/flutter/lib/gpu/render_pass.cc | 194 +--------
+ engine/src/flutter/lib/gpu/render_pass.h  |  90 ++--
+ 6 files changed, 644 insertions(+), 224 deletions(-)
+ create mode 100644 engine/src/flutter/lib/gpu/kept_draw.h
+ create mode 100644 engine/src/flutter/lib/gpu/kept_draws.cc
+
+diff --git a/engine/src/flutter/lib/gpu/BUILD.gn b/engine/src/flutter/lib/gpu/BUILD.gn
+index cba195839ba..1fe41da0a87 100644
+--- a/engine/src/flutter/lib/gpu/BUILD.gn
++++ b/engine/src/flutter/lib/gpu/BUILD.gn
+@@ -44,6 +44,8 @@ source_set("gpu") {
+       "export.h",
+       "formats.cc",
+       "formats.h",
++      "kept_draw.h",
++      "kept_draws.cc",
+       "render_pass.cc",
+       "render_pass.h",
+       "render_pipeline.cc",
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index c393adef150..c7046cb6bb7 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -296,15 +296,19 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+   //
+   // prismarine: 131072 = DeviceBuffer_PrismarineUpload, writes into
+   // device-private buffers through a staging buffer (Metal and Vulkan).
++  //
++  // prismarine: 262144 = kept draws of every kind with frame tables
++  // (RenderPass_PrismarineReplayRange, Metal and Vulkan).
+   const int64_t common = 1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768;
+   switch (backend) {
+     case 0:
+-      return common | 16 | 64 | 256 | 1024 | 2048 | 4096 | 65536 | 131072;
++      return common | 16 | 64 | 256 | 1024 | 2048 | 4096 | 65536 | 131072 |
++             262144;
+     case 1:
+       return common | 64 | 128 | 1024;
+     case 2:
+       return common | 64 | (g_mcsm_vk_viewports ? 256 : 0) | 1024 | 2048 |
+-             4096 | 131072;
++             4096 | 131072 | 262144;
+     default:
+       return common | 16 | 64 | 128 | 256 | 2048 | 4096 | 131072;
+   }
+diff --git a/engine/src/flutter/lib/gpu/kept_draw.h b/engine/src/flutter/lib/gpu/kept_draw.h
+new file mode 100644
+index 00000000000..9a29bf29740
+--- /dev/null
++++ b/engine/src/flutter/lib/gpu/kept_draw.h
+@@ -0,0 +1,92 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef FLUTTER_LIB_GPU_KEPT_DRAW_H_
++#define FLUTTER_LIB_GPU_KEPT_DRAW_H_
++
++#include <cstdint>
++#include <memory>
++#include <optional>
++#include <vector>
++
++#include "flutter/lib/gpu/render_pipeline.h"
++#include "flutter/lib/gpu/shader.h"
++#include "fml/memory/ref_ptr.h"
++#include "impeller/core/buffer_view.h"
++#include "impeller/core/formats.h"
++#include "impeller/core/shader_types.h"
++#include "impeller/renderer/pipeline.h"
++
++namespace flutter {
++namespace gpu {
++
++/// prismarine: a buffer range that a kept draw binds. A buffer of the frame
++/// table of the pass that recorded the draw is kept as its place in that
++/// table, and a replay binds the buffer at that place in its own pass's
++/// table.
++struct KeptBuffer {
++  impeller::BufferView view;
++  int32_t place = -1;
++  impeller::Range range;
++  explicit operator bool() const { return place >= 0 || bool(view); }
++};
++
++/// prismarine: the kinds of the bindings of a kept draw, in the order that
++/// RenderPass::Draw sends them.
++enum class KeptKind : uint8_t {
++  kUniform,
++  kTexture,
++  kStorage,
++  kTexel,
++  kSeparateTexture,
++  kSeparateSampler,
++};
++
++struct KeptBinding {
++  KeptKind kind;
++  impeller::ShaderStage stage;
++  impeller::ShaderUniformSlot uniform_slot;
++  impeller::SampledImageSlot image_slot;
++  Shader::McsmBinding mcsm_slot;
++  const impeller::ShaderMetadata* metadata = nullptr;
++  KeptBuffer buffer;
++  impeller::PixelFormat format = impeller::PixelFormat::kUnknown;
++  std::shared_ptr<const impeller::Texture> texture;
++  impeller::raw_ptr<const impeller::Sampler> sampler;
++};
++
++/// prismarine: everything that one draw sent to the encoder. It does not
++/// change once made and lists share it.
++struct KeptDraw {
++  // Keeps the shaders, and so the bindings' metadata, alive.
++  fml::RefPtr<RenderPipeline> render_pipeline;
++  std::shared_ptr<impeller::Pipeline<impeller::PipelineDescriptor>> pipeline;
++  std::vector<KeptBinding> bindings;
++  std::vector<KeptBuffer> vertex_buffers;
++  KeptBuffer index_buffer;
++  impeller::IndexType index_type = impeller::IndexType::kNone;
++  size_t element_count = 0;
++  size_t instance_count = 0;
++  KeptBuffer indirect;
++  uint32_t stencil_reference = 0;
++  std::optional<impeller::IRect32> scissor;
++  std::optional<impeller::Viewport> viewport;
++  std::vector<impeller::Viewport> viewports;
++  std::vector<impeller::IRect32> scissors;
++  // False when a binding holds a buffer that the draw does not own and that
++  // is not in the frame table. A replay of such a draw fails.
++  bool keepable = true;
++};
++
++/// prismarine: compares two kept draws. Returns 0 when they send the same,
++/// else the number of the first part that differs: 1 the pipeline, 2 the
++/// number of bindings, 3 the vertex buffers, 4 the index buffer, 5 the
++/// counts, 6 the indirect buffer, 7 the stencil reference, 8 the viewport
++/// or the scissor, 100 + k binding k.
++int CompareKeptDraws(const KeptDraw& a, const KeptDraw& b);
++
++}  // namespace gpu
++}  // namespace flutter
++
++#endif  // FLUTTER_LIB_GPU_KEPT_DRAW_H_
+diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
+new file mode 100644
+index 00000000000..5366972ea74
+--- /dev/null
++++ b/engine/src/flutter/lib/gpu/kept_draws.cc
+@@ -0,0 +1,482 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++// prismarine: kept draws. A recording pass keeps a record of each draw with
++// everything that the draw sent. A replay sends kept draws again through the
++// same encoder calls. Buffers that take turns from frame to frame are kept by
++// their place in the pass's frame table.
++
++#include <algorithm>
++#include <memory>
++
++#include "flutter/lib/gpu/device_buffer.h"
++#include "flutter/lib/gpu/kept_draw.h"
++#include "flutter/lib/gpu/render_pass.h"
++#include "impeller/core/device_buffer.h"
++#include "impeller/renderer/pipeline.h"
++
++namespace flutter {
++namespace gpu {
++
++namespace {
++
++// Metal's backend reads no metadata for a storage buffer, Vulkan's only the
++// binding.
++const impeller::ShaderMetadata kNoMetadata;
++
++bool SameRange(const impeller::Range& a, const impeller::Range& b) {
++  return a.offset == b.offset && a.length == b.length;
++}
++
++bool SameBuffer(const KeptBuffer& a, const KeptBuffer& b) {
++  if (a.place != b.place) {
++    return false;
++  }
++  if (a.place >= 0) {
++    return SameRange(a.range, b.range);
++  }
++  return a.view.GetBuffer() == b.view.GetBuffer() &&
++         SameRange(a.view.GetRange(), b.view.GetRange());
++}
++
++bool SameMcsmSlot(const Shader::McsmBinding& a, const Shader::McsmBinding& b) {
++  return a.ext_res_0 == b.ext_res_0 && a.ext_res_1 == b.ext_res_1 &&
++         a.binding == b.binding && a.storage == b.storage;
++}
++
++bool SameBinding(const KeptBinding& a, const KeptBinding& b) {
++  if (a.kind != b.kind || a.stage != b.stage) {
++    return false;
++  }
++  switch (a.kind) {
++    case KeptKind::kUniform:
++    case KeptKind::kStorage:
++      return a.uniform_slot.binding == b.uniform_slot.binding &&
++             a.uniform_slot.ext_res_0 == b.uniform_slot.ext_res_0 &&
++             SameBuffer(a.buffer, b.buffer);
++    case KeptKind::kTexture:
++      return a.image_slot.binding == b.image_slot.binding &&
++             a.image_slot.texture_index == b.image_slot.texture_index &&
++             a.texture == b.texture && a.sampler.operator->() == b.sampler.operator->();
++    case KeptKind::kTexel:
++      return SameMcsmSlot(a.mcsm_slot, b.mcsm_slot) &&
++             SameBuffer(a.buffer, b.buffer) && a.format == b.format;
++    case KeptKind::kSeparateTexture:
++      return SameMcsmSlot(a.mcsm_slot, b.mcsm_slot) && a.texture == b.texture;
++    case KeptKind::kSeparateSampler:
++      return SameMcsmSlot(a.mcsm_slot, b.mcsm_slot) &&
++             a.sampler.operator->() == b.sampler.operator->();
++  }
++  return false;
++}
++
++bool SameViewport(const impeller::Viewport& a, const impeller::Viewport& b) {
++  return a.rect == b.rect && a.depth_range.z_near == b.depth_range.z_near &&
++         a.depth_range.z_far == b.depth_range.z_far;
++}
++
++}  // namespace
++
++int CompareKeptDraws(const KeptDraw& a, const KeptDraw& b) {
++  if (a.pipeline != b.pipeline) {
++    return 1;
++  }
++  if (a.bindings.size() != b.bindings.size()) {
++    return 2;
++  }
++  if (a.vertex_buffers.size() != b.vertex_buffers.size()) {
++    return 3;
++  }
++  for (size_t i = 0; i < a.vertex_buffers.size(); i++) {
++    if (!SameBuffer(a.vertex_buffers[i], b.vertex_buffers[i])) {
++      return 3;
++    }
++  }
++  if (a.index_type != b.index_type ||
++      !SameBuffer(a.index_buffer, b.index_buffer)) {
++    return 4;
++  }
++  if (a.element_count != b.element_count ||
++      a.instance_count != b.instance_count) {
++    return 5;
++  }
++  if (!SameBuffer(a.indirect, b.indirect)) {
++    return 6;
++  }
++  if (a.stencil_reference != b.stencil_reference) {
++    return 7;
++  }
++  if (a.scissor.has_value() != b.scissor.has_value() ||
++      (a.scissor.has_value() && a.scissor.value() != b.scissor.value()) ||
++      a.viewport.has_value() != b.viewport.has_value() ||
++      (a.viewport.has_value() &&
++       !SameViewport(a.viewport.value(), b.viewport.value())) ||
++      a.viewports.size() != b.viewports.size() || a.scissors != b.scissors) {
++    return 8;
++  }
++  for (size_t i = 0; i < a.viewports.size(); i++) {
++    if (!SameViewport(a.viewports[i], b.viewports[i])) {
++      return 8;
++    }
++  }
++  for (size_t i = 0; i < a.bindings.size(); i++) {
++    if (!SameBinding(a.bindings[i], b.bindings[i])) {
++      return 100 + static_cast<int>(i);
++    }
++  }
++  return 0;
++}
++
++KeptBuffer RenderPass::Keep(const impeller::BufferView& view,
++                            bool& keepable) const {
++  KeptBuffer kept;
++  const impeller::DeviceBuffer* buffer = view.GetBuffer();
++  if (!buffer) {
++    return kept;
++  }
++  for (size_t i = 0; i < frame_table_.size(); i++) {
++    if (frame_table_[i].get() == buffer) {
++      kept.place = static_cast<int32_t>(i);
++      kept.range = view.GetRange();
++      return kept;
++    }
++  }
++  kept.view = view;
++  // A view that does not own its buffer cannot keep it alive past the frame.
++  impeller::BufferView probe = view;
++  if (!probe.TakeBuffer()) {
++    keepable = false;
++  }
++  return kept;
++}
++
++impeller::BufferView RenderPass::Resolve(const KeptBuffer& kept,
++                                         bool& ok) const {
++  if (kept.place < 0) {
++    return kept.view;
++  }
++  if (static_cast<size_t>(kept.place) >= frame_table_.size() ||
++      !frame_table_[kept.place] ||
++      kept.range.offset + kept.range.length >
++          frame_table_[kept.place]->GetDeviceBufferDescriptor().size) {
++    ok = false;
++    return {};
++  }
++  return impeller::BufferView(frame_table_[kept.place], kept.range);
++}
++
++void RenderPass::Record(
++    const std::shared_ptr<impeller::Pipeline<impeller::PipelineDescriptor>>&
++        pipeline,
++    size_t element_count,
++    size_t instance_count,
++    bool indexed,
++    const impeller::BufferView& indirect) {
++  auto d = std::make_shared<KeptDraw>();
++  d->render_pipeline = render_pipeline_;
++  d->pipeline = pipeline;
++  bool keepable = true;
++  auto add_buffers = [&](impeller::ShaderStage stage,
++                         const BufferUniformMap& map) {
++    for (const auto& [_, buffer] : map) {
++      KeptBinding b{.kind = KeptKind::kUniform, .stage = stage};
++      b.uniform_slot = buffer.slot;
++      b.metadata = buffer.view.GetMetadata();
++      b.buffer = Keep(buffer.view.resource, keepable);
++      d->bindings.push_back(std::move(b));
++    }
++  };
++  auto add_textures = [&](impeller::ShaderStage stage,
++                          const TextureUniformMap& map) {
++    for (const auto& [_, entry] : map) {
++      const auto& t = entry.binding;
++      KeptBinding b{.kind = KeptKind::kTexture, .stage = stage};
++      b.image_slot = t.slot;
++      b.metadata = t.texture.GetMetadata();
++      b.texture = t.texture.resource;
++      b.sampler = t.sampler;
++      d->bindings.push_back(std::move(b));
++    }
++  };
++  add_buffers(impeller::ShaderStage::kVertex, vertex_uniform_bindings);
++  add_textures(impeller::ShaderStage::kVertex, vertex_texture_bindings);
++  add_buffers(impeller::ShaderStage::kFragment, fragment_uniform_bindings);
++  add_textures(impeller::ShaderStage::kFragment, fragment_texture_bindings);
++  for (const auto& entry : mcsm_storage_bindings_) {
++    KeptBinding b{.kind = KeptKind::kStorage, .stage = entry.stage};
++    b.uniform_slot = entry.slot;
++    b.buffer = Keep(entry.view, keepable);
++    d->bindings.push_back(std::move(b));
++  }
++  for (const auto& entry : mcsm_bindings_) {
++    KeptBinding b{.stage = entry.stage};
++    switch (entry.kind) {
++      case 2:
++        b.kind = KeptKind::kTexel;
++        b.buffer = Keep(entry.view, keepable);
++        b.format = entry.format;
++        break;
++      case 3:
++        b.kind = KeptKind::kSeparateTexture;
++        b.texture = entry.texture;
++        break;
++      case 4:
++        b.kind = KeptKind::kSeparateSampler;
++        b.sampler = entry.sampler;
++        break;
++      default:
++        continue;
++    }
++    b.mcsm_slot = entry.slot;
++    d->bindings.push_back(std::move(b));
++  }
++  for (size_t i = 0; i < vertex_buffer_count; i++) {
++    d->vertex_buffers.push_back(Keep(vertex_buffers[i], keepable));
++  }
++  if (indexed) {
++    d->index_buffer = Keep(index_buffer, keepable);
++    d->index_type = index_buffer_type;
++  }
++  d->element_count = element_count;
++  d->instance_count = instance_count;
++  if (indirect) {
++    d->indirect = Keep(indirect, keepable);
++  }
++  d->stencil_reference = stencil_reference;
++  if (!mcsm_viewports_.empty()) {
++    d->viewports = mcsm_viewports_;
++    d->scissors = mcsm_scissors_;
++  } else {
++    d->scissor = scissor;
++    d->viewport = viewport;
++  }
++  d->keepable = keepable;
++  recording_->draws.push_back(std::move(d));
++}
++
++bool RenderPass::ReplayOne(const KeptDraw& d) {
++  if (!d.keepable || !d.pipeline) {
++    return false;
++  }
++  // Every place resolves before anything is sent, so a failed draw leaves
++  // the encoder's draw state empty.
++  bool ok = true;
++  for (const auto& b : d.bindings) {
++    if (b.buffer.place >= 0) {
++      Resolve(b.buffer, ok);
++    }
++  }
++  for (const auto& v : d.vertex_buffers) {
++    Resolve(v, ok);
++  }
++  Resolve(d.index_buffer, ok);
++  Resolve(d.indirect, ok);
++  if (!ok) {
++    return false;
++  }
++  const auto backend = GetContext()->GetBackendType();
++  const bool vulkan = backend == impeller::Context::BackendType::kVulkan;
++  render_pass_->SetPipeline(impeller::PipelineRef(d.pipeline));
++  for (const auto& b : d.bindings) {
++    switch (b.kind) {
++      case KeptKind::kUniform: {
++        auto view = Resolve(b.buffer, ok);
++        if (retained_bindings_) {
++          render_pass_->BindResource(b.stage,
++                                     impeller::DescriptorType::kUniformBuffer,
++                                     b.uniform_slot, b.metadata, view);
++        } else if (vulkan) {
++          render_pass_->BindResource(b.stage,
++                                     impeller::DescriptorType::kUniformBuffer,
++                                     b.uniform_slot, nullptr, view);
++        } else {
++          render_pass_->BindDynamicResource(
++              b.stage, impeller::DescriptorType::kUniformBuffer,
++              b.uniform_slot,
++              std::make_unique<impeller::ShaderMetadata>(*b.metadata), view);
++        }
++        break;
++      }
++      case KeptKind::kTexture:
++        if (retained_bindings_) {
++          render_pass_->BindResource(
++              b.stage, impeller::DescriptorType::kSampledImage, b.image_slot,
++              b.metadata, b.texture, b.sampler);
++        } else if (vulkan) {
++          render_pass_->BindResource(b.stage,
++                                     impeller::DescriptorType::kSampledImage,
++                                     b.image_slot, nullptr, b.texture,
++                                     b.sampler);
++        } else {
++          render_pass_->BindDynamicResource(
++              b.stage, impeller::DescriptorType::kSampledImage, b.image_slot,
++              std::make_unique<impeller::ShaderMetadata>(*b.metadata),
++              b.texture, b.sampler);
++        }
++        break;
++      case KeptKind::kStorage:
++        render_pass_->BindResource(b.stage,
++                                   impeller::DescriptorType::kStorageBuffer,
++                                   b.uniform_slot, &kNoMetadata,
++                                   Resolve(b.buffer, ok));
++        break;
++      case KeptKind::kTexel:
++        render_pass_->McsmBindTexelBuffer(
++            b.stage,
++            {.metal_texture = b.mcsm_slot.ext_res_0,
++             .metal_atomic_buffer = b.mcsm_slot.ext_res_1,
++             .binding = b.mcsm_slot.binding,
++             .storage = b.mcsm_slot.storage},
++            Resolve(b.buffer, ok), b.format);
++        break;
++      case KeptKind::kSeparateTexture:
++        render_pass_->McsmBindSeparateTexture(b.stage, b.mcsm_slot.ext_res_0,
++                                              b.mcsm_slot.binding, b.texture);
++        break;
++      case KeptKind::kSeparateSampler:
++        render_pass_->McsmBindSeparateSampler(b.stage, b.mcsm_slot.ext_res_0,
++                                              b.mcsm_slot.binding, b.sampler);
++        break;
++    }
++  }
++  std::array<impeller::BufferView, kMaxVertexBufferSlots> vb;
++  const size_t vb_count =
++      std::min(d.vertex_buffers.size(), size_t{kMaxVertexBufferSlots});
++  for (size_t k = 0; k < vb_count; k++) {
++    vb[k] = Resolve(d.vertex_buffers[k], ok);
++  }
++  render_pass_->SetVertexBuffer(vb.data(), vb_count);
++  render_pass_->SetIndexBuffer(Resolve(d.index_buffer, ok), d.index_type);
++  render_pass_->SetElementCount(d.element_count);
++  render_pass_->SetInstanceCount(d.instance_count);
++  render_pass_->SetStencilReference(d.stencil_reference);
++  // A draw recorded without a viewport or a scissor had the whole target.
++  if (!d.viewports.empty()) {
++    if (!render_pass_->McsmSetViewports(d.viewports.data(), d.scissors.data(),
++                                        d.viewports.size())) {
++      return false;
++    }
++  } else {
++    const auto size = render_pass_->GetRenderTargetSize();
++    render_pass_->SetViewport(d.viewport.value_or(
++        impeller::Viewport{.rect = impeller::Rect::MakeSize(size)}));
++    render_pass_->SetScissor(
++        d.scissor.value_or(impeller::IRect32::MakeSize(size)));
++  }
++  if (d.indirect) {
++    render_pass_->McsmSetIndirect(Resolve(d.indirect, ok));
++  }
++  return render_pass_->Draw().ok();
++}
++
++void RenderPass::AfterReplay() {
++  // The encoder no longer holds what this pass's own draws sent: the next
++  // draw sends every binding and vertex buffer again, with its viewport.
++  vertex_buffer_writers_.fill(nullptr);
++  fragment_buffer_writers_.fill(nullptr);
++  vertex_texture_writers_.fill(nullptr);
++  fragment_texture_writers_.fill(nullptr);
++  for (auto* map : {&vertex_uniform_bindings, &fragment_uniform_bindings}) {
++    for (auto& [_, buffer] : *map) {
++      buffer.dirty = true;
++    }
++  }
++  for (auto* map : {&vertex_texture_bindings, &fragment_texture_bindings}) {
++    for (auto& [_, entry] : *map) {
++      entry.dirty = true;
++    }
++  }
++  vertex_buffer_dirty.fill(true);
++  for (auto& entry : mcsm_storage_bindings_) {
++    entry.dirty = true;
++  }
++  for (auto& entry : mcsm_bindings_) {
++    entry.dirty = true;
++  }
++  // McsmEndViewports sets the whole target again when the array was sent.
++  mcsm_viewports_sent_ = mcsm_viewports_.empty();
++}
++
++bool RenderPass::Replay(const DrawList& list,
++                        const int32_t* indices,
++                        size_t count) {
++  if (ended_ && *ended_) {
++    return false;  // mcsm7
++  }
++  bool ok = true;
++  for (size_t n = 0; n < count; n++) {
++    const int32_t i = indices[n];
++    if (i < 0 || static_cast<size_t>(i) >= list.draws.size()) {
++      ok = false;
++      continue;
++    }
++    ok = ReplayOne(*list.draws[i]) && ok;
++  }
++  AfterReplay();
++  return ok;
++}
++
++size_t RenderPass::ReplayRange(const DrawList& list,
++                               size_t first,
++                               size_t count) {
++  if ((ended_ && *ended_) || first > list.draws.size()) {
++    return 0;
++  }
++  count = std::min(count, list.draws.size() - first);
++  const bool append = recording_ && recording_.get() != &list;
++  size_t sent = 0;
++  for (; sent < count; sent++) {
++    const auto& draw = list.draws[first + sent];
++    if (!ReplayOne(*draw)) {
++      break;
++    }
++    if (append) {
++      recording_->draws.push_back(draw);
++    }
++  }
++  AfterReplay();
++  return sent;
++}
++
++}  // namespace gpu
++}  // namespace flutter
++
++//----------------------------------------------------------------------------
++/// Exports
++///
++
++int InternalFlutterGpu_RenderPass_PrismarineReplayRange(
++    flutter::gpu::RenderPass* wrapper,
++    flutter::gpu::DrawList* list,
++    int first,
++    int count) {
++  if (first < 0 || count < 0) {
++    return 0;
++  }
++  return static_cast<int>(wrapper->ReplayRange(
++      *list, static_cast<size_t>(first), static_cast<size_t>(count)));
++}
++
++void InternalFlutterGpu_RenderPass_PrismarineSetFrameTable(
++    flutter::gpu::RenderPass* wrapper,
++    const uint64_t* buffers,
++    int count) {
++  auto& table = wrapper->FrameTable();
++  table.clear();
++  for (int i = 0; i < count; i++) {
++    auto* buffer = reinterpret_cast<flutter::gpu::DeviceBuffer*>(buffers[i]);
++    table.push_back(buffer ? buffer->GetBuffer() : nullptr);
++  }
++}
++
++int InternalFlutterGpu_DrawList_PrismarineSame(flutter::gpu::DrawList* a,
++                                               int i,
++                                               flutter::gpu::DrawList* b,
++                                               int j) {
++  if (i < 0 || j < 0 || static_cast<size_t>(i) >= a->draws.size() ||
++      static_cast<size_t>(j) >= b->draws.size()) {
++    return -1;
++  }
++  return flutter::gpu::CompareKeptDraws(*a->draws[i], *b->draws[j]);
++}
+diff --git a/engine/src/flutter/lib/gpu/render_pass.cc b/engine/src/flutter/lib/gpu/render_pass.cc
+index bdc1d1a0866..2ae29517bd5 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.cc
++++ b/engine/src/flutter/lib/gpu/render_pass.cc
+@@ -775,205 +775,27 @@ bool RenderPass::Draw(size_t element_count,
+   }
+ 
+   // mcsm9: an indirect draw's counts come from its argument buffer.
++  // prismarine: a recording pass keeps the view for the draw's record.
+   const bool indirect = static_cast<bool>(mcsm_pending_indirect_);
++  impeller::BufferView indirect_view;
+   if (indirect) {
++    if (recording_) {
++      indirect_view = mcsm_pending_indirect_;
++    }
+     render_pass_->McsmSetIndirect(std::move(mcsm_pending_indirect_));
+     mcsm_pending_indirect_ = {};
+   }
+ 
+   bool result = render_pass_->Draw().ok();
+ 
+-  if (recording_ && result && !indirect) {
+-    Record(GetCachedPipeline(), element_count, instance_count, indexed);
++  if (recording_ && result) {
++    Record(GetCachedPipeline(), element_count, instance_count, indexed,
++           indirect_view);
+   }
+ 
+   return result;
+ }
+ 
+-void RenderPass::Record(
+-    const std::shared_ptr<impeller::Pipeline<impeller::PipelineDescriptor>>&
+-        pipeline,
+-    size_t element_count,
+-    size_t instance_count,
+-    bool indexed) {
+-  DrawList::Draw d;
+-  d.render_pipeline = render_pipeline_;
+-  d.pipeline = pipeline;
+-  auto add_buffers = [&](impeller::ShaderStage stage,
+-                         const BufferUniformMap& map) {
+-    for (const auto& [_, buffer] : map) {
+-      d.buffers.push_back({stage, buffer.slot, buffer.view.GetMetadata(),
+-                           buffer.view.resource});
+-    }
+-  };
+-  auto add_textures = [&](impeller::ShaderStage stage,
+-                          const TextureUniformMap& map) {
+-    for (const auto& [_, entry] : map) {
+-      const auto& t = entry.binding;
+-      d.textures.push_back({stage, t.slot, t.texture.GetMetadata(),
+-                            t.texture.resource, t.sampler});
+-    }
+-  };
+-  add_buffers(impeller::ShaderStage::kVertex, vertex_uniform_bindings);
+-  add_textures(impeller::ShaderStage::kVertex, vertex_texture_bindings);
+-  add_buffers(impeller::ShaderStage::kFragment, fragment_uniform_bindings);
+-  add_textures(impeller::ShaderStage::kFragment, fragment_texture_bindings);
+-  d.vertex_buffers.assign(vertex_buffers.begin(),
+-                          vertex_buffers.begin() + vertex_buffer_count);
+-  if (indexed) {
+-    d.index_buffer = index_buffer;
+-    d.index_buffer_type = index_buffer_type;
+-  }
+-  d.element_count = element_count;
+-  d.instance_count = instance_count;
+-  d.stencil_reference = stencil_reference;
+-  d.scissor = scissor;
+-  d.viewport = viewport;
+-  recording_->draws.push_back(std::move(d));
+-}
+-
+-bool RenderPass::Replay(const DrawList& list,
+-                        const int32_t* indices,
+-                        size_t count) {
+-  if (ended_ && *ended_) {
+-    return false;  // mcsm7
+-  }
+-  McsmEndViewports();  // mcsm7: replays draw with one viewport
+-  bool ok = true;
+-  // mcsm7: on Metal the encoder keeps bindings between draws, so a replayed
+-  // draw sends only what differs from the draw replayed before it (in this
+-  // call; the encoder's state before it is unknown).
+-  struct LastBuffer {
+-    const void* buffer = nullptr;
+-    size_t offset = 0, length = 0;
+-  };
+-  struct LastTexture {
+-    const void* texture = nullptr;
+-    const void* sampler = nullptr;
+-  };
+-  std::array<LastBuffer, kTrackedIndices> last_buffers[2];
+-  std::array<LastTexture, kTrackedIndices> last_textures[2];
+-  std::array<LastBuffer, kMaxVertexBufferSlots> last_vertex;
+-  size_t last_vertex_count = static_cast<size_t>(-1);
+-  auto stage_index = [](impeller::ShaderStage stage) {
+-    return stage == impeller::ShaderStage::kVertex ? 0 : 1;
+-  };
+-  // mcsm8: Vulkan reads only the binding index (as SendAllBindings): no
+-  // metadata copy per binding per replayed draw.
+-  const bool vulkan = GetContext()->GetBackendType() ==
+-                      impeller::Context::BackendType::kVulkan;
+-  for (size_t n = 0; n < count; n++) {
+-    const int32_t i = indices[n];
+-    if (i < 0 || static_cast<size_t>(i) >= list.draws.size()) {
+-      ok = false;
+-      continue;
+-    }
+-    const DrawList::Draw& d = list.draws[i];
+-    render_pass_->SetPipeline(impeller::PipelineRef(d.pipeline));
+-    for (const auto& b : d.buffers) {
+-      if (retained_bindings_) {
+-        const size_t index = b.slot.ext_res_0;
+-        if (index < kTrackedIndices) {
+-          auto& last = last_buffers[stage_index(b.stage)][index];
+-          const LastBuffer now{b.view.GetBuffer(), b.view.GetRange().offset,
+-                               b.view.GetRange().length};
+-          if (last.buffer == now.buffer && last.offset == now.offset &&
+-              last.length == now.length) {
+-            continue;
+-          }
+-          last = now;
+-        }
+-        render_pass_->BindResource(b.stage,
+-                                   impeller::DescriptorType::kUniformBuffer,
+-                                   b.slot, b.metadata, b.view);
+-      } else if (vulkan) {
+-        render_pass_->BindResource(b.stage,
+-                                   impeller::DescriptorType::kUniformBuffer,
+-                                   b.slot, nullptr, b.view);
+-      } else {
+-        render_pass_->BindDynamicResource(
+-            b.stage, impeller::DescriptorType::kUniformBuffer, b.slot,
+-            std::make_unique<impeller::ShaderMetadata>(*b.metadata), b.view);
+-      }
+-    }
+-    for (const auto& t : d.textures) {
+-      if (retained_bindings_) {
+-        const size_t index = t.slot.texture_index;
+-        if (index < kTrackedIndices) {
+-          auto& last = last_textures[stage_index(t.stage)][index];
+-          const LastTexture now{t.texture.get(), t.sampler.operator->()};
+-          if (last.texture == now.texture && last.sampler == now.sampler) {
+-            continue;
+-          }
+-          last = now;
+-        }
+-        render_pass_->BindResource(t.stage,
+-                                   impeller::DescriptorType::kSampledImage,
+-                                   t.slot, t.metadata, t.texture, t.sampler);
+-      } else if (vulkan) {
+-        render_pass_->BindResource(t.stage,
+-                                   impeller::DescriptorType::kSampledImage,
+-                                   t.slot, nullptr, t.texture, t.sampler);
+-      } else {
+-        render_pass_->BindDynamicResource(
+-            t.stage, impeller::DescriptorType::kSampledImage, t.slot,
+-            std::make_unique<impeller::ShaderMetadata>(*t.metadata), t.texture,
+-            t.sampler);
+-      }
+-    }
+-    // SetVertexBuffer takes a mutable array; the recorded views are copied.
+-    const size_t vb_count =
+-        std::min(d.vertex_buffers.size(), size_t{kMaxVertexBufferSlots});
+-    bool same_vertex = retained_bindings_ && vb_count == last_vertex_count;
+-    for (size_t k = 0; same_vertex && k < vb_count; k++) {
+-      const auto& v = d.vertex_buffers[k];
+-      same_vertex = last_vertex[k].buffer == v.GetBuffer() &&
+-                    last_vertex[k].offset == v.GetRange().offset &&
+-                    last_vertex[k].length == v.GetRange().length;
+-    }
+-    if (!same_vertex) {
+-      std::array<impeller::BufferView, kMaxVertexBufferSlots> vb;
+-      std::copy_n(d.vertex_buffers.begin(), vb_count, vb.begin());
+-      render_pass_->SetVertexBuffer(vb.data(), vb_count);
+-      last_vertex_count = vb_count;
+-      for (size_t k = 0; k < vb_count; k++) {
+-        const auto& v = d.vertex_buffers[k];
+-        last_vertex[k] = {v.GetBuffer(), v.GetRange().offset,
+-                          v.GetRange().length};
+-      }
+-    }
+-    render_pass_->SetIndexBuffer(d.index_buffer, d.index_buffer_type);
+-    render_pass_->SetElementCount(d.element_count);
+-    render_pass_->SetInstanceCount(d.instance_count);
+-    render_pass_->SetStencilReference(d.stencil_reference);
+-    if (d.viewport.has_value()) {
+-      render_pass_->SetViewport(d.viewport.value());
+-    }
+-    if (d.scissor.has_value()) {
+-      render_pass_->SetScissor(d.scissor.value());
+-    }
+-    ok = render_pass_->Draw().ok() && ok;
+-  }
+-  // The encoder no longer holds what this pass's own draws sent: the next
+-  // draw sends every binding and vertex buffer again.
+-  vertex_buffer_writers_.fill(nullptr);
+-  fragment_buffer_writers_.fill(nullptr);
+-  vertex_texture_writers_.fill(nullptr);
+-  fragment_texture_writers_.fill(nullptr);
+-  for (auto* map : {&vertex_uniform_bindings, &fragment_uniform_bindings}) {
+-    for (auto& [_, buffer] : *map) {
+-      buffer.dirty = true;
+-    }
+-  }
+-  for (auto* map : {&vertex_texture_bindings, &fragment_texture_bindings}) {
+-    for (auto& [_, entry] : *map) {
+-      entry.dirty = true;
+-    }
+-  }
+-  vertex_buffer_dirty.fill(true);
+-  return ok;
+-}
+-
+ void RenderPass::SendAllBindings() {
+   // mcsm8: Vulkan reads only the binding index (RenderPassVK ignores the
+   // metadata), so there is no metadata copy per binding per draw.
+diff --git a/engine/src/flutter/lib/gpu/render_pass.h b/engine/src/flutter/lib/gpu/render_pass.h
+index d146eaa796c..866acec5d59 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.h
++++ b/engine/src/flutter/lib/gpu/render_pass.h
+@@ -13,6 +13,7 @@
+ #include <vector>
+ #include "flutter/lib/gpu/command_buffer.h"
+ #include "flutter/lib/gpu/export.h"
++#include "flutter/lib/gpu/kept_draw.h"
+ #include "flutter/lib/ui/dart_wrapper.h"
+ #include "fml/memory/ref_ptr.h"
+ #include "impeller/core/formats.h"
+@@ -67,49 +68,19 @@ class McsmSmallMap {
+   std::vector<Entry> entries_;
+ };
+ 
+-/// mcsm6 (patch 0008): draws recorded from a RenderPass, everything its Draw
+-/// sent to the encoder, to be sent again by RenderPass::Replay in later
+-/// passes with the same targets' formats (retained command encoding: the
+-/// caller re-records a draw when anything it holds changes; buffer contents
+-/// may change freely, the buffers themselves are kept alive here).
++/// mcsm6 (patch 0008): draws recorded from a RenderPass, to be sent again by
++/// RenderPass::Replay in later passes with the same targets' formats.
++/// prismarine: each draw is a KeptDraw with every binding of every kind,
++/// shared by the lists that hold it.
+ class DrawList : public RefCountedDartWrappable<DrawList> {
+   DEFINE_WRAPPERTYPEINFO();
+   FML_FRIEND_MAKE_REF_COUNTED(DrawList);
+ 
+  public:
+-  struct BufferBinding {
+-    impeller::ShaderStage stage;
+-    impeller::ShaderUniformSlot slot;
+-    const impeller::ShaderMetadata* metadata;
+-    impeller::BufferView view;
+-  };
+-  struct TextureBinding {
+-    impeller::ShaderStage stage;
+-    impeller::SampledImageSlot slot;
+-    const impeller::ShaderMetadata* metadata;
+-    std::shared_ptr<const impeller::Texture> texture;
+-    impeller::raw_ptr<const impeller::Sampler> sampler;
+-  };
+-  struct Draw {
+-    // Keeps the shaders, and so the bindings' metadata, alive.
+-    fml::RefPtr<RenderPipeline> render_pipeline;
+-    std::shared_ptr<impeller::Pipeline<impeller::PipelineDescriptor>> pipeline;
+-    std::vector<BufferBinding> buffers;
+-    std::vector<TextureBinding> textures;
+-    std::vector<impeller::BufferView> vertex_buffers;
+-    impeller::BufferView index_buffer;
+-    impeller::IndexType index_buffer_type = impeller::IndexType::kNone;
+-    size_t element_count = 0;
+-    size_t instance_count = 0;
+-    uint32_t stencil_reference = 0;
+-    std::optional<impeller::IRect32> scissor;
+-    std::optional<impeller::Viewport> viewport;
+-  };
+-
+   DrawList();
+   ~DrawList() override;
+ 
+-  std::vector<Draw> draws;
++  std::vector<std::shared_ptr<const KeptDraw>> draws;
+ };
+ 
+ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+@@ -251,6 +222,18 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+   /// with its next draw.
+   bool Replay(const DrawList& list, const int32_t* indices, size_t count);
+ 
++  /// prismarine: sends draws [first] to [first] + [count] - 1 of [list] as
++  /// Replay does and appends them to the list that this pass records into.
++  /// Returns the number of draws sent before one failed.
++  size_t ReplayRange(const DrawList& list, size_t first, size_t count);
++
++  /// prismarine: the buffers of this frame that take turns, in the order
++  /// that the app keeps from frame to frame. A kept draw refers to them by
++  /// place.
++  std::vector<std::shared_ptr<const impeller::DeviceBuffer>>& FrameTable() {
++    return frame_table_;
++  }
++
+  private:
+   // mcsm7: the current pipeline state and targets as a key, rebuilt when
+   // the state version moves (the pipelines themselves are cached on each
+@@ -363,7 +346,15 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+           pipeline,
+       size_t element_count,
+       size_t instance_count,
+-      bool indexed);
++      bool indexed,
++      const impeller::BufferView& indirect);
++
++  // prismarine: kept draws (kept_draws.cc).
++  std::vector<std::shared_ptr<const impeller::DeviceBuffer>> frame_table_;
++  KeptBuffer Keep(const impeller::BufferView& view, bool& keepable) const;
++  impeller::BufferView Resolve(const KeptBuffer& kept, bool& ok) const;
++  bool ReplayOne(const KeptDraw& draw);
++  void AfterReplay();
+ 
+   /// Lookup an Impeller pipeline by building a descriptor based on the current
+   /// command state.
+@@ -614,6 +605,33 @@ FLUTTER_GPU_EXPORT
+ extern void InternalFlutterGpu_RenderPass_EndRecording(
+     flutter::gpu::RenderPass* wrapper);
+ 
++/// prismarine: sends draws [first] to [first] + [count] - 1 of [list]
++/// again and appends them to the pass's recording list. Returns the number
++/// sent before one failed.
++FLUTTER_GPU_EXPORT
++extern int InternalFlutterGpu_RenderPass_PrismarineReplayRange(
++    flutter::gpu::RenderPass* wrapper,
++    flutter::gpu::DrawList* list,
++    int first,
++    int count);
++
++/// prismarine: the buffers of this frame that take turns, as pointers to
++/// Flutter GPU DeviceBuffers in an order that the app keeps.
++FLUTTER_GPU_EXPORT
++extern void InternalFlutterGpu_RenderPass_PrismarineSetFrameTable(
++    flutter::gpu::RenderPass* wrapper,
++    const uint64_t* buffers,
++    int count);
++
++/// prismarine: 0 when draw [i] of [a] sends what draw [j] of [b] sends,
++/// else the first part that differs (CompareKeptDraws), -1 for an index out
++/// of range.
++FLUTTER_GPU_EXPORT
++extern int InternalFlutterGpu_DrawList_PrismarineSame(flutter::gpu::DrawList* a,
++                                                      int i,
++                                                      flutter::gpu::DrawList* b,
++                                                      int j);
++
+ FLUTTER_GPU_EXPORT
+ extern bool InternalFlutterGpu_RenderPass_Replay(
+     flutter::gpu::RenderPass* wrapper,
+-- 
+2.54.0 (Apple Git-157)
+

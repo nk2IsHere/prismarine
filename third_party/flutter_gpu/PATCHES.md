@@ -192,3 +192,15 @@ holds the list and throws otherwise.
   context that made it for these writes. A discrete GPU reads a device-private buffer from its own memory. A
   host-visible buffer that does not fit the small window of host-visible device memory, 256 MB without resizable
   BAR, is read across the bus in each frame.
+
+## G21: kept draws
+
+- `kept_draws.dart` has `_prismarineEngineKeptDraws`, true when the process exports
+  `InternalFlutterGpu_RenderPass_PrismarineReplayRange` of engine patch 0043, and `prismarineKeptDrawsSupported`,
+  true when the backend also has feature bit 262144, Metal or Vulkan.
+- `DrawRecords` is a list of records of draws that the engine keeps. A render pass appends each draw that it sends to
+  the list of `record` until `stopRecording`. `replay` sends a range of records again and appends them to the list
+  that the pass records into, and `same` compares two records by part.
+- `setFrameTable` gives a pass the buffers of the frame that take turns, as native pointers in a typed list. A record
+  keeps such a buffer as its place in the list and a replay binds the buffer at that place in its own pass's list.
+- Every call but the making of a list is a leaf call.
