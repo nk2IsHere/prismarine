@@ -96,7 +96,7 @@ open `prismarine_archive` archive, a compressed pool read and inflated on a work
 | `PRISMARINE_RENDER_TRACE` | `1` logs each draw as it is recorded. |
 | `PRISMARINE_RENDER_PASS_LOG` | A file that receives the last frame's GPU work, an encoder a line. |
 | `PRISMARINE_FRAME_LOG` | Set, logs what each run did for the first time. |
-| `PRISMARINE_KEPT_DRAWS` | `off` records every draw. `check` records every draw, compares each draw that would have been sent from its record with that record and logs the first difference of a pass. `log` logs the counts of kept draws every 600 runs. Kept draws are on by default. |
+| `PRISMARINE_KEPT_DRAWS` | `off` records every draw. `check` records every draw, compares each draw that would have been sent from its record with that record and logs the first difference of a pass. `log` logs the counts of kept draws every 240 runs. Kept draws are on by default. |
 
 Each variable also reads its `MCSM_` form, such as `MCSM_PULLED_STATS`, when the `PRISMARINE_` form is not set.
 

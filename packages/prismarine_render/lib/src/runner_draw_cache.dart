@@ -29,10 +29,11 @@ final class _DrawCache {
   /// (runner_pulled_binds.dart).
   _PulledInputs? pulledVertex, pulledPixel;
 
-  /// The record of the draw in its pass and of the bucket that the draw is
-  /// the first of (runner_kept_draws.dart).
+  /// The records of the draw in its passes and of the bucket that the draw
+  /// is the first of (runner_kept_draws.dart).
   // alloc: with the draw's cache, on its first run
-  final kept = _KeptEntry();
+  final kept = List<_KeptEntry?>.filled(_entriesPerDraw, null);
+  int keptCount = 0;
   // alloc: with the draw's cache, on its first run
   final bucketKept = _KeptEntry();
 }
