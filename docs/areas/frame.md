@@ -35,8 +35,8 @@ Dart heap, where the reader reads them in place. The store frees a block once bo
 
 The writer hashes a role's bytes and the other blocks of a plan to tell whether they changed. A builder that knows a
 block holds what its last plan gave marks it with `FrameSlots.markSteady`. The plan lists them in `steadyBlocks` and the writer sends a marked
-block by id without reading it when the message before carried it and the plan written before was the builder's frame
-before (`FramePlan.steadyFrame`). A mark counts only after a published frame. A wrong mark leaves the reader with stale
+block by id without reading it when the message before carried it, or referred to a kept draw or dispatch that binds
+it while it was marked, and the plan written before was the builder's frame before (`FramePlan.steadyFrame`). A mark counts only after a published frame. A wrong mark leaves the reader with stale
 bytes, so mark only bytes that nothing wrote since the last frame. A builder that knows it wrote a block since its last
 plan, or made it new, such as a skinning batch's sources grown into a new view, marks it with
 `FrameSlots.markRewritten`, and the writer copies a marked block without hashing it. A wrong mark of this kind only
