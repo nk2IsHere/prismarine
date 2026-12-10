@@ -568,7 +568,7 @@ class FrameRunner {
     if (r.colors.isEmpty && d == null) return;
     // The rows and culling of a pulled pass go before the pass begins.
     final prepared = pulled?.pulls(r.name) ?? false
-        ? _pulledPrepare(cb, r.name, r.allDraws, host, r.rows)
+        ? _pulledPrepare(cb, r, host)
         : null;
     if (onProgram case final use?) _usePrograms(use, r, prepared);
     if (r.allDraws.length == 1) _stencilDraw(cb, r.allDraws[0], host);

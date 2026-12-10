@@ -28,6 +28,19 @@ final class _KeptRows {
   int instanceCount = 0;
   Uint8List? camera;
 
+  /// Whether the pass kept the plan's order from a blended draw on.
+  bool ordered = false;
+
+  /// The blocks bound by role that the instance rows and the material rows
+  /// hold, with their places and lengths. Their bytes are read again each
+  /// frame.
+  final _instanceRoleAt = KeptList<int>(),
+      _instanceRoleLength = KeptList<int>();
+  final _materialRoleAt = KeptList<int>(),
+      _materialRoleLength = KeptList<int>();
+  final _instanceRoles = KeptList<Uint8List>(),
+      _materialRoles = KeptList<Uint8List>();
+
   // alloc-cold: the rows of a pulled pass changed.
   /// Takes the state of [f] after the rows of [plans] were added.
   _KeptRows take(
@@ -77,7 +90,61 @@ final class _KeptRows {
       ..addAll(f.indexCounts);
     this.instanceCount = instanceCount;
     this.camera = camera;
+    ordered = f.ordered;
+    _copyRoles(
+      f.instanceRoleAt,
+      f.instanceRoles,
+      _instanceRoleAt,
+      _instanceRoles,
+      _instanceRoleLength,
+    );
+    _copyRoles(
+      f.materialRoleAt,
+      f.materialRoles,
+      _materialRoleAt,
+      _materialRoles,
+      _materialRoleLength,
+    );
     return this;
+  }
+
+  static void _copyRoles(
+    List<int> at,
+    List<Uint8List> roles,
+    List<int> atInto,
+    List<Uint8List> rolesInto,
+    List<int> lengthsInto,
+  ) {
+    atInto
+      ..clear()
+      ..addAll(at);
+    rolesInto
+      ..clear()
+      ..addAll(roles);
+    lengthsInto.clear();
+    for (var k = 0; k < roles.length; k++) {
+      lengthsInto.add(roles[k].length);
+    }
+  }
+
+  /// Whether the blocks bound by role in the rows have the lengths that they
+  /// had when the rows were taken, with their bytes of this frame in
+  /// [frameBlocks].
+  bool rolesHold(Map<Uint8List, Uint8List> frameBlocks) =>
+      _sameLengths(_instanceRoles, _instanceRoleLength, frameBlocks) &&
+      _sameLengths(_materialRoles, _materialRoleLength, frameBlocks);
+
+  static bool _sameLengths(
+    List<Uint8List> roles,
+    List<int> lengths,
+    Map<Uint8List, Uint8List> frameBlocks,
+  ) {
+    for (var k = 0; k < roles.length; k++) {
+      if ((frameBlocks[roles[k]] ?? roles[k]).length != lengths[k]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   static void _copy(_Bytes to, _Bytes from) {
@@ -104,6 +171,24 @@ final class _KeptRows {
     if (_boxes.length > 0) f.boxes.add(_boxes.bytes, _boxes.length);
     f.materials.add(_materials.bytes, _materials.length);
     f.materialAt.addAll(_materialAt);
+    // The bytes of this frame of the blocks bound by role, at the places of
+    // the rows that the adds put them in.
+    final offsets = f.offsets;
+    for (var k = 0; k < _instanceRoles.length && offsets != null; k++) {
+      final role = _instanceRoles[k];
+      _putInstanceRole(
+        f.instances.bytes,
+        _instanceRoleAt[k],
+        frameBlocks[role] ?? role,
+        offsets,
+      );
+    }
+    for (var k = 0; k < _materialRoles.length; k++) {
+      final role = _materialRoles[k];
+      final bytes = frameBlocks[role] ?? role;
+      final at = _materialRoleAt[k];
+      f.materials.bytes.setRange(at, at + bytes.length, bytes);
+    }
     for (var k = 0; k < _objectSources.length; k++) {
       final source = _objectSources[k];
       final ob = source.isEmpty ? frameBlocks[source] ?? source : source;
@@ -126,5 +211,63 @@ final class _KeptRows {
     restAfterInto.addAll(_restAfter);
     whyInto.addAll(_why);
     indexCountsInto.addAll(_indexCounts);
+  }
+}
+
+/// The whole prepare of a pulled pass kept from frame to frame
+/// ([_PulledFrame.whole]).
+extension _RunnerPulledWhole on FrameRunner {
+  /// Puts the prepare [whole] into [f] with this frame's bytes of its roles.
+  void _restoreWhole(_PulledFrame f, _KeptRows whole) {
+    whole.restore(
+      pulled!.layout.objectRow,
+      f,
+      f.buckets,
+      f.rest,
+      f.restAfter,
+      f.why,
+      f.indexCounts,
+      _frameBlocks,
+    );
+    final camera = whole.camera;
+    f
+      ..instanceCount = whole.instanceCount
+      ..cameraSource = camera
+      ..camera = camera == null ? null : _frameBlocks[camera] ?? camera
+      ..ordered = whole.ordered;
+  }
+
+  /// Takes the prepare of [plan] that the adds of this frame made in [f] as
+  /// its whole prepare when the last frame prepared the same pass at the
+  /// same version, rows and pulled forms. A pass prepared once is not taken.
+  void _keepWhole(_PulledFrame f, RenderPassPlan plan, RowSet? rows) {
+    final forms = _pulledFormsEpoch;
+    if (identical(f.addedPass, plan) &&
+        f.addedVersion == plan.version &&
+        identical(f.addedRows, rows) &&
+        f.addedForms == forms) {
+      f
+        ..whole = f.wholeStore.take(
+          f,
+          const <DrawPlan>[],
+          f.buckets,
+          f.rest,
+          f.restAfter,
+          f.why,
+          f.instanceCount,
+          f.cameraSource,
+        )
+        ..wholePass = plan
+        ..wholeVersion = plan.version
+        ..wholeRows = rows
+        ..wholeForms = forms;
+    } else {
+      f.whole = null;
+    }
+    f
+      ..addedPass = plan
+      ..addedVersion = plan.version
+      ..addedRows = rows
+      ..addedForms = forms;
   }
 }

@@ -21,6 +21,22 @@ class _PulledFrame {
   /// The storage of [kept], filled again when the rows change, also while
   /// [kept] is null.
   final keptStore = _KeptRows();
+
+  /// The blocks bound by role that this frame's adds put in the instance
+  /// and material rows, with the places they went to.
+  final instanceRoleAt = KeptList<int>(), materialRoleAt = KeptList<int>();
+  final instanceRoles = KeptList<Uint8List>(),
+      materialRoles = KeptList<Uint8List>();
+
+  /// The whole prepare of [wholePass] at its version, rows and pulled forms,
+  /// taken on the second frame in a row that prepares the same pass. Null
+  /// while there is none. A frame of the same pass restores it with the
+  /// bytes of this frame's roles and adds no draw.
+  _KeptRows? whole;
+  final wholeStore = _KeptRows();
+  RenderPassPlan? wholePass, addedPass;
+  RowSet? wholeRows, addedRows;
+  int wholeVersion = -1, addedVersion = -1, wholeForms = -1, addedForms = -1;
   final objectAt = KeptMap<Uint8List, int>.identity(),
       materialAt = KeptMap<Uint8List, int>.identity();
   final indexCounts = KeptList<int>();
@@ -64,6 +80,10 @@ class _PulledFrame {
   var words = Uint32List(0);
   var wordBytes = Uint8List(0);
 }
+
+/// Counts the pulled forms made and the cooked scenes let go. A prepare kept
+/// whole holds while it is the same.
+int _pulledFormsEpoch = 0;
 
 /// Six planes that keep every cluster: no normal, a far-off distance.
 final _keepAllPlanes = Float32List(24)
@@ -276,6 +296,7 @@ extension _RunnerPulled on FrameRunner {
   // alloc-cold: a draw's first pulled form.
   _PulledDraw _makePulled(DrawPlan d) {
     _pulledStats.made++;
+    _pulledFormsEpoch++;
     final p = pulled!;
     final layout = p.layout, instanceRow = layout.instanceRow;
     final g = d.geometry;
@@ -486,14 +507,12 @@ extension _RunnerPulled on FrameRunner {
   /// plan. Returns null when no draw is pulled.
   _PulledPrepared? _pulledPrepare(
     gpu.CommandBuffer cb,
-    String pass,
-    List<DrawPlan> draws,
+    RenderPassPlan plan,
     UniformRing host,
-    RowSet? rows,
   ) {
     final at = _clock.elapsedMicroseconds;
     try {
-      return _pulledPrepareTimed(cb, pass, draws, host, rows);
+      return _pulledPrepareTimed(cb, plan, host);
     } finally {
       _pulledStats.add(_clock.elapsedMicroseconds - at, warn);
     }
@@ -501,11 +520,10 @@ extension _RunnerPulled on FrameRunner {
 
   _PulledPrepared? _pulledPrepareTimed(
     gpu.CommandBuffer cb,
-    String pass,
-    List<DrawPlan> draws,
+    RenderPassPlan plan,
     UniformRing host,
-    RowSet? rows,
   ) {
+    final pass = plan.name, draws = plan.allDraws, rows = plan.rows;
     // A pass whose rows carry bounds is culled per cascade
     // (runner_cascades.dart). Its rows come first in [draws].
     final bounds = rows?.bounds;
@@ -530,51 +548,68 @@ extension _RunnerPulled on FrameRunner {
     f.materialAt.clear();
     f.objectSources.clear();
     final indexCounts = f.indexCounts..clear();
+    f.instanceRoleAt.clear();
+    f.instanceRoles.clear();
+    f.materialRoleAt.clear();
+    f.materialRoles.clear();
     f
       ..keepable = true
       ..instanceCount = 0
       ..camera = null
       ..cameraSource = null;
 
-    // The part of the rows as the last frame made it, while the rows of the
-    // reader are the same draws. Only the bytes of the objects are read
-    // again, since the block of a moving object is a role.
-    final kept = f.kept;
-    if (rows != null && kept != null && identical(kept.plans, rows.plans)) {
-      kept.restore(
-        pulled!.layout.objectRow,
-        f,
-        buckets,
-        rest,
-        restAfter,
-        why,
-        indexCounts,
-        _frameBlocks,
-      );
-      f
-        ..instanceCount = kept.instanceCount
-        ..camera = kept.camera == null
-            ? null
-            : _frameBlocks[kept.camera!] ?? kept.camera;
+    final whole = f.whole;
+    if (bounds == null &&
+        whole != null &&
+        identical(f.wholePass, plan) &&
+        f.wholeVersion == plan.version &&
+        identical(f.wholeRows, rows) &&
+        f.wholeForms == _pulledFormsEpoch &&
+        whole.rolesHold(_frameBlocks)) {
+      _restoreWhole(f, whole);
     } else {
-      for (var i = 0; i < rowCount; i++) {
+      // The part of the rows as the last frame made it, while the rows of the
+      // reader are the same draws. Only the bytes of the objects are read
+      // again, since the block of a moving object is a role.
+      final kept = f.kept;
+      if (rows != null && kept != null && identical(kept.plans, rows.plans)) {
+        kept.restore(
+          pulled!.layout.objectRow,
+          f,
+          buckets,
+          rest,
+          restAfter,
+          why,
+          indexCounts,
+          _frameBlocks,
+        );
+        f
+          ..instanceCount = kept.instanceCount
+          ..cameraSource = kept.camera
+          ..camera = kept.camera == null
+              ? null
+              : _frameBlocks[kept.camera!] ?? kept.camera;
+      } else {
+        for (var i = 0; i < rowCount; i++) {
+          _pulledAdd(f, draws, i, bounds, rowCount);
+        }
+        f.kept = rows != null && f.keepable
+            ? f.keptStore.take(
+                f,
+                rows.plans,
+                buckets,
+                rest,
+                restAfter,
+                why,
+                f.instanceCount,
+                f.cameraSource,
+              )
+            : null;
+      }
+      for (var i = rowCount; i < draws.length; i++) {
         _pulledAdd(f, draws, i, bounds, rowCount);
       }
-      f.kept = rows != null && f.keepable
-          ? f.keptStore.take(
-              f,
-              rows.plans,
-              buckets,
-              rest,
-              restAfter,
-              why,
-              f.instanceCount,
-              f.cameraSource,
-            )
-          : null;
-    }
-    for (var i = rowCount; i < draws.length; i++) {
-      _pulledAdd(f, draws, i, bounds, rowCount);
+      if (bounds == null) _keepWhole(f, plan, rows);
     }
     final instanceCount = f.instanceCount;
     final camera = f.camera;

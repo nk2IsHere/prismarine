@@ -124,6 +124,10 @@ extension _RunnerPulledAdd on FrameRunner {
     final had = f.materialAt[bytes];
     if (had != null) return had;
     final at = f.materials.length ~/ 4;
+    if (block.isEmpty) {
+      f.materialRoleAt.add(f.materials.length);
+      f.materialRoles.add(block);
+    }
     f.materials.add(bytes);
     return f.materialAt[bytes] = at;
   }
@@ -261,15 +265,9 @@ extension _RunnerPulledAdd on FrameRunner {
     final ib = blocks.instance;
     if (ib != null && ib.isEmpty) {
       if (i < rowCount) f.keepable = false;
-      final bytes = _frameBlocks[ib] ?? ib;
-      // All of the instance block but its texcoord transforms, which stay at
-      // identity in the cached row.
-      final uv = at0.uvFirst;
-      final past = at0.uvPast;
-      final end = at0.object;
-      f.instances.bytes
-        ..setRange(at, at + bytes.length.clamp(0, uv), bytes)
-        ..setRange(at + past, at + bytes.length.clamp(past, end), bytes, past);
+      f.instanceRoleAt.add(at);
+      f.instanceRoles.add(ib);
+      _putInstanceRole(f.instances.bytes, at, _frameBlocks[ib] ?? ib, at0);
     }
     final row = i < rowCount;
     final layerAt = f.materials.length ~/ 4;
@@ -296,6 +294,21 @@ extension _RunnerPulledAdd on FrameRunner {
     bucket.clusters += (c.batch!.indexCount + 191) ~/ 192;
     f.indexCounts.add(c.batch!.indexCount);
   }
+}
+
+/// Puts [bytes], an instance block bound by role, into the instance row at
+/// [at] of [rows]: all of it but its texcoord transforms, which stay at
+/// identity in the cached row.
+void _putInstanceRole(
+  Uint8List rows,
+  int at,
+  Uint8List bytes,
+  _InstanceOffsets o,
+) {
+  final uv = o.uvFirst, past = o.uvPast, end = o.object;
+  rows
+    ..setRange(at, at + bytes.length.clamp(0, uv), bytes)
+    ..setRange(at + past, at + bytes.length.clamp(past, end), bytes, past);
 }
 
 /// Whether [s] blends into any attachment, without a closure (every draw of
