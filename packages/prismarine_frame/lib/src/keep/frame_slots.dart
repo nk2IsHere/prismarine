@@ -383,6 +383,9 @@ final class BlockRing {
   int _at = 0;
   int _turned = -1;
 
+  /// The frame of the last write into the ring, -1 before the first.
+  int get turned => _turned;
+
   /// [bytes] in the ring for [frame]. A second change in the same frame
   /// writes the block of that frame again when [overwrite] (a role: only
   /// the last bytes count), else gives null (the caller keeps a block of
