@@ -188,10 +188,14 @@ cache's own pools once the cache and every such command buffer let it go. The ca
 in its last 4,096 passes, checked every 1,024 passes. The pools are the cache's, apart from those of the command
 buffers.
 
-A draw still builds the key of its writes and looks the set up, unless the draw before it in the pass had the same
-key. A record that keeps its set across frames, with the generation of the cache, would save the key and the lookup.
-It is left out until the measurements of step 3 show that the lookup matters. `PRISMARINE_VK_KEPT_SETS=0` turns the
-cache off for an A/B in one build. Impeller's own passes keep the sets of their command buffer.
+A draw that the pass records builds the key of its writes and looks the set up, unless the draw before it in the pass
+had the same key. A replayed draw does less. Its first replay makes the backend's record of the draw: the pipeline,
+the kept set with its dynamic offsets, the vertex and index buffers and the counts or the indirect arguments, with the
+objects that its bindings hold. The kept draw keeps that record for the buffers that its places held, up to four sets
+of them, one for each copy of the buffers that take turns. A later replay whose places hold the same buffers tracks
+the record once a pass and binds only the pipeline, the set and the buffers that the pass does not hold already. It
+builds no key and binds nothing one by one. `PRISMARINE_VK_KEPT_SETS=0` turns the cache and the records off for an
+A/B in one build. Impeller's own passes keep the sets of their command buffer.
 
 ### Metal
 

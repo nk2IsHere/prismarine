@@ -480,7 +480,11 @@ first release with the patch.
   set that no pass found in 4,096 passes is let go. Before, each draw allocated and wrote a set from its command
   buffer's pool unless the same pass had written the same set, and nearly every pulled bucket did so in every frame.
   `PRISMARINE_VK_KEPT_SETS=0` turns the cache off. Impeller's own passes keep the sets of their command buffer.
-  `RenderPassVK` does not bind an empty list of vertex buffers, which Vulkan refuses.
+  `RenderPassVK` does not bind an empty list of vertex buffers, which Vulkan refuses. The patch also adds draw records:
+  `McsmRecordNextDraw`, `McsmTakeDrawRecord` and `McsmDrawRecorded` of `impeller::RenderPass`. `RenderPassVK` records
+  the pipeline, the kept set with its offsets, the buffers and the counts of a draw with the objects that its bindings
+  hold. A kept draw of patch 0043 keeps such a record for each set of buffers that its places held, up to four, and a
+  replay with the same buffers draws from it without any binding.
 
 ## Checks of the current release
 
