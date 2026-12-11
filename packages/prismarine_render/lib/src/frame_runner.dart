@@ -147,6 +147,10 @@ class FrameRunner {
   /// with unsteady records.
   List<int> get lastKeptCounts => _kept.runCounts;
 
+  /// The draw objects that the last run drew for the first time.
+  int lastNewDraws = 0;
+  int _newDraws = 0;
+
   /// The uint textures that each pixel shader declares, by id. These are the
   /// stencil views that a one-draw pass may read (runner_stencil.dart).
   final _stencilReaders = <String, List<String>>{};
@@ -516,6 +520,8 @@ class FrameRunner {
       }
     }
     lastDraws = draws;
+    lastNewDraws = _newDraws;
+    _newDraws = 0;
     if (_kept.keeping) _keptLog();
     if (_uses case final u?) {
       u.ran(warn, record.elapsedMicroseconds);
@@ -600,7 +606,7 @@ class FrameRunner {
     final pass = cb.createRenderPass(_renderTarget(p, r, store));
     _warm.shape = p.shape;
     final state = _passState..reset();
-    final kept = _keptBegin(pass, p, prepared);
+    final kept = _keptBegin(pass, p, prepared, r.name);
     _renderDraws(pass, r, d, prepared, host, state, kept);
     if (kept != null) _keptEnd(pass, kept, host);
   }
@@ -922,6 +928,7 @@ class FrameRunner {
     // alloc: a draw's first run on this runner
     final made = _DrawCache(this);
     d.runnerState = made;
+    _newDraws++;
     return made;
   }
 

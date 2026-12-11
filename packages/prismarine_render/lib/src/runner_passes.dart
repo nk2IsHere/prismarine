@@ -90,7 +90,7 @@ extension _RunnerPasses on FrameRunner {
     if (r.size == null) _keptSize(r.buffer);
     // A plan buffer without a place in the frame table is another one in the
     // next run.
-    if (_kept.keeping && (_kept.tablePlanBuffers[r.buffer] ?? -1) < 0) {
+    if (_kept.recordingDraw && (_kept.tablePlanBuffers[r.buffer] ?? -1) < 0) {
       _kept.unsteady = true;
     }
     final views = _bufferViews[b] ?? _viewsOf(b);

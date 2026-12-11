@@ -36,12 +36,20 @@ final class _KeptState {
 
   /// The plan buffers with a place in the table.
   int tablePlaced = 0;
+
+  /// The records of each pass by its name, which a pass that the plan sends
+  /// anew under the same name and with the same formats takes over.
+  final byName = <String, _KeptPass>{};
   final stamps = Int64List(6)..fillRange(0, 6, -2);
   int stamp = 0;
 
   /// True when a draw being recorded bound something that changes from run
   /// to run.
   bool unsteady = false;
+
+  /// True while a draw is recorded. A draw without a record skips the
+  /// bookkeeping of its binds.
+  bool recordingDraw = false;
 
   /// The pass whose draws are being recorded.
   _KeptPass? recording;
@@ -82,7 +90,13 @@ final class _KeptState {
 /// sent from, and the list of this run.
 final class _KeptPass {
   // alloc-cold: a pass's first run with kept draws.
-  _KeptPass();
+  _KeptPass(this.shape);
+
+  /// The formats of the attachments that the records were made for.
+  final _PassShape? shape;
+
+  /// The run that last recorded into the pass.
+  int run = -1;
 
   var kept = gpu.DrawRecords(), next = gpu.DrawRecords();
 
@@ -250,16 +264,19 @@ extension _RunnerKeptDraws on FrameRunner {
     return at;
   }
 
-  /// Starts the records of [p] in [pass] for this run, with the pulled
-  /// buffers of [prepared]. Returns null when the pass keeps no records.
+  /// Starts the records of [p], the pass named [name], in [pass] for this run,
+  /// with the pulled buffers of [prepared]. Returns null when the pass keeps
+  /// no records, as a second pass of the run with the records of another.
   _KeptPass? _keptBegin(
     gpu.RenderPass pass,
     _PassCache p,
     _PulledPrepared? prepared,
+    String name,
   ) {
     if (!_kept.keeping) return null;
-    // alloc: a pass's first run with kept draws
-    final k = p.kept ??= _KeptPass();
+    final k = p.kept ??= _keptPassOf(p, name);
+    if (k.run == _runs) return null;
+    k.run = _runs;
     final t = _kept.table;
     if (prepared != null) {
       t
@@ -294,6 +311,19 @@ extension _RunnerKeptDraws on FrameRunner {
     return k;
   }
 
+  /// Returns the records of a pass named [name] that the last run recorded
+  /// with the formats of [p] and that this run has not, else new records.
+  /// The draws that the plan keeps then go on being sent again while it sends
+  /// their pass anew.
+  _KeptPass _keptPassOf(_PassCache p, String name) {
+    final had = _kept.byName[name];
+    if (had != null && had.run == _runs - 1 && had.shape == p.shape) {
+      return had;
+    }
+    // alloc: a pass's first run with kept draws or with other formats
+    return _kept.byName[name] = _KeptPass(p.shape);
+  }
+
   /// Returns true when the plan buffers that the records of [k] bind to their
   /// end have the sizes they had.
   bool _keptSizesHold(_KeptPass k) {
@@ -307,7 +337,7 @@ extension _RunnerKeptDraws on FrameRunner {
   /// end, which its records depend on.
   void _keptSize(String name) {
     final k = _kept.recording;
-    if (k == null) return;
+    if (k == null || !_kept.recordingDraw) return;
     final names = k.sizeNames;
     for (var i = 0; i < names.length; i++) {
       if (identical(names[i], name) || names[i] == name) return;
@@ -619,8 +649,10 @@ extension _RunnerKeptDraws on FrameRunner {
   /// Starts the record of one draw. Returns the length of this run's list.
   int _keptBefore(gpu.RenderPass pass, _KeptPass k) {
     _keptOn(pass, k);
-    _kept.unsteady = false;
-    _kept.recordStart = _kept.clock.elapsedTicks;
+    _kept
+      ..unsteady = false
+      ..recordingDraw = true
+      ..recordStart = _kept.clock.elapsedTicks;
     return k.length;
   }
 
@@ -628,7 +660,9 @@ extension _RunnerKeptDraws on FrameRunner {
   /// record is steady when the draw made one engine draw and bound nothing
   /// that changes from run to run.
   void _keptAfter(_KeptPass k, _KeptEntry e, int before) {
-    _kept.recordTicks += _kept.clock.elapsedTicks - _kept.recordStart;
+    _kept
+      ..recordingDraw = false
+      ..recordTicks += _kept.clock.elapsedTicks - _kept.recordStart;
     final after = k.next.length;
     k.length = after;
     e

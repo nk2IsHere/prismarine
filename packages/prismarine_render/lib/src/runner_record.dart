@@ -248,7 +248,7 @@ extension _RunnerRecord on FrameRunner {
         final streams = fixed.streamViewsFor(this, g);
         // The views are kept per frame slot. A stream to the end of its
         // buffer depends on the buffer's size in every record.
-        if (_kept.recording != null) {
+        if (_kept.recordingDraw) {
           final toEnd = fixed.streamsToEnd(g);
           for (var n = 0; n < toEnd.length; n++) {
             _keptSize(toEnd[n]);
