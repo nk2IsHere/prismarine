@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine10`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine11`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,10 +51,9 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine10 on the tree of
-prismarine9 the patches were 0043 and 0044. Each macOS out dir then took 33 to 37 s at 6 jobs and each Linux out dir
-55 to 66 s at 10 jobs. The Windows out dirs took 7½ minutes for x64 and 6¼ for arm64 in release and 13 and 6 minutes
-in debug, at 10 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine11 on the tree of
+prismarine10 the patch was 0045. Each macOS out dir then took 39 to 47 s at 6 jobs and each Linux out dir 64 to 75 s at
+10 jobs. The Windows release out dirs took 7⅔ minutes for x64 and 6 for arm64 at 10 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -109,6 +108,17 @@ it, such as a scheduled task. `prismarine engine toolchain` installs the tools.
 A build takes about 25 minutes for x64 and 35 for arm64 on 10 to 12 cores after a download of about 30 minutes. The
 arm64 engine is for arm64 Windows machines, since its `gen_snapshot.exe`, `impellerc.exe` and `font-subset.exe` are
 arm64 programs. The Flutter tool builds a Windows app only for the CPU of the machine.
+
+A clock that goes back during a build leaves files in the out dir with times in the future. A virtual machine whose
+clock is set some minutes after it starts does this. The next build then stops with `ninja: error: manifest
+'build.ninja' still dirty after 100 tries`. Set the time of those files to the present and build again, here for
+`host_debug` in the default engine directory.
+
+```powershell
+$now = Get-Date
+Get-ChildItem -Recurse -File "$HOME\.prismarine\engine\flutter\engine\src\out\host_debug" |
+  Where-Object { $_.LastWriteTime -gt $now } | ForEach-Object { $_.LastWriteTime = $now }
+```
 
 ## Using the engine
 
@@ -485,42 +495,42 @@ first release with the patch.
   equal to the last one set. With `PRISMARINE_VK_RECORD_CHECK=1` a replay that would draw from a record draws through
   the bindings and compares the record that this makes with the kept one. `PRISMARINE_KEPT_LOG` logs the replays drawn
   from records and the records made. gpu_smoke's `lib/kept_draws.dart` replays a draw from its records.
-- `0045-vulkan-compute-subresource-layouts.patch` keeps the layouts of a Vulkan compute pass by subresource in
-  `ComputePassVK`. A view of a texture keeps a layout of its own. Two views of one texture array can cover the same
-  layers, such as storage views that start at layer 4 and at layer 0 of one texture array of 16 layers. The pass keeps
-  the layout of each mip level and array layer that one of its bindings moved. A storage image moves each of its
-  subresources from the layout that the pass left it in, or else from the layout of the view. A texture of an image
-  that the pass moved before moves the same way. At the end of the pass each subresource that the pass left in
-  `GENERAL` goes back to `SHADER_READ_ONLY_OPTIMAL` once, when its texture has the shader-read usage. Without the
-  patch, two such views in one pass give the Khronos validation layer `VUID-VkImageMemoryBarrier-oldLayout-01197`.
+- `0045-vulkan-compute-subresource-layouts.patch` (prismarine11) keeps the layouts of a Vulkan compute pass by
+  subresource in `ComputePassVK`. A view of a texture keeps a layout of its own. Two views of one texture array can
+  cover the same layers, such as storage views that start at layer 4 and at layer 0 of one texture array of 16 layers.
+  The pass keeps the layout of each mip level and array layer that one of its bindings moved. A storage image moves each
+  of its subresources from the layout that the pass left it in, or else from the layout of the view. A texture of an
+  image that the pass moved before moves the same way. At the end of the pass each subresource that the pass left in
+  `GENERAL` goes back to `SHADER_READ_ONLY_OPTIMAL` once, when its texture has the shader-read usage. Without the patch,
+  two such views in one pass give the Khronos validation layer `VUID-VkImageMemoryBarrier-oldLayout-01197`.
   `TextureSourceVK` gives the first mip level and array layer that it covers.
 
 ## Checks of the current release
 
-These checks ran on release prismarine10. It is prismarine9 with patches 0043 and 0044, which keep draws across frames
-and give a kept draw records of the backend on Vulkan.
+These checks ran on release prismarine11. It is prismarine10 with patch 0045, which keeps the layouts of a Vulkan
+compute pass by subresource.
 
 - gpu_smoke passes every check on Metal from the fetched macOS arm64 archive without validation, with Metal's API
   validation and with its API and shader validation. On Vulkan it passes every check on an RTX 4060 Ti with NVIDIA's
   driver 610 under a headless GNOME Shell from the fetched Linux x64 archive, with and without the Khronos validation
   layer. The layer came from Ubuntu's `vulkan-validationlayers`, unpacked without an install. The loader's log showed
-  it loaded and it reported no error. The checks of 0043 and 0044 replay a draw with a uniform block, with a uniform
-  block and a storage buffer of the frame table and from the records of the backend. They compare two records, refuse
-  a replay whose table lacks a place and append a replay to the list that the pass records. The checks of
-  prismarine9, prismarine7, prismarine5 and prismarine1 pass as before.
+  it loaded and it reported no error. The checks of prismarine10, prismarine9, prismarine7, prismarine5 and
+  prismarine1 pass as before. gpu_smoke has no check of two storage views of one texture array in one compute pass.
 - A game on prismarine built on the fetched macOS arm64 archive gave the frames, events and audio of its D1 reference
-  byte for byte. It played the first scene of a route with 69 draws a frame sent again at the median. Built on the
-  fetched Linux x64 archive, its D1 frames on the RTX were byte for byte the same with kept draws on, with kept draws
-  off, under the validation layer and on the engine library of prismarine9. The layer reported no error there. In the
-  first scene of the route the logs counted about 16,500 draws sent again in 240 frames and no record that differed.
-- The impellerc of prismarine7 and the one of prismarine6 built the same bundles from the programs of a game on
-  prismarine, 4,044 shaders for Metal and Vulkan in 414 bundles. Every bundle without an unread block is
-  byte-identical. The two bundles with an unread block differ only in the mark of that block, and their code and
-  reflection are identical.
+  byte for byte. Built on the fetched Linux x64 archive, its D1 frames, events and audio on the RTX were byte for byte
+  the same as on the engine library of prismarine10 and under the validation layer, which reported no error there. In a
+  scene of the second season the shadow maps of two lights share one atlas. A compute pass writes both through two
+  storage views of the atlas. There the layer reported 32,016 errors `VUID-VkImageMemoryBarrier-oldLayout-01197` in 18 s
+  on the engine library of prismarine10 and none on prismarine11.
+- The impellerc of each macOS out dir kept the bytes of prismarine10. The impellerc of prismarine7 and the one of
+  prismarine6 built the same bundles from the programs of a game on prismarine, 4,044 shaders for Metal and Vulkan in
+  414 bundles. Every bundle without an unread block is byte-identical. The two bundles with an unread block differ only
+  in the mark of that block, and their code and reflection are identical.
 - The Windows archives are built in a VM and fetched there. gpu_smoke did not build in the VM, where its Dart packages
-  did not resolve, as for prismarine9. The VM has no Vulkan device and no arm64 CPU. gpu_smoke ran on no Windows
-  machine for this release. The `flutter_windows.dll` of each of the four Windows archives has the export of 0043. On
-  release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD 620.
+  did not resolve, as for prismarine9 and prismarine10. The VM has no Vulkan device and no arm64 CPU. gpu_smoke ran on
+  no Windows machine for this release. The program database of `flutter_windows.dll` in each of the four Windows out
+  dirs has `ComputePassVK::McsmMove` of 0045. Each Windows archive holds that DLL byte for byte. On release mcsm11 the
+  checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD 620.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
   under Rosetta passed the checks of prismarine5 and every check but the gaps of the worker group, whose worst gap is
