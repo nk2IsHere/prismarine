@@ -260,6 +260,33 @@ class PulledLayout {
     return false;
   }
 
+  /// Returns true when a pulled bucket binds the block [name] of a draw's
+  /// stage from its first draw. [record] is the stage's pulled program. The
+  /// bucket binds a block that [record] declares and that is not one of
+  /// [rowBlocks]. Draws that differ only in a block that no bucket binds
+  /// share a bucket.
+  // alloc-cold: a draw's first pulled form.
+  bool bindsBlock(ShaderRecord? record, String name) {
+    if (record == null || rowBlocks.contains(name)) return false;
+    for (final b in record.blocks) {
+      if (b.name == name) return true;
+    }
+    return false;
+  }
+
+  /// Returns true when a pulled bucket binds the texture [name] of a draw's
+  /// stage from its first draw. [record] is the stage's pulled program. The
+  /// bucket binds a texture that [record] declares and that is not a
+  /// material texture.
+  // alloc-cold: a draw's first pulled form.
+  bool bindsTexture(ShaderRecord? record, String name) {
+    if (record == null || isMaterialTexture(name)) return false;
+    for (final t in record.textures) {
+      if (t.name == name) return true;
+    }
+    return false;
+  }
+
   /// Whether [name] is a material texture. It allocates nothing, as the
   /// binds of every frame ask it.
   bool isMaterialTexture(String name) => materialTextures.isNotEmpty

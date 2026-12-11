@@ -491,12 +491,16 @@ extension _RunnerPulled on FrameRunner {
                 for (final MapEntry(:key, :value) in slots.entries)
                   '$key:${_samplerKey(own.samplers[value] ?? defaultSampler)}',
             ].join(';'),
+      // The blocks and textures that the bucket binds from its first draw.
       _IdentityKey([
-        for (final res in [d.vertexResources, d.pixelResources]) ...[
+        for (final (res, record) in [
+          (d.vertexResources, p.shaders.shaderRecord(_pulledVertexOf(p, d))),
+          (d.pixelResources, pixel),
+        ]) ...[
           for (final MapEntry(:key, :value) in res.blocks.entries)
-            if (!layout.rowBlocks.contains(key)) ...[key, value],
+            if (layout.bindsBlock(record, key)) ...[key, value],
           for (final MapEntry(:key, :value) in res.textures.entries)
-            if (!layout.isMaterialTexture(key)) ...[key, _textureKey(value)],
+            if (layout.bindsTexture(record, key)) ...[key, _textureKey(value)],
         ],
       ]),
     );
