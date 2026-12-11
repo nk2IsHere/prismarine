@@ -257,6 +257,28 @@ Vulkan.
   The check mode proves this for a run: every replayed draw's fresh record is the same as its kept one.
 - The frames are compared byte for byte on Metal and on Vulkan, with kept draws on, in check mode and off.
 
+## Results
+
+The record ms of a frame at the median, kept draws off against on in the same build, back to back. The Mac is an M2
+Pro on Metal through the machine's measure lock, two rounds each. The RTX 4060 Ti is on Vulkan at 3840 × 2160 with the
+kept sets and the draw records off, two rounds each, with another agent's players on the same machine at times.
+
+| Window | M2 Pro off | M2 Pro on | RTX off | RTX on |
+|---|---|---|---|---|
+| S1's fair | 4.3, 4.6 | 3.4, 3.6 | 9.4, 9.2 | 8.3, 7.9 |
+| S1's chasm | 3.2, 3.3 | 2.8, 2.8 | 5.9, 5.1 | 5.4, 5.3 |
+| S2's cliffs | 4.8, 4.8 | 4.5, 4.5 | 9.2, 8.9 | 9.7, 9.1 |
+| S2's town | 4.4, 3.6 | 3.6, 3.9 | 8.1, 8.2 | 6.2, 6.7 |
+
+On the RTX the 90th percentile of the town grew from 12.6 and 12.4 ms to 16.9 and 14.1 ms: a frame whose stamp moved
+records every draw again and makes a record of each, which costs more than a frame without kept draws. On Vulkan a
+replay still makes every binding and looks its set up, and the gain is the Dart walk alone. Draw records or secondary
+command buffers are the step that removes the engine's part.
+
+The frames: D1 through the build isolate with kept draws on is the reference byte for byte on the M2 Pro, and D1, the
+town, the cliffs and the fair are byte for byte with kept draws on against off on the RTX. The check mode found no
+record that differs in any of the four windows on either machine.
+
 ## Composition
 
 - **Integer ids.** The runner's keys are draw objects and buckets, which stay. Where integer ids replace a map of the
