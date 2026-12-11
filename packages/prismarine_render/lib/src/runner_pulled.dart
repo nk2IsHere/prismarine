@@ -161,46 +161,92 @@ gpu.BufferView _findStream(_PoolGpu pool, String n, String id, String name) {
   throw StateError('$id: no pool stream $name');
 }
 
+/// The walk of the pulled loads of a run (_RunnerPulled._pulledToLoad), kept
+/// from run to run.
+final class _PulledLoads {
+  final passes = <RenderPassPlan>[];
+  final draws = <DrawPlan>[];
+  final caches = <_DrawCache>[];
+
+  /// The pulled set whose cull programs a run loaded.
+  Pulled? culls;
+
+  void clear() {
+    passes.clear();
+    draws.clear();
+    caches.clear();
+  }
+}
+
 extension _RunnerPulled on FrameRunner {
-  /// Returns the pulled passes of [plan] whose programs no run loaded since
-  /// their draws changed, or null when there are none. A shard once loaded
-  /// stays.
-  List<RenderPassPlan>? _pulledToLoad(Pulled p, FramePlan plan) {
-    List<RenderPassPlan>? out;
+  /// Returns the load of the pulled programs of the draws of [plan] without
+  /// programs loaded for [p], or null when there are none. Only the passes
+  /// whose draws changed are walked. A draw marked with [p] is skipped,
+  /// since a shard once loaded stays.
+  Future<void>? _pulledToLoad(Pulled p, FramePlan plan) {
+    final l = _pulledLoads..clear();
     final passes = plan.passes;
     for (var i = 0; i < passes.length; i++) {
       final r = passes[i];
       if (r is! RenderPassPlan || !p.pulls(r.name)) continue;
       final c = _passOf(r);
-      if (!c.pulledLoaded || !identical(c.pulledRows, r.rows)) {
-        // alloc: a run with passes whose draws changed
-        (out ??= []).add(r);
+      if (c.pulledLoaded && identical(c.pulledRows, r.rows)) continue;
+      l.passes.add(r);
+      final draws = r.allDraws;
+      for (var k = 0; k < draws.length; k++) {
+        final d = draws[k];
+        final dc = _cacheOf(d);
+        if (identical(dc.pulledLoaded, p)) continue;
+        l.draws.add(d);
+        l.caches.add(dc);
       }
     }
-    return out;
+    if (l.draws.isEmpty && identical(l.culls, p)) {
+      _pulledMarkLoaded(p, l.passes, l.caches);
+      return null;
+    }
+    if (l.passes.isEmpty) return null;
+    // alloc: a run with draws whose pulled programs no run loaded
+    return _loadPulledShaders(p, [...l.draws], [...l.caches], [...l.passes]);
   }
 
-  // alloc-cold: a run with passes whose draws changed.
-  /// Loads the pulled programs of the draws of [passes] and marks them
-  /// loaded.
-  Future<void> _loadPulledShaders(Pulled p, List<RenderPassPlan> passes) async {
+  // alloc-cold: a run with draws whose pulled programs no run loaded.
+  /// Loads the pulled programs of [draws] and the cull programs, then marks
+  /// [caches] and [passes] loaded.
+  Future<void> _loadPulledShaders(
+    Pulled p,
+    List<DrawPlan> draws,
+    List<_DrawCache> caches,
+    List<RenderPassPlan> passes,
+  ) async {
     await p.shaders.loadShaders({
       _pulledCull,
       _pulledCascadeCull,
       // A draw's pulled programs: its merged form's where it has one.
-      for (final r in passes)
-        for (final d in r.allDraws)
-          if (_pulledVertexOf(p, d) case final v when p.shaders.hasShader(v))
-            _formIn(p.shaders, v, d),
-      for (final r in passes)
-        for (final d in r.allDraws)
-          if (_pulledPixelOf(p, d) case final px? when p.shaders.hasShader(px))
-            _formIn(p.shaders, px, d),
+      for (final d in draws)
+        if (_pulledVertexOf(p, d) case final v when p.shaders.hasShader(v))
+          _formIn(p.shaders, v, d),
+      for (final d in draws)
+        if (_pulledPixelOf(p, d) case final px? when p.shaders.hasShader(px))
+          _formIn(p.shaders, px, d),
     });
-    for (final r in passes) {
+    _pulledLoads.culls = p;
+    _pulledMarkLoaded(p, passes, caches);
+  }
+
+  void _pulledMarkLoaded(
+    Pulled p,
+    List<RenderPassPlan> passes,
+    List<_DrawCache> caches,
+  ) {
+    for (var i = 0; i < passes.length; i++) {
+      final r = passes[i];
       _passOf(r)
         ..pulledLoaded = true
         ..pulledRows = r.rows;
+    }
+    for (var i = 0; i < caches.length; i++) {
+      caches[i].pulledLoaded = p;
     }
   }
 

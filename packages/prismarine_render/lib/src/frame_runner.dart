@@ -279,6 +279,7 @@ class FrameRunner {
   final _loadShaders = <String>{}, _loadPngs = <String>{};
   final _loadPasses = <_PassCache>[];
   final _loadDraws = <_DrawCache>[];
+  final _pulledLoads = _PulledLoads();
 
   /// The shaders loaded by a run. The shaders of dispatches are looked up
   /// here.
@@ -445,10 +446,8 @@ class FrameRunner {
     // stay loaded.
     if (_newLoads(plan) case final loads?) await loads;
     if (pulled case final p?) {
-      if (_pulledToLoad(p, plan) case final passes?) {
-        // alloc: a run with passes whose draws changed
-        await _loadPulledShaders(p, passes);
-      }
+      // alloc: a run with draws whose pulled programs no run loaded
+      if (_pulledToLoad(p, plan) case final loads?) await loads;
     }
     final record = Stopwatch()..start();
     _ensureTargets(plan);

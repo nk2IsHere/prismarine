@@ -22,6 +22,10 @@ final class _DrawCache {
   _DrawSetup? pulled;
   _DrawFixed? pulledFixed;
 
+  /// The pulled set of the last run that loaded the pulled programs of the
+  /// draw (runner_pulled.dart _pulledToLoad).
+  Pulled? pulledLoaded;
+
   /// The draw in pulled form (runner_pulled.dart _pulledOf).
   _PulledDraw? pulledForm;
 
