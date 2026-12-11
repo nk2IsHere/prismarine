@@ -88,7 +88,7 @@ extension _RunnerPulledTables on FrameRunner {
   /// the table.
   void _tablePlace(_PulledBucket b, _PulledDraw c, _Bytes materials, int at) {
     final entries = c.entries;
-    final layers = c.layers.buffer.asByteData();
+    final layers = c.layers;
     for (var n = 0; n < entries.length; n++) {
       final e = entries[n];
       if (e == null) continue;
@@ -103,7 +103,7 @@ extension _RunnerPulledTables on FrameRunner {
       final word = c.head + n * 4;
       materials.setUint32(
         at + word,
-        layers.getUint32(word, Endian.little) | place << 16,
+        layers[word] | layers[word + 1] << 8 | place << 16,
       );
     }
   }
