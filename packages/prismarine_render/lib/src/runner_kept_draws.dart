@@ -136,10 +136,11 @@ final class _KeptEntry {
   int run = -1;
   bool steady = false;
 
-  /// A bucket's place, arrays and the version of its table when it was
-  /// recorded.
+  /// A bucket's place, arrays, the version of its table and the sizes of
+  /// the pulled buffers that it binds whole when it was recorded.
   Object? arrays;
   int index = 0, tableVersion = 0;
+  int instances = 0, objects = 0, materials = 0, clusters = 0;
 }
 
 extension _RunnerKeptDraws on FrameRunner {
@@ -425,7 +426,11 @@ extension _RunnerKeptDraws on FrameRunner {
         e.steady &&
         e.index == b.index &&
         identical(e.arrays, b.arrays) &&
-        e.tableVersion == b.tableVersion;
+        e.tableVersion == b.tableVersion &&
+        e.instances == p.instances.lengthInBytes &&
+        e.objects == p.objects.lengthInBytes &&
+        e.materials == p.materials.lengthInBytes &&
+        e.clusters == p.clusterView.lengthInBytes;
     if (!holds && identical(e.pass, k) && e.gen == k.gen && e.steady) {
       _kept.bucketMoves++;
     }
@@ -628,7 +633,11 @@ extension _RunnerKeptDraws on FrameRunner {
     e
       ..arrays = b.arrays
       ..index = b.index
-      ..tableVersion = b.tableVersion;
+      ..tableVersion = b.tableVersion
+      ..instances = p.instances.lengthInBytes
+      ..objects = p.objects.lengthInBytes
+      ..materials = p.materials.lengthInBytes
+      ..clusters = p.clusterView.lengthInBytes;
   }
 
   /// Starts the record of one draw. Returns the length of this run's list.

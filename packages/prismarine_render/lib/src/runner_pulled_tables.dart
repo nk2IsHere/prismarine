@@ -108,10 +108,11 @@ extension _RunnerPulledTables on FrameRunner {
     }
   }
 
-  /// Returns the texture of place [i] of the table of [b]: the zero array
-  /// past its entries.
+  /// Returns the texture of place [i] of the table of [b], or the zero array
+  /// for a place that holds none. A place past the entries of this frame
+  /// binds the array that it held before, unread: the record of a bucket
+  /// then depends on the entries of its table and not on their count.
   gpu.Texture _tableTexture(_PulledBucket b, int i) {
-    if (i >= b.tableCount) return _texture(null, 'texture2DArray');
     return switch (b.table[i]) {
       final gpu.Texture t => t,
       final _TableTarget t => _texture(t.ref, 'texture2DArray'),
