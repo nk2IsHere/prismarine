@@ -29,22 +29,19 @@ its checks and lands alone. No step needs an engine release.
    on the RTX, A/B of record ms at the median and the 90th percentile and frames a second at the fair and the chasm on
    both machines, two or three rounds each.
 
-## Step 3: per-draw blocks in rows
+## Step 3: depth members from the material rows
 
-1. Measure again with the tables: the buckets that per-draw blocks still split. With the tables the fair keeps 44 to
-   45 buckets in its shadow maps and 41 in its occlusion. The chasm keeps 98 and 51. With the per-draw blocks in rows
-   they would be 10, 28, 53 and 28.
-2. S1 in mcsm needs no runner change. `TtDepthParams` holds six members of the material's `MaterialParams` (members 0,
-   1, 7, 40, 41 and 42, mcsm's `look_shadow_plan.dart`). `MaterialParams` is S1's material block, which the rows hold
-   already. The caster and occlusion draws bind `MaterialParams` in place of `TtDepthParams` and `caster.frag` and
-   `occlusion.frag` read the six members from the material rows.
-3. `PulledLayout` lists the further blocks of a draw that go into its rows, after the material blocks, with their
-   offsets in the instance row. S2's `BufferMeshBatch` of the cascade shadows and S1's `TtShadowInfo` and
-   `GlowEmissiveInfo` go through them, with the cook of S2's programs and a reslice of one episode's slice for the
-   checks.
+1. mcsm: `bodies/depth_params.glsl` reads members 0, 1, 7, 40, 41 and 42 of `MaterialParams` from the material table.
+   `shadow/caster.frag` and `shadow/occlusion.frag` read them there. The caster and occlusion draws bind the set's
+   `MaterialParams`, which their material rows hold already. The builder's `TtDepthParams` roles go.
+2. Checks: the probe's buckets a run at the fair and the chasm, D1, the check mode of kept draws, captures against the
+   step before on the RTX, A/B of record ms on both machines.
 
 ## Step 4: tables for S2
 
-1. The library programs of S2's cook read the material inputs through a table and the lightmaps and Enlighten maps of
-   a draw become entries.
-2. A reslice of one episode for the checks and the owner's live reslice afterwards.
+1. mcsm: the pulled forms of mesh_clustered's standard surface, `depth/gbuffer` and the library forms that the cook
+   writes (`library_mesh.dart`) read their material inputs from the table. S2's layout names the table.
+2. A clone of the game folder with one episode's programs cooked again (`mcsm game copy`, `mcsm cook --programs`,
+   `mcsm game take` into the clone): the probe's buckets a run, captures of the cliffs and Fred Town against the live
+   slices, the check mode, the validation layer and A/B on both machines.
+3. The live reslice of S2's programs, made by the owner's coordinator.
