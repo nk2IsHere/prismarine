@@ -49,14 +49,16 @@ anew in each run then pays nothing for them. A draw is recorded in its second ru
 than the draws that the last run sent again. After a change that makes every record stale, such as a new target, the
 records then spread over a few runs and no run records every draw.
 
-The uniform ring gives each role and declared size a place in buffers of their own, three in turn as the plan's
-buffers are, written in each run before any draw. A role then binds the same place in every frame. The buffers
-that take turns between frames, the role places, the plan's buffers and the pulled buffers, are given to each pass as
-its frame table. A block that goes into the ring for one frame, a new inline buffer and a texel buffer of a role's
-bytes make a record that is not sent again. A new target, a change of the plan's buffers, a start-over of the block
-store, new role places and a released scene make every record stale. On Vulkan the engine keeps a record of its own
-for each set of buffers that the places of a kept draw held, three for buffers that take turns over three frames. A
-replay with the same buffers binds the record's descriptor set without making the bindings again.
+The uniform ring gives each role and declared size a place in buffers of their own, three in turn as the plan's buffers
+are, written in each run before any draw. A role then binds the same place in every frame. The buffers that take turns
+between frames, the role places, the plan's buffers and the pulled buffers, are given to each pass as its frame table. A
+block that goes into the ring for one frame, a new inline buffer and a texel buffer of a role's bytes make a record that
+is not sent again. A new target, a change of the plan's buffers, a start-over of the block store, new role places and a
+released scene make every record stale. The runner lets go of an inline buffer that no run bound or sent again from a
+record for 8 runs. A record that binds such a buffer is made again. The records of a pass that the plan retains for
+longer, such as a shadow map's mips that change only when its casters move, are then made again. On Vulkan the engine
+keeps a record of its own for each set of buffers that the places of a kept draw held, three for buffers that take turns
+over three frames. A replay with the same buffers binds the record's descriptor set without making the bindings again.
 
 ## Assets
 

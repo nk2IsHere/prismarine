@@ -170,6 +170,8 @@ A draw is replayed when all of these hold.
 - Its record is steady.
 - The frame stamps hold: the texture generation (`_texGen`), the plan buffers' generation, the block store's epoch, the
   role generation and the pulled forms' epoch.
+- The runner still keeps the inline buffers that its record binds. It lets go of an inline buffer that no run bound or
+  sent again from a record for 8 runs, and a fresh record would bind the buffer made anew for the same bytes.
 
 Consecutive replayed draws go to the engine as one replay. A draw that is not replayed closes the run before it and
 is drawn with or without a record.
