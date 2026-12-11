@@ -312,8 +312,11 @@ the cliffs, the fair and the chasm are byte for byte with kept draws on against 
 check mode of the runner found no record that differs in the town, the cliffs and the fair on the RTX and in the fair
 and the cliffs on the M2 Pro, 50,000 to 475,000 compares a window. `PRISMARINE_VK_RECORD_CHECK` compared 800,000 draw
 records at the town and 300,000 at the cliffs with fresh ones and found none different. The Khronos validation layer
-reports nothing in D1 with the draw records and in gpu_smoke. At the cliffs it reports
-VUID-vkCmdDrawIndexed-format-07753 and VUID-VkImageMemoryBarrier-oldLayout-01197 with kept draws off and on alike.
+reports nothing in D1 with the draw records and in gpu_smoke. At the cliffs and in Fred Town it reported
+VUID-vkCmdDrawIndexed-format-07753 and VUID-VkImageMemoryBarrier-oldLayout-01197 with kept draws off and on alike. The
+first came from the float zeros that stood in for an unread uint texel buffer. The second came from two storage views
+of the shadow atlas in one compute pass, which engine patch 0045 handles. With both fixes the layer reports nothing in
+D1, the cliffs, Fred Town, the chasm and the fair on the RTX with kept draws on and off.
 
 A session of 28 minutes in an S2 episode on the RTX kept its RSS within 150 MB of the same session with kept draws off at
 each 100 s of game time. 98 % of its replays drew from draw records, 56.7 million against 1.1 million records made.
