@@ -1,9 +1,12 @@
-// The checks of engine patch 0043 for kept draws.
+// The checks of engine patches 0043 and 0044 for kept draws.
 //
 // - A draw with a uniform block replayed into another pass.
 // - A buffer of the frame table replayed with the buffer at its place in the
 //   replaying pass's table.
 // - A storage buffer of the frame table replayed the same way.
+// - Replays that take turns between two buffers of the frame table, three
+//   rounds each. On Vulkan the first replay with each buffer makes the
+//   backend's record of the draw and the later ones draw from it.
 // - Two records of the same draw compare equal and a record with another
 //   block differs in that binding.
 // - A replay whose frame table lacks a place sends nothing and the pass
@@ -179,6 +182,32 @@ Future<bool> keptDrawChecks(void Function(String) log) async {
     final sent = p2.replay(list, 0, 1);
     if (sent != 1) return 'replayed $sent draws, want 1';
     return want(first, blue) ?? want(await finish(cb2, t2), green);
+  });
+
+  await check('replays from backend records', () async {
+    final red = buffer(paint(1, 0, 0)), green2 = buffer(paint(0, 1, 0));
+    final list = gpu.DrawRecords();
+    final (cb1, p1, t1) = pass();
+    p1
+      ..setFrameTable([red], table)
+      ..record(list);
+    drawPaint(p1, red);
+    p1.stopRecording();
+    await finish(cb1, t1);
+    for (var round = 0; round < 3; round++) {
+      for (final (block, colour) in [
+        (red, const [255, 0, 0, 255]),
+        (green2, green),
+      ]) {
+        final (cb, p, t) = pass();
+        p.setFrameTable([block], table);
+        final sent = p.replay(list, 0, 1);
+        if (sent != 1) return 'round $round replayed $sent draws, want 1';
+        final problem = want(await finish(cb, t), colour);
+        if (problem != null) return 'round $round: $problem';
+      }
+    }
+    return null;
   });
 
   await check('records compared', () async {

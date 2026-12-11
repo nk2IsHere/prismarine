@@ -1,0 +1,1218 @@
+From c90597323ee4cd709588b97165ecc0db691ad214 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Fri, 11 Dec 2026 03:54:12 +0100
+Subject: [PATCH 44/44] impeller, flutter_gpu (prismarine): Vulkan draw records
+
+A kept draw of patch 0043 on Vulkan keeps records of the backend
+(draw_record_vk.h, draw_record_vk.cc). impeller::RenderPass gets
+McsmRecordNextDraw, McsmTakeDrawRecord, McsmDrawRecorded and
+McsmCompareRecords, which a backend without records leaves out. The first
+replay of a kept draw with the buffers that its frame table places hold now
+goes through the bindings, and RenderPassVK writes the draw's descriptor set
+from pools of the context in place of the command buffer's pool. The record
+keeps that set, the pipeline, the dynamic offsets, the vertex and index
+buffers, the counts or the indirect arguments and the buffers, texture
+sources and texel views that the bindings hold. A later replay with the same
+buffers binds the pipeline, the set and the buffers that the pass does not
+hold already, then draws: no binding, key or set is made. A kept draw keeps
+up to four records by the addresses of the buffers at its places, the
+oldest replaced first; buffers that take turns over three frames give three.
+
+A command buffer that binds a record tracks it once a pass, by a serial that
+no other pass gets. A set goes back to its pool when its record goes, after
+the last command buffer that bound it. A pool counts its live sets, and a
+set goes to the first pool with room.
+
+On an RTX 4060 Ti a replay through the bindings cost 2.6 us of the UI thread
+at S2's cliffs in mcsm and a replay from a record 1.5 us, with D1 byte for
+byte and no error of the Khronos validation layer.
+
+An earlier form kept the descriptor sets of every draw across frames in a
+cache of the context keyed by resource ids, and records bound the cached
+sets. It recorded a frame 10 to 25 % slower on the RTX, and with records the
+validation layer reported a bound set written again while its command buffer
+recorded (VUID-vkCmdBindDescriptorSets-commandBuffer-recording): replays from
+records then gave other frames. The cache is gone and each record has a set
+of its own.
+
+RenderPassVK does not bind an empty list of vertex buffers, which Vulkan
+refuses (VUID-vkCmdBindVertexBuffers-bindingCount-arraylength).
+
+PRISMARINE_VK_RECORD_CHECK=1 draws a replay that would draw from a record
+through the bindings and compares the record made with the kept one, with
+the counts logged every 100,000 compares;
+PRISMARINE_KEPT_LOG logs the replays drawn from records and the records
+made.
+---
+ .../impeller/renderer/backend/vulkan/BUILD.gn |   2 +
+ .../renderer/backend/vulkan/context_vk.cc     |   1 +
+ .../renderer/backend/vulkan/context_vk.h      |   8 +
+ .../renderer/backend/vulkan/draw_record_vk.cc | 125 ++++++
+ .../renderer/backend/vulkan/draw_record_vk.h  | 103 +++++
+ .../renderer/backend/vulkan/render_pass_vk.cc | 376 +++++++++++++++---
+ .../renderer/backend/vulkan/render_pass_vk.h  |  39 ++
+ .../flutter/impeller/renderer/render_pass.h   |  26 ++
+ engine/src/flutter/lib/gpu/kept_draw.h        |  25 ++
+ engine/src/flutter/lib/gpu/kept_draws.cc      | 120 +++++-
+ engine/src/flutter/lib/gpu/render_pass.h      |   5 +
+ 11 files changed, 763 insertions(+), 67 deletions(-)
+ create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.cc
+ create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.h
+
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/BUILD.gn b/engine/src/flutter/impeller/renderer/backend/vulkan/BUILD.gn
+index 988f87a1a48..2d99aed1229 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/BUILD.gn
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/BUILD.gn
+@@ -78,6 +78,8 @@ impeller_component("vulkan") {
+     "debug_report_vk.h",
+     "descriptor_pool_vk.cc",
+     "descriptor_pool_vk.h",
++    "draw_record_vk.cc",
++    "draw_record_vk.h",
+     "device_buffer_vk.cc",
+     "device_buffer_vk.h",
+     "device_holder_vk.h",
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc
+index 991a4343cb9..a8b7ede4380 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc
+@@ -492,6 +492,7 @@ void ContextVK::Setup(Settings settings) {
+   resource_manager_ = std::move(resource_manager);
+   command_pool_recycler_ = std::move(command_pool_recycler);
+   descriptor_pool_recycler_ = std::move(descriptor_pool_recycler);
++  mcsm_record_pools_ = std::make_shared<DrawRecordPoolsVK>(device_holder_);
+   device_name_ = std::string(physical_device_properties.deviceName);
+   command_queue_vk_ = std::make_shared<CommandQueueVK>(weak_from_this());
+   should_enable_surface_control_ = settings.enable_surface_control;
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.h
+index 45df8c82dcb..deb28749984 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.h
+@@ -14,6 +14,7 @@
+ #include "impeller/base/backend_cast.h"
+ #include "impeller/core/formats.h"
+ #include "impeller/core/runtime_types.h"
++#include "impeller/renderer/backend/vulkan/draw_record_vk.h"
+ #include "impeller/renderer/backend/vulkan/command_pool_vk.h"
+ #include "impeller/renderer/backend/vulkan/device_holder_vk.h"
+ #include "impeller/renderer/backend/vulkan/driver_info_vk.h"
+@@ -215,6 +216,12 @@ class ContextVK final : public Context,
+ 
+   std::shared_ptr<DescriptorPoolRecyclerVK> GetDescriptorPoolRecycler() const;
+ 
++  /// prismarine: the descriptor pools of the draw records of Flutter GPU's
++  /// passes.
++  const std::shared_ptr<DrawRecordPoolsVK>& McsmRecordPools() const {
++    return mcsm_record_pools_;
++  }
++
+   std::shared_ptr<CommandQueue> GetCommandQueue() const override;
+ 
+   std::shared_ptr<GPUTracerVK> GetGPUTracer() const;
+@@ -297,6 +304,7 @@ class ContextVK final : public Context,
+   std::shared_ptr<FenceWaiterVK> fence_waiter_;
+   std::shared_ptr<ResourceManagerVK> resource_manager_;
+   std::shared_ptr<DescriptorPoolRecyclerVK> descriptor_pool_recycler_;
++  std::shared_ptr<DrawRecordPoolsVK> mcsm_record_pools_;
+   std::shared_ptr<CommandPoolRecyclerVK> command_pool_recycler_;
+   std::string device_name_;
+   std::shared_ptr<fml::ConcurrentMessageLoop> raster_message_loop_;
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.cc
+new file mode 100644
+index 00000000000..1346c52ecdd
+--- /dev/null
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.cc
+@@ -0,0 +1,125 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#include "impeller/renderer/backend/vulkan/draw_record_vk.h"
++
++#include "impeller/base/validation.h"
++
++namespace impeller {
++
++namespace {
++
++// The sets and descriptors of each pool. A pool that runs out is followed by
++// a new one.
++constexpr uint32_t kPoolSets = 1024;
++constexpr uint32_t kPoolBuffers = 4096;
++constexpr uint32_t kPoolImages = 4096;
++
++}  // namespace
++
++DrawRecordPoolsVK::DrawRecordPoolsVK(
++    std::shared_ptr<DeviceHolderVK> device_holder)
++    : device_holder_(std::move(device_holder)) {}
++
++DrawRecordPoolsVK::~DrawRecordPoolsVK() = default;
++
++bool DrawRecordPoolsVK::AddPool() {
++  std::vector<vk::DescriptorPoolSize> sizes = {
++      {vk::DescriptorType::eCombinedImageSampler, kPoolImages},
++      {vk::DescriptorType::eUniformBuffer, kPoolBuffers},
++      {vk::DescriptorType::eUniformBufferDynamic, kPoolBuffers},
++      {vk::DescriptorType::eStorageBuffer, kPoolBuffers},
++      {vk::DescriptorType::eStorageImage, kPoolImages},
++      {vk::DescriptorType::eUniformTexelBuffer, kPoolImages},
++      {vk::DescriptorType::eStorageTexelBuffer, kPoolImages},
++      {vk::DescriptorType::eSampledImage, kPoolImages},
++      {vk::DescriptorType::eSampler, kPoolImages}};
++  vk::DescriptorPoolCreateInfo info;
++  info.setFlags(vk::DescriptorPoolCreateFlagBits::eFreeDescriptorSet);
++  info.setMaxSets(kPoolSets);
++  info.setPoolSizes(sizes);
++  auto [result, pool] =
++      device_holder_->GetDevice().createDescriptorPoolUnique(info);
++  if (result != vk::Result::eSuccess) {
++    VALIDATION_LOG << "Could not create a descriptor pool of draw records: "
++                   << vk::to_string(result);
++    return false;
++  }
++  pools_.push_back({std::move(pool), 0u});
++  return true;
++}
++
++vk::DescriptorSet DrawRecordPoolsVK::Make(vk::DescriptorSetLayout layout,
++                                          vk::WriteDescriptorSet* writes,
++                                          size_t count,
++                                          uint32_t& pool) {
++  const vk::Device& device = device_holder_->GetDevice();
++  vk::DescriptorSetAllocateInfo info;
++  info.setPSetLayouts(&layout);
++  info.setDescriptorSetCount(1);
++  vk::DescriptorSet set;
++  {
++    Lock lock(mutex_);
++    bool made = false;
++    // The pool of the last set first, then every other pool with room.
++    for (size_t n = 0; !made && n < pools_.size(); n++) {
++      const uint32_t i = static_cast<uint32_t>((hint_ + n) % pools_.size());
++      if (pools_[i].live >= kPoolSets) {
++        continue;
++      }
++      info.setDescriptorPool(pools_[i].pool.get());
++      if (device.allocateDescriptorSets(&info, &set) == vk::Result::eSuccess) {
++        pool = i;
++        made = true;
++      }
++    }
++    if (!made) {
++      if (!AddPool()) {
++        return {};
++      }
++      pool = static_cast<uint32_t>(pools_.size() - 1);
++      info.setDescriptorPool(pools_[pool].pool.get());
++      const auto result = device.allocateDescriptorSets(&info, &set);
++      if (result != vk::Result::eSuccess) {
++        VALIDATION_LOG << "Could not allocate a set of a draw record: "
++                       << vk::to_string(result);
++        return {};
++      }
++    }
++    hint_ = pool;
++    pools_[pool].live++;
++    live_++;
++  }
++  for (size_t i = 0; i < count; i++) {
++    writes[i].dstSet = set;
++  }
++  device.updateDescriptorSets(count, writes, 0u, nullptr);
++  return set;
++}
++
++void DrawRecordPoolsVK::Free(vk::DescriptorSet set, uint32_t pool) {
++  Lock lock(mutex_);
++  [[maybe_unused]] auto result = device_holder_->GetDevice().freeDescriptorSets(
++      pools_[pool].pool.get(), 1, &set);
++  pools_[pool].live--;
++  live_--;
++}
++
++size_t DrawRecordPoolsVK::Live() const {
++  Lock lock(mutex_);
++  return live_;
++}
++
++size_t DrawRecordPoolsVK::Pools() const {
++  Lock lock(mutex_);
++  return pools_.size();
++}
++
++DrawRecordVK::~DrawRecordVK() {
++  if (pools && set) {
++    pools->Free(set, pool);
++  }
++}
++
++}  // namespace impeller
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.h
+new file mode 100644
+index 00000000000..c0982d4f5df
+--- /dev/null
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.h
+@@ -0,0 +1,103 @@
++// Copyright 2013 The Flutter Authors. All rights reserved.
++// Use of this source code is governed by a BSD-style license that can be
++// found in the LICENSE file.
++
++#ifndef FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_DRAW_RECORD_VK_H_
++#define FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_DRAW_RECORD_VK_H_
++
++#include <array>
++#include <cstdint>
++#include <memory>
++#include <vector>
++
++#include "impeller/base/thread.h"
++#include "impeller/core/device_buffer.h"
++#include "impeller/core/vertex_buffer.h"
++#include "impeller/renderer/backend/vulkan/device_holder_vk.h"
++#include "impeller/renderer/backend/vulkan/shared_object_vk.h"
++#include "impeller/renderer/backend/vulkan/texture_source_vk.h"
++#include "impeller/renderer/backend/vulkan/vk.h"
++
++namespace impeller {
++
++/// prismarine: the descriptor pools of the draw records of a context. Every
++/// set of a record comes from them. A pool keeps the count of its live sets,
++/// and a set goes to the first pool with room.
++class DrawRecordPoolsVK final {
++ public:
++  explicit DrawRecordPoolsVK(std::shared_ptr<DeviceHolderVK> device_holder);
++
++  ~DrawRecordPoolsVK();
++
++  /// Allocates a set of [layout] from a pool with room and writes [writes]
++  /// into it, whose dstSet this sets. [pool] receives the index of the pool.
++  /// Returns a null set when no set could be allocated.
++  vk::DescriptorSet Make(vk::DescriptorSetLayout layout,
++                         vk::WriteDescriptorSet* writes,
++                         size_t count,
++                         uint32_t& pool);
++
++  /// Frees [set] of pool [pool].
++  void Free(vk::DescriptorSet set, uint32_t pool);
++
++  /// The number of live sets and of pools.
++  size_t Live() const;
++  size_t Pools() const;
++
++ private:
++  struct Pool {
++    vk::UniqueDescriptorPool pool;
++    uint32_t live = 0;
++  };
++
++  std::shared_ptr<DeviceHolderVK> device_holder_;
++  mutable Mutex mutex_;
++  std::vector<Pool> pools_ IPLR_GUARDED_BY(mutex_);
++  uint32_t hint_ IPLR_GUARDED_BY(mutex_) = 0;
++  size_t live_ IPLR_GUARDED_BY(mutex_) = 0;
++
++  bool AddPool() IPLR_REQUIRES(mutex_);
++
++  DrawRecordPoolsVK(const DrawRecordPoolsVK&) = delete;
++  DrawRecordPoolsVK& operator=(const DrawRecordPoolsVK&) = delete;
++};
++
++/// prismarine: everything that one draw of a Flutter GPU pass bound and
++/// drew, with a descriptor set of its own and the objects that its bindings
++/// hold, so that a replay draws it again without its bindings. A command
++/// buffer that binds the record tracks it.
++struct DrawRecordVK final : public SharedObjectVK {
++  ~DrawRecordVK() override;
++
++  std::shared_ptr<DrawRecordPoolsVK> pools;
++  uint32_t pool = 0;
++  vk::Pipeline pipeline;
++  vk::PipelineLayout layout;
++  vk::DescriptorSet set;
++  std::vector<uint32_t> offsets;
++  // The descriptors of the set by handle, offset, range and layout, which
++  // McsmCompareRecords compares.
++  std::vector<uint64_t> writes;
++  std::array<vk::Buffer, kMaxVertexBuffers> vertex_buffers{};
++  std::array<vk::DeviceSize, kMaxVertexBuffers> vertex_offsets{};
++  size_t vertex_count = 0;
++  bool indexed = false;
++  vk::Buffer index_buffer;
++  vk::DeviceSize index_offset = 0;
++  vk::IndexType index_type = vk::IndexType::eUint16;
++  size_t element_count = 0;
++  size_t instance_count = 1;
++  size_t base_vertex = 0;
++  bool indirect = false;
++  vk::Buffer args;
++  vk::DeviceSize args_offset = 0;
++  std::vector<std::shared_ptr<const DeviceBuffer>> buffers;
++  std::vector<std::shared_ptr<const TextureSourceVK>> textures;
++  std::vector<std::shared_ptr<SharedObjectVK>> objects;
++  // The serial of the last pass whose command buffer tracks the record.
++  uint64_t tracked_pass = 0;
++};
++
++}  // namespace impeller
++
++#endif  // FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_DRAW_RECORD_VK_H_
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
+index 47580044d9d..fa5474db6ba 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
+@@ -6,6 +6,7 @@
+ 
+ #include <algorithm>
+ #include <array>
++#include <atomic>
+ #include <cstdint>
+ 
+ #include "fml/status.h"
+@@ -19,6 +20,7 @@
+ #include "impeller/renderer/backend/vulkan/command_buffer_vk.h"
+ #include "impeller/renderer/backend/vulkan/context_vk.h"
+ #include "impeller/renderer/backend/vulkan/device_buffer_vk.h"
++#include "impeller/renderer/backend/vulkan/draw_record_vk.h"
+ #include "impeller/renderer/backend/vulkan/formats_vk.h"
+ #include "impeller/renderer/backend/vulkan/pipeline_vk.h"
+ #include "impeller/renderer/backend/vulkan/render_pass_builder_vk.h"
+@@ -29,6 +31,11 @@
+ namespace impeller {
+ 
+ namespace {
++// prismarine: a serial that no other pass of the process gets.
++uint64_t McsmNextPassSerial() {
++  static std::atomic<uint64_t> next{1};
++  return next.fetch_add(1, std::memory_order_relaxed);
++}
+ // mcsm9: whether a depth attachment is also sampled by shaders (a stored
+ // depth texture with shader-read usage): it then ends its pass shader-read.
+ bool McsmDepthIsSampled(const Texture& texture) {
+@@ -213,7 +220,9 @@ uint64_t McsmAttachmentsKey(const RenderTarget& target, bool is_swapchain) {
+ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
+                            const RenderTarget& target,
+                            std::shared_ptr<CommandBufferVK> command_buffer)
+-    : RenderPass(context, target), command_buffer_(std::move(command_buffer)) {
++    : RenderPass(context, target),
++      command_buffer_(std::move(command_buffer)),
++      mcsm_pass_serial_(McsmNextPassSerial()) {
+   const ColorAttachment& color0 = render_target_.GetColorAttachment(0);
+   color_image_vk_ = color0.texture;
+   resolve_image_vk_ = color0.resolve_texture;
+@@ -589,7 +598,13 @@ void RenderPassVK::SetBaseVertex(uint64_t value) {
+ // |RenderPass|
+ void RenderPassVK::SetViewport(Viewport viewport) {
+   vk::Viewport viewport_vk = ToVkViewport(viewport);
++  // prismarine: unless it is the viewport set last.
++  if (mcsm_viewport_set_ && viewport_vk == mcsm_viewport_) {
++    return;
++  }
+   command_buffer_vk_.setViewport(0, 1, &viewport_vk);
++  mcsm_viewport_ = viewport_vk;
++  mcsm_viewport_set_ = true;
+ }
+ 
+ // |RenderPass|
+@@ -598,7 +613,13 @@ void RenderPassVK::SetScissor(IRect32 scissor) {
+       vk::Rect2D()
+           .setOffset(vk::Offset2D(scissor.GetX(), scissor.GetY()))
+           .setExtent(vk::Extent2D(scissor.GetWidth(), scissor.GetHeight()));
++  // prismarine: unless it is the scissor set last.
++  if (mcsm_scissor_set_ && scissor_vk == mcsm_scissor_) {
++    return;
++  }
+   command_buffer_vk_.setScissor(0, 1, &scissor_vk);
++  mcsm_scissor_ = scissor_vk;
++  mcsm_scissor_set_ = true;
+ }
+ 
+ // |RenderPass|
+@@ -623,6 +644,8 @@ bool RenderPassVK::McsmSetViewports(const Viewport* viewports,
+   }
+   command_buffer_vk_.setViewport(0, kMax, vp.data());
+   command_buffer_vk_.setScissor(0, kMax, sc.data());
++  mcsm_viewport_set_ = false;
++  mcsm_scissor_set_ = false;
+   return true;
+ }
+ 
+@@ -637,6 +660,209 @@ bool RenderPassVK::McsmAlreadyTracked(const void* object) {
+   return false;
+ }
+ 
++// |RenderPass|
++void RenderPassVK::McsmRecordNextDraw() {
++  mcsm_make_record_ = true;
++  mcsm_made_record_ = nullptr;
++  mcsm_record_buffers_.clear();
++  mcsm_record_textures_.clear();
++  mcsm_record_objects_.clear();
++}
++
++// |RenderPass|
++std::shared_ptr<void> RenderPassVK::McsmTakeDrawRecord() {
++  return std::move(mcsm_made_record_);
++}
++
++void RenderPassVK::McsmKeepForRecord(
++    const std::shared_ptr<const DeviceBuffer>& buffer) {
++  if (mcsm_make_record_ && buffer) {
++    mcsm_record_buffers_.push_back(buffer);
++  }
++}
++
++void RenderPassVK::McsmMakeRecord(vk::Pipeline pipeline,
++                                  vk::PipelineLayout layout,
++                                  vk::DescriptorSet set,
++                                  uint32_t pool,
++                                  const std::vector<uint32_t>& offsets,
++                                  const BufferView& indirect) {
++  auto r = std::make_shared<DrawRecordVK>();
++  r->pools = ContextVK::Cast(*context_).McsmRecordPools();
++  r->pool = pool;
++  r->set = set;
++  r->pipeline = pipeline;
++  r->layout = layout;
++  r->offsets = offsets;
++  McsmWriteKey(r->writes);
++  r->vertex_count = mcsm_draw_vertex_count_;
++  for (size_t i = 0; i < r->vertex_count; i++) {
++    r->vertex_buffers[i] = mcsm_vertex_buffers_[i];
++    r->vertex_offsets[i] = mcsm_vertex_offsets_[i];
++  }
++  r->indexed = has_index_buffer_;
++  r->index_buffer = mcsm_index_buffer_;
++  r->index_offset = mcsm_index_offset_;
++  r->index_type = mcsm_index_type_;
++  r->element_count = element_count_;
++  r->instance_count = instance_count_;
++  r->base_vertex = base_vertex_;
++  if (indirect) {
++    BufferView args = indirect;
++    r->indirect = true;
++    r->args = DeviceBufferVK::Cast(*args.GetBuffer()).GetBuffer();
++    r->args_offset = args.GetRange().offset;
++    if (auto owner = args.TakeBuffer()) {
++      mcsm_record_buffers_.push_back(std::move(owner));
++    }
++  }
++  r->buffers = std::move(mcsm_record_buffers_);
++  r->textures = std::move(mcsm_record_textures_);
++  r->objects = std::move(mcsm_record_objects_);
++  // The command buffer that binds the record's set holds the record.
++  r->tracked_pass = mcsm_pass_serial_;
++  command_buffer_->Track(std::static_pointer_cast<SharedObjectVK>(r));
++  mcsm_made_record_ = std::move(r);
++}
++
++void RenderPassVK::McsmWriteKey(std::vector<uint64_t>& key) const {
++  key.clear();
++  for (auto i = 0u; i < descriptor_write_offset_; i++) {
++    const auto& w = write_workspace_[i];
++    key.push_back((static_cast<uint64_t>(w.dstBinding) << 32) |
++                  static_cast<uint64_t>(w.descriptorType));
++    if (w.pBufferInfo != nullptr) {
++      key.push_back(reinterpret_cast<uint64_t>(
++          static_cast<VkBuffer>(w.pBufferInfo->buffer)));
++      key.push_back(w.pBufferInfo->offset);
++      key.push_back(w.pBufferInfo->range);
++    } else if (w.pImageInfo != nullptr) {
++      key.push_back(reinterpret_cast<uint64_t>(
++          static_cast<VkImageView>(w.pImageInfo->imageView)));
++      key.push_back(reinterpret_cast<uint64_t>(
++          static_cast<VkSampler>(w.pImageInfo->sampler)));
++      key.push_back(static_cast<uint64_t>(w.pImageInfo->imageLayout));
++    } else if (w.pTexelBufferView != nullptr) {
++      key.push_back(reinterpret_cast<uint64_t>(
++          static_cast<VkBufferView>(*w.pTexelBufferView)));
++    }
++  }
++}
++
++// |RenderPass|
++int RenderPassVK::McsmCompareRecords(const std::shared_ptr<void>& a,
++                                     const std::shared_ptr<void>& b) {
++  auto x = std::static_pointer_cast<DrawRecordVK>(a);
++  auto y = std::static_pointer_cast<DrawRecordVK>(b);
++  if (!x || !y) {
++    return 1;
++  }
++  if (x->pipeline != y->pipeline || x->layout != y->layout) {
++    return 2;
++  }
++  if (x->writes != y->writes) {
++    return 3;
++  }
++  if (x->offsets != y->offsets) {
++    return 4;
++  }
++  if (x->vertex_count != y->vertex_count) {
++    return 5;
++  }
++  for (size_t i = 0; i < x->vertex_count; i++) {
++    if (x->vertex_buffers[i] != y->vertex_buffers[i] ||
++        x->vertex_offsets[i] != y->vertex_offsets[i]) {
++      return 6;
++    }
++  }
++  if (x->indexed != y->indexed ||
++      (x->indexed && (x->index_buffer != y->index_buffer ||
++                      x->index_offset != y->index_offset ||
++                      x->index_type != y->index_type))) {
++    return 7;
++  }
++  if (x->element_count != y->element_count ||
++      x->instance_count != y->instance_count ||
++      x->base_vertex != y->base_vertex) {
++    return 8;
++  }
++  if (x->indirect != y->indirect ||
++      (x->indirect && (x->args != y->args || x->args_offset != y->args_offset))) {
++    return 9;
++  }
++  return 0;
++}
++
++// |RenderPass|
++bool RenderPassVK::McsmDrawRecorded(const std::shared_ptr<void>& record) {
++  auto* r = static_cast<DrawRecordVK*>(record.get());
++  if (r == nullptr) {
++    return false;
++  }
++  if (r->tracked_pass != mcsm_pass_serial_) {
++    command_buffer_->Track(std::static_pointer_cast<SharedObjectVK>(
++        std::static_pointer_cast<DrawRecordVK>(record)));
++    r->tracked_pass = mcsm_pass_serial_;
++  }
++  if (r->pipeline != mcsm_bound_pipeline_) {
++    command_buffer_vk_.bindPipeline(vk::PipelineBindPoint::eGraphics,
++                                    r->pipeline);
++    mcsm_bound_pipeline_ = r->pipeline;
++  }
++  if (r->layout != mcsm_bound_layout_ || r->set != mcsm_bound_set_ ||
++      r->offsets != mcsm_bound_offsets_) {
++    command_buffer_vk_.bindDescriptorSets(
++        vk::PipelineBindPoint::eGraphics, r->layout, 0, 1, &r->set,
++        static_cast<uint32_t>(r->offsets.size()),
++        r->offsets.empty() ? nullptr : r->offsets.data());
++    mcsm_bound_layout_ = r->layout;
++    mcsm_bound_set_ = r->set;
++    mcsm_bound_offsets_ = r->offsets;
++  }
++  // The set of the next draw is not the one that the pass wrote last.
++  mcsm_set_key_.clear();
++  if (r->vertex_count > 0) {
++    bool same = r->vertex_count == mcsm_vertex_count_;
++    for (size_t i = 0; same && i < r->vertex_count; i++) {
++      same = r->vertex_buffers[i] == mcsm_vertex_buffers_[i] &&
++             r->vertex_offsets[i] == mcsm_vertex_offsets_[i];
++    }
++    if (!same) {
++      command_buffer_vk_.bindVertexBuffers(0u, r->vertex_count,
++                                           r->vertex_buffers.data(),
++                                           r->vertex_offsets.data());
++      mcsm_vertex_buffers_ = r->vertex_buffers;
++      mcsm_vertex_offsets_ = r->vertex_offsets;
++      mcsm_vertex_count_ = r->vertex_count;
++    }
++  }
++  if (r->indexed &&
++      (r->index_buffer != mcsm_index_buffer_ ||
++       r->index_offset != mcsm_index_offset_ ||
++       r->index_type != mcsm_index_type_)) {
++    command_buffer_vk_.bindIndexBuffer(r->index_buffer, r->index_offset,
++                                       r->index_type);
++    mcsm_index_buffer_ = r->index_buffer;
++    mcsm_index_offset_ = r->index_offset;
++    mcsm_index_type_ = r->index_type;
++  }
++  if (r->indirect) {
++    if (r->indexed) {
++      command_buffer_vk_.drawIndexedIndirect(r->args, r->args_offset, 1u, 20u);
++    } else {
++      command_buffer_vk_.drawIndirect(r->args, r->args_offset, 1u, 16u);
++    }
++  } else if (r->indexed) {
++    command_buffer_vk_.drawIndexed(r->element_count, r->instance_count, 0u,
++                                   r->base_vertex, 0u);
++  } else {
++    command_buffer_vk_.draw(r->element_count, r->instance_count,
++                            r->base_vertex, 0u);
++  }
++  ResetDrawState();
++  return true;
++}
++
+ // |RenderPass|
+ void RenderPassVK::SetElementCount(size_t count) {
+   element_count_ = count;
+@@ -665,7 +891,9 @@ bool RenderPassVK::SetVertexBuffer(BufferView vertex_buffers[],
+     if (device_buffer && !McsmAlreadyTracked(device_buffer.get())) {
+       command_buffer_->Track(device_buffer);
+     }
++    McsmKeepForRecord(device_buffer);
+   }
++  mcsm_draw_vertex_count_ = vertex_buffer_count;
+ 
+   // Bind the vertex buffers (mcsm8: unless they are the ones bound).
+   bool same = vertex_buffer_count == mcsm_vertex_count_;
+@@ -673,7 +901,8 @@ bool RenderPassVK::SetVertexBuffer(BufferView vertex_buffers[],
+     same = buffers[i] == mcsm_vertex_buffers_[i] &&
+            vertex_buffer_offsets[i] == mcsm_vertex_offsets_[i];
+   }
+-  if (!same) {
++  // prismarine: Vulkan refuses a bind of no buffers.
++  if (!same && vertex_buffer_count > 0) {
+     command_buffer_vk_.bindVertexBuffers(0u, vertex_buffer_count, buffers,
+                                          vertex_buffer_offsets);
+     for (size_t i = 0; i < vertex_buffer_count; i++) {
+@@ -713,6 +942,7 @@ bool RenderPassVK::SetIndexBuffer(BufferView index_buffer,
+         !command_buffer_->Track(index_buffer)) {
+       return false;
+     }
++    McsmKeepForRecord(index_buffer);
+ 
+     vk::Buffer index_buffer_handle =
+         DeviceBufferVK::Cast(*index_buffer_view.GetBuffer()).GetBuffer();
+@@ -817,65 +1047,85 @@ fml::Status RenderPassVK::Draw() {
+                        "A uniform block of the pipeline is not bound.");
+   }
+ 
+-  auto& key = mcsm_key_scratch_;
+-  key.clear();
+-  key.push_back(reinterpret_cast<uint64_t>(
+-      static_cast<VkDescriptorSetLayout>(pipeline_vk.GetDescriptorSetLayout())));
+-  for (auto i = 0u; i < descriptor_write_offset_; i++) {
+-    const auto& w = write_workspace_[i];
+-    key.push_back((static_cast<uint64_t>(w.dstBinding) << 32) |
+-                  static_cast<uint64_t>(w.descriptorType));
+-    if (w.pBufferInfo != nullptr) {
+-      key.push_back(reinterpret_cast<uint64_t>(
+-          static_cast<VkBuffer>(w.pBufferInfo->buffer)));
+-      key.push_back(w.pBufferInfo->offset);
+-      key.push_back(w.pBufferInfo->range);
+-    } else if (w.pImageInfo != nullptr) {
+-      key.push_back(reinterpret_cast<uint64_t>(
+-          static_cast<VkImageView>(w.pImageInfo->imageView)));
+-      key.push_back(reinterpret_cast<uint64_t>(
+-          static_cast<VkSampler>(w.pImageInfo->sampler)));
+-      key.push_back(static_cast<uint64_t>(w.pImageInfo->imageLayout));
+-    } else if (w.pTexelBufferView != nullptr) {  // mcsm9
+-      key.push_back(reinterpret_cast<uint64_t>(
+-          static_cast<VkBufferView>(*w.pTexelBufferView)));
++  // prismarine: a draw that makes a record writes a set of its own, which
++  // the record keeps and its replays bind.
++  const bool make_record = mcsm_make_record_ &&
++                           !pipeline_uses_input_attachments_ &&
++                           !immutable_sampler_;
++  vk::DescriptorSet descriptor_set = mcsm_bound_set_;
++  bool reuse_set = false;
++  uint32_t record_pool = 0;
++  if (make_record) {
++    descriptor_set = ContextVK::Cast(*context_).McsmRecordPools()->Make(
++        pipeline_vk.GetDescriptorSetLayout(), write_workspace_.data(),
++        descriptor_write_offset_, record_pool);
++    if (!descriptor_set) {
++      ResetDrawState();
++      return fml::Status(fml::StatusCode::kAborted,
++                         "Could not allocate the set of a draw record.");
+     }
++    mcsm_set_key_.clear();
+   }
+-  vk::DescriptorSet descriptor_set = mcsm_bound_set_;
+-  bool reuse_set = mcsm_bound_set_ && key == mcsm_set_key_;
+-  uint64_t key_hash = 1469598103934665603ull;
+-  if (!reuse_set) {
+-    for (uint64_t v : key) {
+-      key_hash = (key_hash ^ v) * 1099511628211ull;
++  if (!make_record) {
++    auto& key = mcsm_key_scratch_;
++    key.clear();
++    key.push_back(reinterpret_cast<uint64_t>(static_cast<VkDescriptorSetLayout>(
++        pipeline_vk.GetDescriptorSetLayout())));
++    for (auto i = 0u; i < descriptor_write_offset_; i++) {
++      const auto& w = write_workspace_[i];
++      key.push_back((static_cast<uint64_t>(w.dstBinding) << 32) |
++                    static_cast<uint64_t>(w.descriptorType));
++      if (w.pBufferInfo != nullptr) {
++        key.push_back(reinterpret_cast<uint64_t>(
++            static_cast<VkBuffer>(w.pBufferInfo->buffer)));
++        key.push_back(w.pBufferInfo->offset);
++        key.push_back(w.pBufferInfo->range);
++      } else if (w.pImageInfo != nullptr) {
++        key.push_back(reinterpret_cast<uint64_t>(
++            static_cast<VkImageView>(w.pImageInfo->imageView)));
++        key.push_back(reinterpret_cast<uint64_t>(
++            static_cast<VkSampler>(w.pImageInfo->sampler)));
++        key.push_back(static_cast<uint64_t>(w.pImageInfo->imageLayout));
++      } else if (w.pTexelBufferView != nullptr) {  // mcsm9
++        key.push_back(reinterpret_cast<uint64_t>(
++            static_cast<VkBufferView>(*w.pTexelBufferView)));
++      }
+     }
+-    auto found = mcsm_set_cache_.find(key_hash);
+-    if (found != mcsm_set_cache_.end()) {
+-      for (const auto& entry : found->second) {
+-        if (entry.key == key) {
+-          descriptor_set = entry.set;
+-          reuse_set = true;
+-          mcsm_set_key_ = key;
+-          break;
++    reuse_set = mcsm_bound_set_ && key == mcsm_set_key_;
++    uint64_t key_hash = 1469598103934665603ull;
++    if (!reuse_set) {
++      for (uint64_t v : key) {
++        key_hash = (key_hash ^ v) * 1099511628211ull;
++      }
++      auto found = mcsm_set_cache_.find(key_hash);
++      if (found != mcsm_set_cache_.end()) {
++        for (const auto& entry : found->second) {
++          if (entry.key == key) {
++            descriptor_set = entry.set;
++            reuse_set = true;
++            mcsm_set_key_ = key;
++            break;
++          }
+         }
+       }
+     }
+-  }
+-  if (!reuse_set) {
+-    auto descriptor_result = command_buffer_->AllocateDescriptorSets(
+-        pipeline_vk.GetDescriptorSetLayout(), pipeline_vk.GetPipelineKey(),
+-        context_vk);
+-    if (!descriptor_result.ok()) {
+-      return fml::Status(fml::StatusCode::kAborted,
+-                         "Could not allocate descriptor sets.");
+-    }
+-    descriptor_set = descriptor_result.value();
+-    for (auto i = 0u; i < descriptor_write_offset_; i++) {
+-      write_workspace_[i].dstSet = descriptor_set;
++    if (!reuse_set) {
++      auto descriptor_result = command_buffer_->AllocateDescriptorSets(
++          pipeline_vk.GetDescriptorSetLayout(), pipeline_vk.GetPipelineKey(),
++          context_vk);
++      if (!descriptor_result.ok()) {
++        return fml::Status(fml::StatusCode::kAborted,
++                           "Could not allocate descriptor sets.");
++      }
++      descriptor_set = descriptor_result.value();
++      for (auto i = 0u; i < descriptor_write_offset_; i++) {
++        write_workspace_[i].dstSet = descriptor_set;
++      }
++      context_vk.GetDevice().updateDescriptorSets(
++          descriptor_write_offset_, write_workspace_.data(), 0u, {});
++      mcsm_set_cache_[key_hash].push_back({key, descriptor_set});
++      mcsm_set_key_.swap(key);
+     }
+-    context_vk.GetDevice().updateDescriptorSets(
+-        descriptor_write_offset_, write_workspace_.data(), 0u, {});
+-    mcsm_set_cache_[key_hash].push_back({key, descriptor_set});
+-    mcsm_set_key_.swap(key);
+   }
+ 
+   const vk::Pipeline vk_pipeline = pipeline_vk.GetPipeline();
+@@ -906,6 +1156,11 @@ fml::Status RenderPassVK::Draw() {
+         command_buffer_vk_, TextureVK::Cast(*color_image_vk_).GetImage());
+   }
+ 
++  if (make_record) {
++    McsmMakeRecord(vk_pipeline, pipeline_layout, descriptor_set, record_pool,
++                   offsets, mcsm_indirect_);
++  }
++
+   if (mcsm_indirect_) {
+     // mcsm9: counts from an argument buffer.
+     std::shared_ptr<const DeviceBuffer> args = mcsm_indirect_.TakeBuffer();
+@@ -959,6 +1214,8 @@ void RenderPassVK::ResetDrawState() {
+   pipeline_uses_input_attachments_ = false;
+   immutable_sampler_ = nullptr;
+   mcsm_indirect_ = {};
++  mcsm_make_record_ = false;
++  mcsm_draw_vertex_count_ = 0;
+ }
+ 
+ // The RenderPassVK binding methods only need the binding, set, and buffer type
+@@ -996,6 +1253,7 @@ bool RenderPassVK::BindResource(size_t binding,
+       !command_buffer_->Track(device_buffer)) {
+     return false;
+   }
++  McsmKeepForRecord(device_buffer);
+ 
+   uint32_t offset = view.GetRange().offset;
+ 
+@@ -1042,6 +1300,9 @@ bool RenderPassVK::BindResource(ShaderStage stage,
+   if (!McsmAlreadyTracked(texture.get()) && !command_buffer_->Track(texture)) {
+     return false;
+   }
++  if (mcsm_make_record_) {
++    mcsm_record_textures_.push_back(texture_vk.GetTextureSource());
++  }
+ 
+   if (!immutable_sampler_) {
+     immutable_sampler_ = texture_vk.GetImmutableSamplerVariant(sampler_vk);
+@@ -1086,6 +1347,10 @@ bool RenderPassVK::McsmBindTexelBuffer(ShaderStage stage,
+       !command_buffer_->Track(texel)) {
+     return false;
+   }
++  McsmKeepForRecord(owner);
++  if (mcsm_make_record_) {
++    mcsm_record_objects_.push_back(texel);
++  }
+   vk::BufferView& slot_view = mcsm_texel_workspace_[descriptor_write_offset_];
+   slot_view = texel->Get();
+   vk::WriteDescriptorSet write_set;
+@@ -1111,6 +1376,9 @@ bool RenderPassVK::McsmBindSeparateTexture(ShaderStage stage,
+   if (!command_buffer_->Track(texture)) {
+     return false;
+   }
++  if (mcsm_make_record_) {
++    mcsm_record_textures_.push_back(texture_vk.GetTextureSource());
++  }
+   vk::DescriptorImageInfo image_info;
+   image_info.imageLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
+   image_info.imageView = texture_vk.GetImageView();
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
+index af690a60178..e760d6e7f80 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
+@@ -9,6 +9,7 @@
+ #include "impeller/renderer/backend/vulkan/context_vk.h"
+ #include "impeller/renderer/backend/vulkan/pipeline_vk.h"
+ #include "impeller/renderer/backend/vulkan/shared_object_vk.h"
++#include "impeller/renderer/backend/vulkan/texture_source_vk.h"
+ #include "impeller/renderer/command_buffer.h"
+ #include <unordered_map>
+ 
+@@ -102,6 +103,31 @@ class RenderPassVK final : public RenderPass {
+   vk::DeviceSize mcsm_index_offset_ = 0;
+   vk::IndexType mcsm_index_type_ = vk::IndexType::eUint16;
+   std::array<const void*, 64> mcsm_tracked_ = {};
++  // prismarine: the viewport and scissor of slot 0 that the pass set last.
++  vk::Viewport mcsm_viewport_;
++  vk::Rect2D mcsm_scissor_;
++  bool mcsm_viewport_set_ = false;
++  bool mcsm_scissor_set_ = false;
++  // prismarine: the serial of this pass, which no other pass gets, the
++  // record that the next draw makes, the objects that its bindings hold and
++  // the vertex buffers that the draw set (none when it set none).
++  const uint64_t mcsm_pass_serial_;
++  bool mcsm_make_record_ = false;
++  std::shared_ptr<void> mcsm_made_record_;
++  std::vector<std::shared_ptr<const DeviceBuffer>> mcsm_record_buffers_;
++  std::vector<std::shared_ptr<const TextureSourceVK>> mcsm_record_textures_;
++  std::vector<std::shared_ptr<SharedObjectVK>> mcsm_record_objects_;
++  size_t mcsm_draw_vertex_count_ = 0;
++  void McsmKeepForRecord(const std::shared_ptr<const DeviceBuffer>& buffer);
++  void McsmMakeRecord(vk::Pipeline pipeline,
++                      vk::PipelineLayout layout,
++                      vk::DescriptorSet set,
++                      uint32_t pool,
++                      const std::vector<uint32_t>& offsets,
++                      const BufferView& indirect);
++  // The descriptors of the pending writes by handle, offset, range and
++  // layout.
++  void McsmWriteKey(std::vector<uint64_t>& key) const;
+   size_t mcsm_tracked_next_ = 0;
+   // Whether [object] was tracked already by this pass (remembering it if not).
+   bool McsmAlreadyTracked(const void* object);
+@@ -133,6 +159,19 @@ class RenderPassVK final : public RenderPass {
+                         const IRect32* scissors,
+                         size_t count) override;
+ 
++  // |RenderPass|
++  void McsmRecordNextDraw() override;
++
++  // |RenderPass|
++  std::shared_ptr<void> McsmTakeDrawRecord() override;
++
++  // |RenderPass|
++  bool McsmDrawRecorded(const std::shared_ptr<void>& record) override;
++
++  // |RenderPass|
++  int McsmCompareRecords(const std::shared_ptr<void>& a,
++                         const std::shared_ptr<void>& b) override;
++
+   // |RenderPass|
+   void SetElementCount(size_t count) override;
+ 
+diff --git a/engine/src/flutter/impeller/renderer/render_pass.h b/engine/src/flutter/impeller/renderer/render_pass.h
+index ab5e0f5f76b..bb4aeca0831 100644
+--- a/engine/src/flutter/impeller/renderer/render_pass.h
++++ b/engine/src/flutter/impeller/renderer/render_pass.h
+@@ -92,6 +92,32 @@ class RenderPass : public ResourceBinder {
+                                 const IRect32* scissors,
+                                 size_t count);
+ 
++  //----------------------------------------------------------------------------
++  /// prismarine: the next Draw makes the backend's record of the draw, which
++  /// McsmTakeDrawRecord then returns. A backend without records returns null.
++  ///
++  virtual void McsmRecordNextDraw() {}
++
++  virtual std::shared_ptr<void> McsmTakeDrawRecord() { return nullptr; }
++
++  //----------------------------------------------------------------------------
++  /// prismarine: draws [record] again with the pipeline, bindings, buffers and
++  /// counts that it holds, and the stencil reference, viewport and scissor set
++  /// on the pass. False where the backend has no records.
++  ///
++  virtual bool McsmDrawRecorded(const std::shared_ptr<void>& record) {
++    return false;
++  }
++
++  //----------------------------------------------------------------------------
++  /// prismarine: 0 when two records of the backend draw the same, else the
++  /// first part that differs.
++  ///
++  virtual int McsmCompareRecords(const std::shared_ptr<void>& a,
++                                 const std::shared_ptr<void>& b) {
++    return 0;
++  }
++
+   //----------------------------------------------------------------------------
+   /// The number of elements to draw. When only a vertex buffer is set, this is
+   /// the vertex count. When an index buffer is set, this is the index count.
+diff --git a/engine/src/flutter/lib/gpu/kept_draw.h b/engine/src/flutter/lib/gpu/kept_draw.h
+index 7e49ade8350..1fbb7c3c868 100644
+--- a/engine/src/flutter/lib/gpu/kept_draw.h
++++ b/engine/src/flutter/lib/gpu/kept_draw.h
+@@ -5,6 +5,7 @@
+ #ifndef FLUTTER_LIB_GPU_KEPT_DRAW_H_
+ #define FLUTTER_LIB_GPU_KEPT_DRAW_H_
+ 
++#include <array>
+ #include <cstdint>
+ #include <memory>
+ #include <optional>
+@@ -32,6 +33,15 @@ struct KeptBuffer {
+   explicit operator bool() const { return place >= 0 || bool(view); }
+ };
+ 
++/// prismarine: the most places of the frame table that a draw with a
++/// backend record binds.
++inline constexpr size_t kKeptRecordPlaces = 8;
++
++/// prismarine: the most backend records that a kept draw keeps, the oldest
++/// replaced first. A draw whose buffers take turns over three frames has
++/// three.
++inline constexpr size_t kKeptRecords = 4;
++
+ /// prismarine: the kinds of the bindings of a kept draw, in the order that
+ /// RenderPass::Draw sends them.
+ enum class KeptKind : uint8_t {
+@@ -77,6 +87,21 @@ struct KeptDraw {
+   // False when a binding holds a buffer that the draw does not own and that
+   // is not in the frame table. A replay of such a draw fails.
+   bool keepable = true;
++
++  // The places of the frame table that the draw binds, in order.
++  std::vector<int32_t> places;
++
++  // The backend's records of the draw (impeller::RenderPass::
++  // McsmTakeDrawRecord), each for the buffers that its places held, which a
++  // replay with the same buffers sends again without the bindings. A record
++  // holds those buffers, so that no other buffer takes their address while
++  // the record stands.
++  struct BackendRecord {
++    std::array<const impeller::DeviceBuffer*, kKeptRecordPlaces> table{};
++    std::shared_ptr<void> record;
++  };
++  mutable std::unique_ptr<std::array<BackendRecord, kKeptRecords>> backend;
++  mutable size_t backend_next = 0;
+ };
+ 
+ /// prismarine: compares two kept draws. Returns 0 when they send the same,
+diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
+index 63b56949237..cfc3db9cbc6 100644
+--- a/engine/src/flutter/lib/gpu/kept_draws.cc
++++ b/engine/src/flutter/lib/gpu/kept_draws.cc
+@@ -178,6 +178,9 @@ KeptBuffer RenderPass::Keep(const impeller::BufferView& view,
+   if (found != frame_index_.end() && found->first == buffer) {
+     kept.place = found->second;
+     kept.range = view.GetRange();
++    if (keep_places_) {
++      keep_places_->push_back(kept.place);
++    }
+     return kept;
+   }
+   kept.view = view;
+@@ -263,6 +266,7 @@ void RenderPass::Record(
+     bool indexed,
+     const impeller::BufferView& indirect) {
+   auto d = std::make_shared<KeptDraw>();
++  keep_places_ = &d->places;
+   d->render_pipeline = render_pipeline_;
+   d->pipeline = pipeline;
+   bool keepable = true;
+@@ -345,6 +349,7 @@ void RenderPass::Record(
+     d->viewport = viewport;
+   }
+   d->keepable = keepable;
++  keep_places_ = nullptr;
+   recording_->draws.push_back(std::move(d));
+ }
+ 
+@@ -364,6 +369,23 @@ void NoteFailure(int cause) {
+                    << counts[2] << " viewports, " << counts[3] << " draws";
+   }
+ }
++
++// With PRISMARINE_KEPT_LOG set, the replays drawn from a backend record and
++// the records made, logged every 100,000 replays.
++void NoteRecord(bool drawn) {
++  static const bool log = std::getenv("PRISMARINE_KEPT_LOG") != nullptr;
++  if (!log) {
++    return;
++  }
++  static size_t from_records = 0, made = 0;
++  (drawn ? from_records : made)++;
++  if ((from_records + made) % 100000 == 0) {
++    FML_LOG(ERROR) << "kept draws: " << from_records
++                   << " replays drawn from backend records, " << made
++                   << " records made";
++  }
++}
++
+ }  // namespace
+ 
+ bool RenderPass::ReplayOne(const KeptDraw& d) {
+@@ -387,6 +409,42 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+   }
+   const auto backend = GetContext()->GetBackendType();
+   const bool vulkan = backend == impeller::Context::BackendType::kVulkan;
++  // The buffers that the draw's places hold now, which pick the backend's
++  // record of the draw. Vulkan keeps records.
++  std::array<const impeller::DeviceBuffer*, kKeptRecordPlaces> table{};
++  const bool recordable = vulkan && d.places.size() <= table.size();
++  if (recordable) {
++    for (size_t i = 0; i < d.places.size(); i++) {
++      table[i] = frame_table_[d.places[i]].get();
++    }
++    // PRISMARINE_VK_RECORD_CHECK=1 draws through the bindings and compares
++    // the record that makes with the kept one.
++    static const bool check = std::getenv("PRISMARINE_VK_RECORD_CHECK");
++    for (size_t i = 0; d.backend && i < d.backend->size(); i++) {
++      const auto& r = (*d.backend)[i];
++      if (!r.record || r.table != table) {
++        continue;
++      }
++      if (check) {
++        check_record_ = r.record;
++        break;
++      }
++      render_pass_->SetStencilReference(d.stencil_reference);
++      if (!ReplayViewports(d)) {
++        NoteFailure(2);
++        return false;
++      }
++      if (render_pass_->McsmDrawRecorded(r.record)) {
++        NoteRecord(true);
++        return true;
++      }
++      break;
++    }
++  }
++  // The record keeps what the bindings that follow hold.
++  if (recordable) {
++    render_pass_->McsmRecordNextDraw();
++  }
+   render_pass_->SetPipeline(impeller::PipelineRef(d.pipeline));
+   for (const auto& b : d.bindings) {
+     switch (b.kind) {
+@@ -491,19 +549,9 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+   render_pass_->SetElementCount(d.element_count);
+   render_pass_->SetInstanceCount(d.instance_count);
+   render_pass_->SetStencilReference(d.stencil_reference);
+-  // A draw recorded without a viewport or a scissor had the whole target.
+-  if (!d.viewports.empty()) {
+-    if (!render_pass_->McsmSetViewports(d.viewports.data(), d.scissors.data(),
+-                                        d.viewports.size())) {
+-      NoteFailure(2);
+-      return false;
+-    }
+-  } else {
+-    const auto size = render_pass_->GetRenderTargetSize();
+-    render_pass_->SetViewport(d.viewport.value_or(
+-        impeller::Viewport{.rect = impeller::Rect::MakeSize(size)}));
+-    render_pass_->SetScissor(
+-        d.scissor.value_or(impeller::IRect32::MakeSize(size)));
++  if (!ReplayViewports(d)) {
++    NoteFailure(2);
++    return false;
+   }
+   if (d.indirect) {
+     render_pass_->McsmSetIndirect(Resolve(d.indirect, ok));
+@@ -512,6 +560,52 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+     NoteFailure(3);
+     return false;
+   }
++  if (recordable) {
++    if (auto record = render_pass_->McsmTakeDrawRecord()) {
++      if (check_record_) {
++        const int part =
++            render_pass_->McsmCompareRecords(check_record_, record);
++        check_record_ = nullptr;
++        static size_t compared = 0, differ = 0;
++        compared++;
++        if (part != 0) {
++          differ++;
++          FML_LOG(ERROR) << "kept draws: a backend record differs in part "
++                         << part << " (" << differ << " of " << compared << ")";
++        }
++        if (compared % 100000 == 0) {
++          FML_LOG(ERROR) << "kept draws: " << compared
++                         << " backend records compared, " << differ
++                         << " differ";
++        }
++        return true;
++      }
++      if (!d.backend) {
++        // alloc: a kept draw's first backend record
++        d.backend = std::make_unique<
++            std::array<KeptDraw::BackendRecord, kKeptRecords>>();
++      }
++      NoteRecord(false);
++      auto& slot = (*d.backend)[d.backend_next];
++      d.backend_next = (d.backend_next + 1) % d.backend->size();
++      slot.table = table;
++      slot.record = std::move(record);
++    }
++  }
++  return true;
++}
++
++bool RenderPass::ReplayViewports(const KeptDraw& d) {
++  // A draw recorded without a viewport or a scissor had the whole target.
++  if (!d.viewports.empty()) {
++    return render_pass_->McsmSetViewports(d.viewports.data(), d.scissors.data(),
++                                          d.viewports.size());
++  }
++  const auto size = render_pass_->GetRenderTargetSize();
++  render_pass_->SetViewport(d.viewport.value_or(
++      impeller::Viewport{.rect = impeller::Rect::MakeSize(size)}));
++  render_pass_->SetScissor(
++      d.scissor.value_or(impeller::IRect32::MakeSize(size)));
+   return true;
+ }
+ 
+diff --git a/engine/src/flutter/lib/gpu/render_pass.h b/engine/src/flutter/lib/gpu/render_pass.h
+index fe8d95a139d..40773b6e959 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.h
++++ b/engine/src/flutter/lib/gpu/render_pass.h
+@@ -365,6 +365,11 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+   bool ReplayOne(const KeptDraw& draw);
+   void AfterReplay();
+   bool Placed(const KeptBuffer& kept) const;
++  bool ReplayViewports(const KeptDraw& draw);
++  // The kept backend record that the check compares with the next one made.
++  std::shared_ptr<void> check_record_;
++  // The places of the draw being recorded, while Record runs.
++  mutable std::vector<int32_t>* keep_places_ = nullptr;
+   // On Metal, what a replay sent to each buffer, texture and sampler index of
+   // each stage, so that a replayed draw leaves out what the draw before it
+   // sent (ReplaySame), and its reset at the start of a replay.
+-- 
+2.54.0 (Apple Git-157)
+

@@ -463,33 +463,28 @@ first release with the patch.
   the Impeller pipeline, uniform blocks, textures with samplers, storage buffers, texel buffers, separate textures and
   samplers, vertex and index buffers, the counts, the indirect argument buffer, the stencil reference and the viewport,
   scissor or viewport array. `RenderPass_PrismarineSetFrameTable` gives a pass the buffers of the frame that take
-  turns. A recorded binding of such a buffer keeps its place in the table, and a replay binds the buffer at that place
-  in the table of the replaying pass. `RenderPass_PrismarineReplayRange` sends a range of records again and appends
-  them to the list that the pass records into. A replay whose table lacks a place fails before it sends anything. A
-  draw recorded without a viewport or scissor gets the whole target. `DrawList_PrismarineSame` compares two records by
-  part. A recording pass sends copies of its vertex buffer views to the backend, which takes the buffers out of the
-  views it gets, so that the records own their buffers. On Metal a replay leaves out a binding that the draw replayed
-  before it sent to the same index. With `PRISMARINE_KEPT_LOG` set, a compare that finds a binding
-  different logs both, and the replays that failed are logged by cause. Feature bit 262144 on Metal and Vulkan,
-  flutter_gpu G21. gpu_smoke's `lib/kept_draws.dart` checks it.
-- `0044-vulkan-kept-descriptor-sets.patch` keeps the Vulkan descriptor sets of Flutter GPU's passes across frames in a
-  cache of the context, `DescriptorSetCacheVK`. A set is keyed by its layout, the key of its pipeline and, for each
-  write, the binding, the descriptor type and the ids of its resources. A buffer has an id that no other buffer of the
-  process gets, a texture the id of its texture source and a sampler its object. A command buffer that binds a set
-  tracks it, and the set goes back to the cache's own pools once the cache and every such command buffer let it go. A
-  set that no pass found in 4,096 passes is let go. Before, each draw allocated and wrote a set from its command
-  buffer's pool unless the same pass had written the same set, and nearly every pulled bucket did so in every frame.
-  The cache is off unless `PRISMARINE_VK_KEPT_SETS` is `1`. With it a frame of a game recorded 10 to 25 % slower on the
-  RTX 4060 Ti with the same frames byte for byte: the lookup under a mutex and the longer key cost more than the sets
-  that the passes wrote. Impeller's own passes keep the sets of their command buffer.
-  `RenderPassVK` does not bind an empty list of vertex buffers, which Vulkan refuses. The patch also adds draw records,
-  off unless `PRISMARINE_VK_DRAW_RECORDS` is `1`: `McsmRecordNextDraw`, `McsmTakeDrawRecord`, `McsmDrawRecorded` and
-  `McsmCompareRecords` of `impeller::RenderPass`. `RenderPassVK` records the pipeline, the kept set with its key and
-  offsets, the buffers and the counts of a draw with the objects that its bindings hold. A kept draw of patch 0043
-  keeps such a record for each set of buffers that its places held, up to four, and a replay with the same buffers
-  draws from it without any binding. Replays from records gave other frames than replays through the bindings on the
-  RTX 4060 Ti, while `PRISMARINE_VK_RECORD_CHECK=1` found each record equal to the one that a draw through the
-  bindings makes, apart from the handle of a set made again. The cause is open.
+  turns, sorted by address for the lookup of each recorded binding. A recorded binding of such a buffer keeps its place
+  in the table, and a replay binds the buffer at that place in the table of the replaying pass.
+  `RenderPass_PrismarineReplayRange` sends a range of records again and appends them to the list that the pass records
+  into. A replay whose table lacks a place fails before it sends anything. A draw recorded without a viewport or scissor
+  gets the whole target. `DrawList_PrismarineSame` compares two records by part. A recording pass sends copies of its
+  vertex buffer views to the backend, which takes the buffers out of the views it gets. The records then own their
+  buffers. On Metal a replay leaves out a binding that the draw replayed before it sent to the same index. With
+  `PRISMARINE_KEPT_LOG` set, a compare that finds a binding different logs both, and the replays that failed are logged
+  by cause. Feature bit 262144 on Metal and Vulkan, flutter_gpu G21. gpu_smoke's `lib/kept_draws.dart` checks it.
+- `0044-vulkan-draw-records.patch` gives a kept draw of patch 0043 on Vulkan records of the backend
+  (`draw_record_vk.h`, `draw_record_vk.cc`): the pipeline, a descriptor set of its own with the dynamic offsets, the
+  vertex and index buffers and the counts or the indirect arguments, with the buffers, texture sources and texel views
+  that its bindings hold. The first replay of a kept draw with the buffers that its places hold now goes through the
+  bindings and writes the record's set in place of a set of the command buffer's pool. A later replay with the same
+  buffers binds the pipeline, the set and the buffers that the pass does not hold already, then draws, without making
+  a binding, a key or a set. A kept draw keeps up to four records, the oldest replaced first, and a draw whose buffers
+  take turns over three frames has three. The sets come from pools of the context that free a set with its record. A
+  command buffer that binds a record tracks it once a pass, by the serial of the pass. `RenderPassVK` does not bind an
+  empty list of vertex buffers, which Vulkan refuses. With `PRISMARINE_VK_RECORD_CHECK=1` a replay that would draw from
+  a record draws through the bindings and compares the record that this makes with the kept one, and
+  `PRISMARINE_KEPT_LOG` logs the replays drawn from records and the records made. gpu_smoke's `lib/kept_draws.dart`
+  replays a draw from its records.
 
 ## Checks of the current release
 

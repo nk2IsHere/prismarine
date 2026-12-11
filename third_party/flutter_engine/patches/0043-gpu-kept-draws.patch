@@ -1,4 +1,4 @@
-From d1bd2c5ea5dd64b18e471a01082bf97f08c9a89b Mon Sep 17 00:00:00 2001
+From 368075c7dcf836c6ef54e15f7b043c63e604a7b6 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 10 Dec 2026 22:09:34 +0100
 Subject: [PATCH 43/44] flutter_gpu (prismarine): kept draws of every kind with
@@ -15,6 +15,10 @@ RenderPass_PrismarineSetFrameTable gives a pass the buffers of the frame
 that take turns. A recorded binding of such a buffer keeps its place in the
 table, and a replay binds the buffer at that place in the replaying pass's
 table. A replay whose table lacks a place fails before it sends anything.
+The pass sorts its table by address, and a recorded binding finds its place
+by a binary search. A linear search of the table for every buffer of every
+recorded draw cost a recording pass about a microsecond for a pulled bucket
+with a table of some 60 buffers. A record reserves its bindings at once.
 
 RenderPass_PrismarineReplayRange sends a range of records again and appends
 them to the list that the pass records into. A draw recorded without a
@@ -36,11 +40,11 @@ places are checked without making views.
 ---
  engine/src/flutter/lib/gpu/BUILD.gn       |   2 +
  engine/src/flutter/lib/gpu/context.cc     |   8 +-
- engine/src/flutter/lib/gpu/kept_draw.h    |  94 ++++
- engine/src/flutter/lib/gpu/kept_draws.cc  | 654 ++++++++++++++++++++++
+ engine/src/flutter/lib/gpu/kept_draw.h    |  94 +++
+ engine/src/flutter/lib/gpu/kept_draws.cc  | 673 ++++++++++++++++++++++
  engine/src/flutter/lib/gpu/render_pass.cc | 208 +------
- engine/src/flutter/lib/gpu/render_pass.h  | 111 ++--
- 6 files changed, 852 insertions(+), 225 deletions(-)
+ engine/src/flutter/lib/gpu/render_pass.h  | 117 ++--
+ 6 files changed, 877 insertions(+), 225 deletions(-)
  create mode 100644 engine/src/flutter/lib/gpu/kept_draw.h
  create mode 100644 engine/src/flutter/lib/gpu/kept_draws.cc
 
@@ -185,10 +189,10 @@ index 00000000000..7e49ade8350
 +#endif  // FLUTTER_LIB_GPU_KEPT_DRAW_H_
 diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
 new file mode 100644
-index 00000000000..1985a0b3a82
+index 00000000000..63b56949237
 --- /dev/null
 +++ b/engine/src/flutter/lib/gpu/kept_draws.cc
-@@ -0,0 +1,654 @@
+@@ -0,0 +1,673 @@
 +// Copyright 2013 The Flutter Authors. All rights reserved.
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -361,12 +365,15 @@ index 00000000000..1985a0b3a82
 +  if (!buffer) {
 +    return kept;
 +  }
-+  for (size_t i = 0; i < frame_table_.size(); i++) {
-+    if (frame_table_[i].get() == buffer) {
-+      kept.place = static_cast<int32_t>(i);
-+      kept.range = view.GetRange();
-+      return kept;
-+    }
++  const auto found =
++      std::lower_bound(frame_index_.begin(), frame_index_.end(), buffer,
++                       [](const auto& entry, const impeller::DeviceBuffer* b) {
++                         return entry.first < b;
++                       });
++  if (found != frame_index_.end() && found->first == buffer) {
++    kept.place = found->second;
++    kept.range = view.GetRange();
++    return kept;
 +  }
 +  kept.view = view;
 +  // A view that does not own its buffer cannot keep it alive past the frame.
@@ -375,6 +382,19 @@ index 00000000000..1985a0b3a82
 +    keepable = false;
 +  }
 +  return kept;
++}
++
++void RenderPass::IndexFrameTable() {
++  frame_index_.clear();
++  for (size_t i = 0; i < frame_table_.size(); i++) {
++    if (frame_table_[i]) {
++      frame_index_.emplace_back(frame_table_[i].get(), static_cast<int32_t>(i));
++    }
++  }
++  // A buffer at two places keeps its first.
++  std::stable_sort(
++      frame_index_.begin(), frame_index_.end(),
++      [](const auto& a, const auto& b) { return a.first < b.first; });
 +}
 +
 +bool RenderPass::Placed(const KeptBuffer& kept) const {
@@ -463,6 +483,10 @@ index 00000000000..1985a0b3a82
 +      d->bindings.push_back(std::move(b));
 +    }
 +  };
++  d->bindings.reserve(
++      vertex_uniform_bindings.size() + vertex_texture_bindings.size() +
++      fragment_uniform_bindings.size() + fragment_texture_bindings.size() +
++      mcsm_storage_bindings_.size() + mcsm_bindings_.size());
 +  add_buffers(impeller::ShaderStage::kVertex, vertex_uniform_bindings);
 +  add_textures(impeller::ShaderStage::kVertex, vertex_texture_bindings);
 +  add_buffers(impeller::ShaderStage::kFragment, fragment_uniform_bindings);
@@ -577,8 +601,7 @@ index 00000000000..1985a0b3a82
 +                                     b.uniform_slot, nullptr, view);
 +        } else {
 +          render_pass_->BindDynamicResource(
-+              b.stage, impeller::DescriptorType::kUniformBuffer,
-+              b.uniform_slot,
++              b.stage, impeller::DescriptorType::kUniformBuffer, b.uniform_slot,
 +              std::make_unique<impeller::ShaderMetadata>(*b.metadata), view);
 +        }
 +        break;
@@ -591,10 +614,9 @@ index 00000000000..1985a0b3a82
 +              b.stage, impeller::DescriptorType::kSampledImage, b.image_slot,
 +              b.metadata, b.texture, b.sampler);
 +        } else if (vulkan) {
-+          render_pass_->BindResource(b.stage,
-+                                     impeller::DescriptorType::kSampledImage,
-+                                     b.image_slot, nullptr, b.texture,
-+                                     b.sampler);
++          render_pass_->BindResource(
++              b.stage, impeller::DescriptorType::kSampledImage, b.image_slot,
++              nullptr, b.texture, b.sampler);
 +        } else {
 +          render_pass_->BindDynamicResource(
 +              b.stage, impeller::DescriptorType::kSampledImage, b.image_slot,
@@ -608,10 +630,9 @@ index 00000000000..1985a0b3a82
 +                       view.GetRange().offset, view.GetRange().length)) {
 +          break;
 +        }
-+        render_pass_->BindResource(b.stage,
-+                                   impeller::DescriptorType::kStorageBuffer,
-+                                   b.uniform_slot, &kNoMetadata,
-+                                   std::move(view));
++        render_pass_->BindResource(
++            b.stage, impeller::DescriptorType::kStorageBuffer, b.uniform_slot,
++            &kNoMetadata, std::move(view));
 +        break;
 +      }
 +      case KeptKind::kTexel:
@@ -798,6 +819,7 @@ index 00000000000..1985a0b3a82
 +    auto* buffer = reinterpret_cast<flutter::gpu::DeviceBuffer*>(buffers[i]);
 +    table.push_back(buffer ? buffer->GetBuffer() : nullptr);
 +  }
++  wrapper->IndexFrameTable();
 +}
 +
 +int InternalFlutterGpu_DrawList_PrismarineSame(flutter::gpu::DrawList* a,
@@ -833,7 +855,8 @@ index 00000000000..1985a0b3a82
 +      std::ostringstream o;
 +      o << "kind " << static_cast<int>(v.kind) << " binding "
 +        << v.uniform_slot.binding << " place " << v.buffer.place;
-+      const auto r = v.buffer.place >= 0 ? v.buffer.range : v.buffer.view.GetRange();
++      const auto r =
++          v.buffer.place >= 0 ? v.buffer.range : v.buffer.view.GetRange();
 +      o << " buffer " << v.buffer.view.GetBuffer() << " offset " << r.offset
 +        << " length " << r.length;
 +      return o.str();
@@ -1098,7 +1121,7 @@ index bdc1d1a0866..2c718b3463c 100644
  
  }  // namespace gpu
 diff --git a/engine/src/flutter/lib/gpu/render_pass.h b/engine/src/flutter/lib/gpu/render_pass.h
-index d146eaa796c..e00218ad9ce 100644
+index d146eaa796c..fe8d95a139d 100644
 --- a/engine/src/flutter/lib/gpu/render_pass.h
 +++ b/engine/src/flutter/lib/gpu/render_pass.h
 @@ -13,6 +13,7 @@
@@ -1164,7 +1187,7 @@ index d146eaa796c..e00218ad9ce 100644
  };
  
  class RenderPass : public RefCountedDartWrappable<RenderPass> {
-@@ -251,6 +222,18 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+@@ -251,6 +222,22 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
    /// with its next draw.
    bool Replay(const DrawList& list, const int32_t* indices, size_t count);
  
@@ -1180,10 +1203,14 @@ index d146eaa796c..e00218ad9ce 100644
 +    return frame_table_;
 +  }
 +
++  /// prismarine: sorts the buffers of the frame table by address for the
++  /// lookup of a recorded binding. Call after the table changed.
++  void IndexFrameTable();
++
   private:
    // mcsm7: the current pipeline state and targets as a key, rebuilt when
    // the state version moves (the pipelines themselves are cached on each
-@@ -262,6 +245,9 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+@@ -262,6 +249,9 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
    /// Every binding, vertex and index buffer, each time (non-Metal backends).
    void SendAllBindings();
  
@@ -1193,7 +1220,7 @@ index d146eaa796c..e00218ad9ce 100644
    // mcsm9: the storage buffers bound (RenderPass::McsmBindStorageBuffer).
    struct McsmStorageBinding {
      impeller::ShaderStage stage;
-@@ -363,7 +349,33 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+@@ -363,7 +353,35 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
            pipeline,
        size_t element_count,
        size_t instance_count,
@@ -1203,6 +1230,8 @@ index d146eaa796c..e00218ad9ce 100644
 +
 +  // prismarine: kept draws (kept_draws.cc).
 +  std::vector<std::shared_ptr<const impeller::DeviceBuffer>> frame_table_;
++  // The buffers of the frame table by address with their places.
++  std::vector<std::pair<const impeller::DeviceBuffer*, int32_t>> frame_index_;
 +  KeptBuffer Keep(const impeller::BufferView& view, bool& keepable) const;
 +  impeller::BufferView Resolve(const KeptBuffer& kept, bool& ok) const;
 +  bool ReplayOne(const KeptDraw& draw);
@@ -1228,7 +1257,7 @@ index d146eaa796c..e00218ad9ce 100644
  
    /// Lookup an Impeller pipeline by building a descriptor based on the current
    /// command state.
-@@ -614,6 +626,33 @@ FLUTTER_GPU_EXPORT
+@@ -614,6 +632,33 @@ FLUTTER_GPU_EXPORT
  extern void InternalFlutterGpu_RenderPass_EndRecording(
      flutter::gpu::RenderPass* wrapper);
  
