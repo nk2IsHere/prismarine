@@ -196,6 +196,7 @@ class PulledLayout {
     required this.materialMainBlock,
     required this.materialTexturePrefix,
     this.materialTextures = const [],
+    this.tablePrefix,
     this.keepOrder = false,
     this.unculled = const {},
     this.passPrefixes = const [],
@@ -224,6 +225,13 @@ class PulledLayout {
   /// function: each one's layer slot is its place in the list. When it is
   /// empty, [materialTexturePrefix] and a number name them.
   final List<String> materialTextures;
+
+  /// The start of the names of the textures of a table, followed by the
+  /// place in the table, or null when no program reads a table. A program
+  /// that declares them reads the array of each material input from the
+  /// table of its bucket, at the place in the high 16 bits of the input's
+  /// layer word.
+  final String? tablePrefix;
 
   /// Whether the pulled draws keep the plan's order: a bucket then holds one
   /// run of draws with the same key, not every draw of the key. A game

@@ -16,7 +16,7 @@ final class _KeptRows {
   final _objectSources = KeptList<Uint8List>();
   final _bucketKeys = KeptList<Object>();
   final _buckets = KeptList<_PulledBucket>();
-  final _clusters = KeptList<int>();
+  final _clusters = KeptList<int>(), _tableCounts = KeptList<int>();
 
   /// The buckets that each frame restores into, one per kept bucket, with
   /// their counts reset.
@@ -66,15 +66,29 @@ final class _KeptRows {
     _bucketKeys.clear();
     _buckets.clear();
     _clusters.clear();
+    _tableCounts.clear();
     buckets.forEach((key, b) {
       _bucketKeys.add(key);
       _buckets.add(b);
       _clusters.add(b.clusters);
+      _tableCounts.add(b.tableCount);
     });
     _live.clear();
     for (var k = 0; k < _buckets.length; k++) {
       final b = _buckets[k];
-      _live.add(_PulledBucket(b.first, b.scene, b.pool, b.arrays, b.index));
+      _live.add(
+        _PulledBucket(
+            b.first,
+            b.scene,
+            b.pool,
+            b.arrays,
+            b.index,
+            b.table.length,
+          )
+          ..table.setAll(0, b.table)
+          ..tableCount = b.tableCount
+          ..tableVersion = b.tableVersion,
+      );
     }
     _rest
       ..clear()
@@ -205,6 +219,7 @@ final class _KeptRows {
     for (var k = 0; k < _live.length; k++) {
       into[_bucketKeys[k]] = _live[k]
         ..clusters = _clusters[k]
+        ..tableCount = _tableCounts[k]
         ..start = 0;
     }
     restInto.addAll(_rest);

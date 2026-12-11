@@ -20,8 +20,10 @@ final class _PulledStagePlan {
   final textureNames = <String>[];
   final textureTypes = <String>[];
 
-  /// The kind of each texture ([_PulledTexture]).
+  /// The kind of each texture ([_PulledTexture]) and the place in the table
+  /// of a table's texture.
   final textureKinds = <int>[];
+  final tablePlaces = <int>[];
   final samplerSlots = <gpu.StorageSlot>[];
 
   /// The key in the draw's samplers of each sampler slot, and whether it
@@ -38,7 +40,7 @@ abstract final class _PulledStorage {
 
 /// The textures of a pulled stage by what binds them.
 abstract final class _PulledTexture {
-  static const material = 0, texel = 1, frame = 2;
+  static const material = 0, texel = 1, frame = 2, table = 3;
 }
 
 /// The plans of the pulled stages by program id, one map for the programs
@@ -87,8 +89,15 @@ extension _RunnerPulledBinds on FrameRunner {
       plan.storagePool.add(n);
       plan.storageNames.add(name);
     }
+    final prefix = p.layout.tablePrefix;
     for (final t in info.textures) {
-      final kind = p.layout.isMaterialTexture(t.name)
+      final table = prefix != null && t.name.startsWith(prefix);
+      plan.tablePlaces.add(
+        table ? int.parse(t.name.substring(prefix.length)) : -1,
+      );
+      final kind = table
+          ? _PulledTexture.table
+          : p.layout.isMaterialTexture(t.name)
           ? _PulledTexture.material
           : t.type.contains('Buffer')
           ? _PulledTexture.texel
@@ -190,6 +199,11 @@ extension _RunnerPulledBinds on FrameRunner {
             throw StateError('$id: no array for $name');
           }
           pass.bindSeparateTexture(plan.textureSlots[k], tex);
+        case _PulledTexture.table:
+          pass.bindSeparateTexture(
+            plan.textureSlots[k],
+            _tableTexture(b, plan.tablePlaces[k]),
+          );
         case _PulledTexture.texel:
           // A frame texel buffer, as the own record of the draw binds it.
           // Two locals, not a record per texel bind.

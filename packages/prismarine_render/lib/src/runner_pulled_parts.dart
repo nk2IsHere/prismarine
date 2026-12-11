@@ -192,17 +192,32 @@ extension _RunnerPulledAdd on FrameRunner {
     // With keepOrder a bucket holds one run of draws with the same key, so
     // the buckets draw in the plan's order; a run's bucket is keyed by the
     // pulled form of its first draw, kept from frame to frame.
-    final Object key;
-    if (layout.keepOrder || f.ordered) {
+    Object key;
+    final inOrder = layout.keepOrder || f.ordered;
+    if (inOrder) {
       final last = f.lastForm;
       final same = f.lastRun != null && last != null && _sameKey(last, c);
       f.lastForm = c;
       key = same ? f.lastRun! : c;
       f.lastRun = key;
     } else {
-      key = c.key!;
+      key = f.tableKeys[c.key!] ?? c.key!;
     }
     var bucket = buckets[key];
+    // A draw whose arrays do not fit the table of its bucket starts a bucket:
+    // a run of its own in the plan's order, else the next bucket of its key.
+    while (bucket != null && c.tableSize > 0 && !_tableFits(bucket, c)) {
+      if (inOrder) {
+        key = c;
+        f.lastRun = c;
+      } else {
+        final had = key;
+        // alloc: a bucket past a full table
+        key = _TableKey(c.key!, had is _TableKey ? had.n + 1 : 1);
+        f.tableKeys[c.key!] = key;
+      }
+      bucket = buckets[key];
+    }
     if (bucket == null) {
       // The bucket of the key from the last frame while it holds the same
       // draws, with its views kept.
@@ -211,11 +226,13 @@ extension _RunnerPulledAdd on FrameRunner {
           identical(had.first, d) &&
           identical(had.scene, c.scene) &&
           had.pool == c.batch!.pool &&
-          identical(had.arrays, c.arrays) &&
+          (c.tableSize > 0 || identical(had.arrays, c.arrays)) &&
+          had.table.length == c.tableSize &&
           had.index == buckets.length) {
         bucket = had
           ..clusters = 0
-          ..start = 0;
+          ..start = 0
+          ..tableCount = 0;
       } else {
         if (f.bucketPool.length > 4096) f.bucketPool.clear();
         // alloc: a bucket that the last frame did not have
@@ -225,6 +242,7 @@ extension _RunnerPulledAdd on FrameRunner {
           c.batch!.pool,
           c.arrays,
           buckets.length,
+          c.tableSize,
         );
       }
       buckets[key] = bucket;
@@ -272,6 +290,7 @@ extension _RunnerPulledAdd on FrameRunner {
     final row = i < rowCount;
     final layerAt = f.materials.length ~/ 4;
     f.materials.add(c.layers);
+    if (c.tableSize > 0) _tablePlace(bucket, c, f.materials, layerAt * 4);
     f.instances
       ..setUint32(at + at0.object, object)
       ..setUint32(

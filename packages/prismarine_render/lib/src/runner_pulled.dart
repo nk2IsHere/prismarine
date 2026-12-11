@@ -51,6 +51,10 @@ class _PulledFrame {
   final why = KeptMap<String, int>();
   final buckets = KeptMap<Object, _PulledBucket>();
 
+  /// The key of the bucket that takes the draws of a bucket key whose table
+  /// is full, in a pass without the plan's order.
+  final tableKeys = KeptMap<Object, Object>();
+
   /// The last bucket made per key, taken again while it holds.
   final bucketPool = KeptMap<Object, _PulledBucket>();
 
@@ -332,17 +336,19 @@ extension _RunnerPulled on FrameRunner {
     // The arrays of the material inputs and the layer of each texture.
     final arrays = <String, gpu.Texture>{};
     final layers = <int>[];
+    final entries = <Object?>[];
     var arrayKey = '';
     for (final MapEntry(:key, :value) in d.pixelResources.textures.entries) {
       final n = layout.materialTextureSlot(key);
       if (n < 0) continue;
       while (layers.length <= n) {
         layers.add(0);
+        entries.add(null);
       }
       // A constant input, such as a material's default black, is a constant
       // array of one layer: its texel samples as its 2D form does.
       if (value is ConstantTexture) {
-        arrays[key] = _texture(value, 'texture2DArray');
+        entries[n] = arrays[key] = _texture(value, 'texture2DArray');
         arrayKey += '$key=${value.format}:${value.texel.join(',')};';
         continue;
       }
@@ -352,6 +358,7 @@ extension _RunnerPulled on FrameRunner {
       // (_pulledStage).
       if (value is TargetTexture) {
         arrays[key] = _texture(null, 'texture2DArray');
+        entries[n] = _TableTarget(value);
         arrayKey +=
             '$key=target:${value.target}:${value.mip}:${value.layer}:'
             '${value.srgb};';
@@ -375,11 +382,15 @@ extension _RunnerPulled on FrameRunner {
             textureType: gpu.TextureType.texture2DArray,
           );
         }();
+        entries[n] = arrays[key];
         arrayKey += '$key=file:${value.stem}:${value.srgb};';
         continue;
       }
       final a = scene.scene.arrays[at.$1];
-      arrays[key] = scene.textures.texture(a.file, srgb: value.srgb);
+      entries[n] = arrays[key] = scene.textures.texture(
+        a.file,
+        srgb: value.srgb,
+      );
       layers[n] = at.$2;
       arrayKey += '$key=${a.file}:${value.srgb};';
     }
@@ -390,6 +401,10 @@ extension _RunnerPulled on FrameRunner {
     final merged = p.merged[d.pixel];
     final pixelId = _pulledPixelOf(p, d);
     final pixel = pixelId == null ? null : p.shaders.shaderRecord(pixelId);
+    // A program that reads a table takes the arrays from its bucket's table:
+    // draws with other arrays share a bucket.
+    final tableSize = _tableSize(pixel);
+    if (tableSize > 0) arrayKey = 'table';
     for (final t in pixel?.textures ?? const <TextureSlot>[]) {
       if (layout.isMaterialTexture(t.name) && !arrays.containsKey(t.name)) {
         if (merged == null) return _PulledDraw.refused('texture not cooked');
@@ -501,6 +516,9 @@ extension _RunnerPulled on FrameRunner {
       scene,
       batch,
       arrays,
+      entries,
+      head,
+      tableSize,
       layerBytes,
       row.buffer.asUint8List(),
       _PulledBlocks(
@@ -551,6 +569,7 @@ extension _RunnerPulled on FrameRunner {
     final restAfter = f.restAfter..clear();
     final why = f.why..clear();
     final buckets = f.buckets..clear();
+    f.tableKeys.clear();
     f
       ..lastForm = null
       ..lastRun = null

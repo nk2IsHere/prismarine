@@ -5,7 +5,15 @@ part of 'frame_runner.dart';
 /// of their clusters.
 class _PulledBucket {
   // alloc-cold: a bucket that the last frame did not have.
-  _PulledBucket(this.first, this.scene, this.pool, this.arrays, this.index);
+  _PulledBucket(
+    this.first,
+    this.scene,
+    this.pool,
+    this.arrays,
+    this.index,
+    int tableSize,
+  ) : table = List<Object?>.filled(tableSize, null),
+      tableVersion = ++_tableVersions;
   final DrawPlan first;
   final _CookedSceneGpu scene;
   final int pool;
@@ -16,6 +24,13 @@ class _PulledBucket {
   /// The place of the bucket and of its indirect draw in the buckets of the
   /// frame.
   final int index;
+
+  /// The arrays of the draws of a bucket whose programs read a table
+  /// ([_RunnerPulledTables]): a texture or a [_TableTarget] per place, the
+  /// places filled in this frame and the version of the table
+  /// ([_tableVersions]).
+  final List<Object?> table;
+  int tableCount = 0, tableVersion;
 
   /// The clusters of this frame and the first of them, the first instance
   /// of its indirect draw. The prepare of [_RunnerPulled] sets them and its
@@ -101,6 +116,9 @@ class _PulledDraw {
       scene = null,
       batch = null,
       arrays = const {},
+      entries = const [],
+      head = 0,
+      tableSize = 0,
       layers = Uint8List(0),
       row = Uint8List(0),
       blocks = const _PulledBlocks(null, null, null, null, null);
@@ -109,6 +127,9 @@ class _PulledDraw {
     this.scene,
     this.batch,
     this.arrays,
+    this.entries,
+    this.head,
+    this.tableSize,
     this.layers,
     this.row,
     this.blocks,
@@ -127,8 +148,16 @@ class _PulledDraw {
   final CookedBatch? batch;
   final Map<String, gpu.Texture> arrays;
 
-  /// The array layers of the material inputs, a uint each, padded to 16
-  /// bytes.
+  /// The array of each layer slot for a table, a texture or a
+  /// [_TableTarget], null for a slot without a texture.
+  final List<Object?> entries;
+
+  /// The bytes of the merged header before the layers, and the number of
+  /// places of the table of its pixel program, 0 when it reads no table.
+  final int head, tableSize;
+
+  /// The array layers of the material inputs, a uint each, after [head],
+  /// padded to 16 bytes.
   final Uint8List layers;
 
   /// The instance row with the bytes of the instance block with the texcoord

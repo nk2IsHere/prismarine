@@ -136,9 +136,10 @@ final class _KeptEntry {
   int run = -1;
   bool steady = false;
 
-  /// A bucket's place and arrays when it was recorded.
+  /// A bucket's place, arrays and the version of its table when it was
+  /// recorded.
   Object? arrays;
-  int index = 0;
+  int index = 0, tableVersion = 0;
 }
 
 extension _RunnerKeptDraws on FrameRunner {
@@ -423,7 +424,8 @@ extension _RunnerKeptDraws on FrameRunner {
         e.gen == k.gen &&
         e.steady &&
         e.index == b.index &&
-        identical(e.arrays, b.arrays);
+        identical(e.arrays, b.arrays) &&
+        e.tableVersion == b.tableVersion;
     if (!holds && identical(e.pass, k) && e.gen == k.gen && e.steady) {
       _kept.bucketMoves++;
     }
@@ -625,7 +627,8 @@ extension _RunnerKeptDraws on FrameRunner {
     _keptAfter(k, e, before);
     e
       ..arrays = b.arrays
-      ..index = b.index;
+      ..index = b.index
+      ..tableVersion = b.tableVersion;
   }
 
   /// Starts the record of one draw. Returns the length of this run's list.

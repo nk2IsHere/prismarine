@@ -91,6 +91,13 @@ The buckets of a pass take consecutive ranges of the cluster buffer. The indirec
 cluster as its first instance, and every bucket binds the whole cluster buffer and the whole row buffers. A bucket
 then binds the same buffers when a bucket before it grows or goes.
 
+A pulled program can read its material textures from a table of its bucket, the textures `<tablePrefix><i>` of the
+layout's `tablePrefix`. The layer word of a material input then holds the layer in its low 16 bits and the place of its
+array in the table in its high 16 bits. The program picks the table's texture with a switch over the place. The
+bucket key of such a draw leaves out its arrays. A draw joins its bucket while the bucket's table has room for its
+arrays and otherwise starts the next bucket of its key, or a run in a pass that keeps the plan's order. A kept bucket
+is sent again while its table holds the same arrays.
+
 A pulled pass keeps its prepare, the rows, buckets and material rows of its draws, from frame to frame. A pass that is
 the same object at the same version and with the same rows as in the last two frames, with no pulled form made and no
 cooked scene let go since, takes last frame's prepare. Only the bytes of its blocks bound by role are read again: the
