@@ -39,6 +39,12 @@ physical footprint on macOS, which Activity Monitor shows. On Linux it is the re
 swapped memory of `/proc/self/status`, without the pages of mapped files. On Windows it is the private bytes. It
 allocates nothing after its first call, which makes it cheap enough for a per-frame profiler.
 
+`returnFreeMemory` gives the pages of the C heap that no allocation uses back to the OS: `malloc_trim` of glibc on
+Linux, `malloc_zone_pressure_relief` on macOS and `_heapmin` of the UCRT on Windows. glibc keeps the pages that the
+arenas of threads freed. A process whose threads allocated and freed some GB keeps that resident memory until the
+call. A game calls it between two sessions. It takes 30 to 45 ms for a heap of 2 GB on Linux and is not meant for a
+frame.
+
 | Variable | Effect |
 |---|---|
 | `PRISMARINE_AHEAD_BUDGET_MB` | The footprint of the process past which nothing is read far ahead. The default is 40 % of the memory of the machine. |
