@@ -1,4 +1,4 @@
-From c90597323ee4cd709588b97165ecc0db691ad214 Mon Sep 17 00:00:00 2001
+From 478ef9eb45858b816e91fc6b22918d6264505f24 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Fri, 11 Dec 2026 03:54:12 +0100
 Subject: [PATCH 44/44] impeller, flutter_gpu (prismarine): Vulkan draw records
@@ -14,7 +14,8 @@ keeps that set, the pipeline, the dynamic offsets, the vertex and index
 buffers, the counts or the indirect arguments and the buffers, texture
 sources and texel views that the bindings hold. A later replay with the same
 buffers binds the pipeline, the set and the buffers that the pass does not
-hold already, then draws: no binding, key or set is made. A kept draw keeps
+hold already, then draws: no binding, key or set is made. A kept draw makes
+records from its second replay on, so that a draw replayed once makes none. A kept draw keeps
 up to four records by the addresses of the buffers at its places, the
 oldest replaced first; buffers that take turns over three frames give three.
 
@@ -52,10 +53,10 @@ made.
  .../renderer/backend/vulkan/render_pass_vk.cc | 376 +++++++++++++++---
  .../renderer/backend/vulkan/render_pass_vk.h  |  39 ++
  .../flutter/impeller/renderer/render_pass.h   |  26 ++
- engine/src/flutter/lib/gpu/kept_draw.h        |  25 ++
- engine/src/flutter/lib/gpu/kept_draws.cc      | 120 +++++-
+ engine/src/flutter/lib/gpu/kept_draw.h        |  27 ++
+ engine/src/flutter/lib/gpu/kept_draws.cc      | 123 +++++-
  engine/src/flutter/lib/gpu/render_pass.h      |   5 +
- 11 files changed, 763 insertions(+), 67 deletions(-)
+ 11 files changed, 768 insertions(+), 67 deletions(-)
  create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.cc
  create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.h
 
@@ -975,7 +976,7 @@ index ab5e0f5f76b..bb4aeca0831 100644
    /// The number of elements to draw. When only a vertex buffer is set, this is
    /// the vertex count. When an index buffer is set, this is the index count.
 diff --git a/engine/src/flutter/lib/gpu/kept_draw.h b/engine/src/flutter/lib/gpu/kept_draw.h
-index 7e49ade8350..1fbb7c3c868 100644
+index 7e49ade8350..dd57dcc36f2 100644
 --- a/engine/src/flutter/lib/gpu/kept_draw.h
 +++ b/engine/src/flutter/lib/gpu/kept_draw.h
 @@ -5,6 +5,7 @@
@@ -1002,7 +1003,7 @@ index 7e49ade8350..1fbb7c3c868 100644
  /// prismarine: the kinds of the bindings of a kept draw, in the order that
  /// RenderPass::Draw sends them.
  enum class KeptKind : uint8_t {
-@@ -77,6 +87,21 @@ struct KeptDraw {
+@@ -77,6 +87,23 @@ struct KeptDraw {
    // False when a binding holds a buffer that the draw does not own and that
    // is not in the frame table. A replay of such a draw fails.
    bool keepable = true;
@@ -1021,11 +1022,13 @@ index 7e49ade8350..1fbb7c3c868 100644
 +  };
 +  mutable std::unique_ptr<std::array<BackendRecord, kKeptRecords>> backend;
 +  mutable size_t backend_next = 0;
++  // The replays of the draw through the bindings.
++  mutable uint32_t replays = 0;
  };
  
  /// prismarine: compares two kept draws. Returns 0 when they send the same,
 diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
-index 63b56949237..cfc3db9cbc6 100644
+index 63b56949237..33d6cbf7f93 100644
 --- a/engine/src/flutter/lib/gpu/kept_draws.cc
 +++ b/engine/src/flutter/lib/gpu/kept_draws.cc
 @@ -178,6 +178,9 @@ KeptBuffer RenderPass::Keep(const impeller::BufferView& view,
@@ -1078,7 +1081,7 @@ index 63b56949237..cfc3db9cbc6 100644
  }  // namespace
  
  bool RenderPass::ReplayOne(const KeptDraw& d) {
-@@ -387,6 +409,42 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+@@ -387,6 +409,45 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
    }
    const auto backend = GetContext()->GetBackendType();
    const bool vulkan = backend == impeller::Context::BackendType::kVulkan;
@@ -1114,14 +1117,17 @@ index 63b56949237..cfc3db9cbc6 100644
 +      break;
 +    }
 +  }
-+  // The record keeps what the bindings that follow hold.
-+  if (recordable) {
++  // A kept draw makes a record from its second replay on: a draw that the
++  // app replays once costs no record. The record keeps what the bindings
++  // that follow hold.
++  const bool make_record = recordable && d.replays++ > 0;
++  if (make_record) {
 +    render_pass_->McsmRecordNextDraw();
 +  }
    render_pass_->SetPipeline(impeller::PipelineRef(d.pipeline));
    for (const auto& b : d.bindings) {
      switch (b.kind) {
-@@ -491,19 +549,9 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+@@ -491,19 +552,9 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
    render_pass_->SetElementCount(d.element_count);
    render_pass_->SetInstanceCount(d.instance_count);
    render_pass_->SetStencilReference(d.stencil_reference);
@@ -1144,11 +1150,11 @@ index 63b56949237..cfc3db9cbc6 100644
    }
    if (d.indirect) {
      render_pass_->McsmSetIndirect(Resolve(d.indirect, ok));
-@@ -512,6 +560,52 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+@@ -512,6 +563,52 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
      NoteFailure(3);
      return false;
    }
-+  if (recordable) {
++  if (make_record) {
 +    if (auto record = render_pass_->McsmTakeDrawRecord()) {
 +      if (check_record_) {
 +        const int part =

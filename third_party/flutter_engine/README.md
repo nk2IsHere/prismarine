@@ -478,7 +478,7 @@ first release with the patch.
   that its bindings hold. The first replay of a kept draw with the buffers that its places hold now goes through the
   bindings and writes the record's set in place of a set of the command buffer's pool. A later replay with the same
   buffers binds the pipeline, the set and the buffers that the pass does not hold already, then draws, without making
-  a binding, a key or a set. A kept draw keeps up to four records, the oldest replaced first, and a draw whose buffers
+  a binding, a key or a set. A kept draw makes records from its second replay on. A kept draw keeps up to four records, the oldest replaced first, and a draw whose buffers
   take turns over three frames has three. The sets come from pools of the context that free a set with its record. A
   command buffer that binds a record tracks it once a pass, by the serial of the pass. `RenderPassVK` does not bind an
   empty list of vertex buffers, which Vulkan refuses. With `PRISMARINE_VK_RECORD_CHECK=1` a replay that would draw from
