@@ -73,10 +73,15 @@ class _PulledFrame {
   bool keepable = true;
   int instanceCount = 0;
   Uint8List? camera, cameraSource;
-  final slots = [
-    _PulledFrameBuffers(),
-    _PulledFrameBuffers(),
-    _PulledFrameBuffers(),
+
+  /// The size of the buffers of each kind and of the cluster buffers, the
+  /// same in every frame's set. A view of a whole buffer has this length, so
+  /// a bucket's record binds the same views in the sets of all frames.
+  final sizes = List<int>.filled(7, 0);
+  late final slots = [
+    _PulledFrameBuffers(sizes),
+    _PulledFrameBuffers(sizes),
+    _PulledFrameBuffers(sizes),
   ];
 
   /// The buckets in cluster order and their base words.
@@ -110,67 +115,6 @@ final _emptyObject = Uint8List(16);
 
 /// The zeros that pad an object row, added by copy and not changed.
 final _zero16 = Uint8List(16);
-
-/// The pulled buffers of a frame, kept and overwritten. One set exists per
-/// frame in flight, as the runner keeps the plan buffers of three frames.
-class _PulledFrameBuffers {
-  gpu.DeviceBuffer? instances, objects, materials, clusters, args, bases;
-  gpu.DeviceBuffer? boxes;
-
-  /// A view of the whole of [clusters].
-  gpu.BufferView? clusterView;
-
-  /// The kinds of the buffers that [put] fills.
-  static const instancesKind = 0, objectsKind = 1, argsKind = 2;
-  static const basesKind = 3, materialsKind = 4, boxesKind = 5;
-
-  gpu.DeviceBuffer? _of(int kind) => switch (kind) {
-    instancesKind => instances,
-    objectsKind => objects,
-    argsKind => args,
-    basesKind => bases,
-    materialsKind => materials,
-    _ => boxes,
-  };
-
-  void _setOf(int kind, gpu.DeviceBuffer b) => switch (kind) {
-    instancesKind => instances = b,
-    objectsKind => objects = b,
-    argsKind => args = b,
-    basesKind => bases = b,
-    materialsKind => materials = b,
-    _ => boxes = b,
-  };
-
-  /// The views of the whole buffer of each kind.
-  final _views = List<gpu.BufferView?>.filled(6, null);
-
-  /// Puts the first [length] of [bytes] into the buffer of [kind], grown
-  /// when it is too small. Returns the view of the whole buffer, the same
-  /// object while the buffer stays.
-  gpu.BufferView put(int kind, Uint8List bytes, int length) {
-    var b = _of(kind);
-    final want = length < 16 ? 16 : length;
-    if (b == null || b.sizeInBytes < want) {
-      gpu.GpuMemory.tag = 'buffer.pulledRows';
-      b = gpu.gpuContext.createDeviceBuffer(
-        gpu.StorageMode.hostVisible,
-        want * 2,
-      );
-      gpu.GpuMemory.tag = null;
-      _setOf(kind, b);
-    }
-    b.overwrite(ByteData.sublistView(bytes, 0, length));
-    final had = _views[kind];
-    if (had != null && identical(had.buffer, b)) return had;
-    // alloc: a new buffer of the kind
-    return _views[kind] = gpu.BufferView(
-      b,
-      offsetInBytes: 0,
-      lengthInBytes: b.sizeInBytes,
-    );
-  }
-}
 
 /// Returns the key of the part of the state of a draw that its bucket
 /// shares. The key holds the fields, since the builder makes a state object
@@ -705,31 +649,13 @@ extension _RunnerPulled on FrameRunner {
       baseWords,
       buckets.length * 4,
     );
-    final clusterBytes = next * 8;
-    var clusters = slot.clusters;
-    if (clusters == null || clusters.sizeInBytes < clusterBytes + 8) {
-      gpu.GpuMemory.tag = 'buffer.pulledRows';
-      clusters = slot.clusters = gpu.gpuContext.createDeviceBuffer(
-        gpu.StorageMode.devicePrivate,
-        clusterBytes * 2 + 8,
-      );
-      gpu.GpuMemory.tag = null;
-    }
+    final clusterView = slot.clusterBuffer(next * 8);
+    final clusters = slot.clusters!;
     final materialView = slot.put(
       _PulledFrameBuffers.materialsKind,
       f.materials.bytes,
       f.materials.length,
     );
-    // One view per cluster buffer.
-    var clusterView = slot.clusterView;
-    if (clusterView == null || !identical(clusterView.buffer, clusters)) {
-      // alloc: a new cluster buffer
-      clusterView = slot.clusterView = gpu.BufferView(
-        clusters,
-        offsetInBytes: 0,
-        lengthInBytes: clusters.sizeInBytes,
-      );
-    }
     if (bounds != null) {
       _cascadeCull(cb, host, f, slot, rows!.params!, instanceCount, (
         objectView,

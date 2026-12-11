@@ -206,3 +206,100 @@ class _InstanceOffsets {
   final int object, materialBase, materialMain, materialTextures;
   final int bucket, clusterBase, sphere, uvFirst, uvPast;
 }
+
+/// The pulled buffers of a frame, kept and overwritten. One set exists per
+/// frame in flight, as the runner keeps the plan buffers of three frames.
+class _PulledFrameBuffers {
+  _PulledFrameBuffers(this.sizes);
+
+  /// The sizes that the sets of a pass share ([_PulledFrame.sizes]).
+  final List<int> sizes;
+  gpu.DeviceBuffer? instances, objects, materials, clusters, args, bases;
+  gpu.DeviceBuffer? boxes;
+
+  /// A view of the whole of [clusters].
+  gpu.BufferView? clusterView;
+
+  /// The kinds of the buffers that [put] fills.
+  static const instancesKind = 0, objectsKind = 1, argsKind = 2;
+  static const basesKind = 3, materialsKind = 4, boxesKind = 5;
+  static const clustersKind = 6;
+
+  gpu.DeviceBuffer? _of(int kind) => switch (kind) {
+    instancesKind => instances,
+    objectsKind => objects,
+    argsKind => args,
+    basesKind => bases,
+    materialsKind => materials,
+    _ => boxes,
+  };
+
+  void _setOf(int kind, gpu.DeviceBuffer b) => switch (kind) {
+    instancesKind => instances = b,
+    objectsKind => objects = b,
+    argsKind => args = b,
+    basesKind => bases = b,
+    materialsKind => materials = b,
+    _ => boxes = b,
+  };
+
+  /// The views of the whole buffer of each kind.
+  final _views = List<gpu.BufferView?>.filled(6, null);
+
+  /// Returns the size of the buffers of [kind] for at least [want] bytes:
+  /// twice [want] when the shared size is too small.
+  int _size(int kind, int want) {
+    if (sizes[kind] < want) sizes[kind] = want * 2;
+    return sizes[kind];
+  }
+
+  /// Puts the first [length] of [bytes] into the buffer of [kind], grown to
+  /// the shared size of its kind. Returns the view of the buffer for that
+  /// size, the same object while the buffer and the size stay.
+  gpu.BufferView put(int kind, Uint8List bytes, int length) {
+    var b = _of(kind);
+    final size = _size(kind, length < 16 ? 16 : length);
+    if (b == null || b.sizeInBytes < size) {
+      gpu.GpuMemory.tag = 'buffer.pulledRows';
+      b = gpu.gpuContext.createDeviceBuffer(gpu.StorageMode.hostVisible, size);
+      gpu.GpuMemory.tag = null;
+      _setOf(kind, b);
+    }
+    b.overwrite(ByteData.sublistView(bytes, 0, length));
+    final had = _views[kind];
+    if (had != null && identical(had.buffer, b) && had.lengthInBytes == size) {
+      return had;
+    }
+    // alloc: a new buffer or size of the kind
+    return _views[kind] = gpu.BufferView(
+      b,
+      offsetInBytes: 0,
+      lengthInBytes: size,
+    );
+  }
+
+  /// Returns the view of the cluster buffer for [bytes] of clusters, grown to
+  /// the shared size of the cluster buffers.
+  gpu.BufferView clusterBuffer(int bytes) {
+    var c = clusters;
+    final size = _size(clustersKind, bytes + 8);
+    if (c == null || c.sizeInBytes < size) {
+      gpu.GpuMemory.tag = 'buffer.pulledRows';
+      c = clusters = gpu.gpuContext.createDeviceBuffer(
+        gpu.StorageMode.devicePrivate,
+        size,
+      );
+      gpu.GpuMemory.tag = null;
+    }
+    final had = clusterView;
+    if (had != null && identical(had.buffer, c) && had.lengthInBytes == size) {
+      return had;
+    }
+    // alloc: a new cluster buffer or size
+    return clusterView = gpu.BufferView(
+      c,
+      offsetInBytes: 0,
+      lengthInBytes: size,
+    );
+  }
+}
