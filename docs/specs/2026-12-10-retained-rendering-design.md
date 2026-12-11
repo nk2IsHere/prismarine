@@ -163,9 +163,10 @@ The runner marks a record unsteady while it records the draw when one of these h
 A draw is replayed when all of these hold.
 
 - It is the same `DrawPlan` object as a draw that the last frame recorded in this pass, or, in a pulled pass, the same
-  bucket with the same first draw, first cluster, cluster count and the same lengths of the pulled views. A pass that
-  the plan sends anew, as mcsm's plan codec does at Fred Town for seconds at a time while it keeps the draws, takes
-  over the records of the last frame's pass of the same name while the formats of its attachments are the same.
+  bucket with the same first draw, place among the buckets and arrays, after the GPU-driven drawing design's buckets
+  independent of their ranges. A pass that the plan sends anew, as mcsm's plan codec does at Fred Town for seconds at
+  a time while it keeps the draws, takes over the records of the last frame's pass of the same name while the formats
+  of its attachments are the same.
 - Its record is steady.
 - The frame stamps hold: the texture generation (`_texGen`), the plan buffers' generation, the block store's epoch, the
   role generation and the pulled forms' epoch.

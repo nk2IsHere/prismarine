@@ -68,7 +68,7 @@ final class _KeptState {
   int stale = 0, fresh = 0, unsteadyRecords = 0, stampMoves = 0;
 
   /// The binds of a role that found no room in the places, and the buckets
-  /// whose place, first cluster, cluster count or views changed.
+  /// whose place, arrays or table changed.
   int roleMisses = 0, bucketMoves = 0;
 
   /// The records that this run may still make and the draws sent again in
