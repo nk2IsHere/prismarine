@@ -70,8 +70,18 @@ class PlanWriter {
   /// in the same message, such as a camera or scene block bound by every
   /// draw, is compared once.
   final _checked = <int>[];
+
+  /// The frame message in which the block of each id was last sent or found
+  /// the same as sent, or -1 for a block sent between frames.
+  final _checkedFrame = <int>[];
   final _table = PlanIds();
   int _message = 0;
+
+  /// The last message of a frame, with or without a plan ([write]).
+  int _lastFrame = -2;
+
+  /// Whether the message being written goes between frames ([writeDraws]).
+  bool _aside = false;
 
   /// The steady blocks of the plan being written (FramePlan.steadyBlocks).
   Set<Uint8List> _steady = const {};
@@ -93,9 +103,15 @@ class PlanWriter {
   static const _unhashed = 1 << 40;
 
   /// Whether the bytes of [id], [b], are steady and were checked in the last
-  /// message, which makes them the bytes the reader holds.
+  /// frame, which makes them the bytes the reader holds.
   bool _steadySince(int id, Uint8List b) =>
-      _checked[id] == _message - 1 && _steady.contains(b);
+      _checkedFrame[id] == _lastFrame && _steady.contains(b);
+
+  /// Notes that the reader holds the bytes of [id] as they are now.
+  void _check(int id) {
+    _checked[id] = _message;
+    if (!_aside) _checkedFrame[id] = _message;
+  }
 
   /// The ids of the blocks and objects that a draw or dispatch refers to
   /// while it is written by value ([_naming]).
@@ -121,8 +137,9 @@ class PlanWriter {
   var _bytes = <Uint8List>[];
   var _dropped = <int>[];
 
-  /// The draws and dispatches sent by value in the last message and in this
-  /// one. One seen in both messages is kept.
+  /// The draws and dispatches sent by value in the last frame and in this
+  /// one, with those of the messages between them in this frame's set. One
+  /// seen in both sets is kept.
   var _lastDraws = LinkedHashSet<Object>.identity();
   var _nowDraws = LinkedHashSet<Object>.identity();
 
@@ -142,17 +159,29 @@ class PlanWriter {
 
   late final _goneOne_ = _goneOne;
 
-  /// Writes [plan] and [draws] as one message. [plan] is null when no camera
-  /// showed.
-  PlanMessage write(FramePlan? plan, [List<DrawPlan> draws = const []]) {
+  /// Writes the frame of [plan] and [draws] as one message. [plan] is null
+  /// when no camera showed.
+  PlanMessage write(FramePlan? plan, [List<DrawPlan> draws = const []]) =>
+      _write(plan, draws, false);
+
+  /// Writes [draws] as one message between two frames, such as the draws of
+  /// a scene listed ahead of its first frame. The passes and steady blocks
+  /// of the next plan are compared with the plan before this message.
+  PlanMessage writeDraws(List<DrawPlan> draws) => _write(null, draws, true);
+
+  PlanMessage _write(FramePlan? plan, List<DrawPlan> draws, bool aside) {
     _message++;
+    _aside = aside;
     _ni = _nd = 0;
     _strings = [];
     _bytes = [];
     _dropped = [];
-    final last = _lastDraws;
-    _lastDraws = _nowDraws;
-    _nowDraws = last..clear();
+    // The draws of a message between frames count as the last frame's.
+    if (!aside) {
+      final last = _lastDraws;
+      _lastDraws = _nowDraws;
+      _nowDraws = last..clear();
+    }
     if (_message % planKeep == 0) _sweep();
     _sweepBlocks();
     final restart = _stringIds.length >= planMaxStrings;
@@ -160,7 +189,7 @@ class PlanWriter {
     _int(restart ? 1 : 0);
     if (plan == null) {
       _int(0);
-      _lastSteadyFrame = -2;
+      if (!aside) _lastSteadyFrame = -2;
     } else {
       _int(1);
       // The draws of a plan's passes are kept from their first message: a
@@ -188,6 +217,8 @@ class PlanWriter {
     for (final id in _dropped) {
       _table.free(id);
     }
+    if (!aside) _lastFrame = _message;
+    _aside = false;
     return PlanMessage(
       TransferableTypedData.fromList([Int64List.sublistView(_ints, 0, _ni)]),
       _ni,
@@ -204,6 +235,7 @@ class PlanWriter {
 
   void _sweep() {
     _touches.applyAll(this);
+    _forgetPasses();
     final before = _message - planKeep;
     for (var id = 0; id < _objects.length; id++) {
       final o = _objects[id];
@@ -299,15 +331,14 @@ class PlanWriter {
     _lastUse[id] = _message;
     _name(id);
     if (_kids[id] case final kids?) {
-      final last = _message - 1;
       for (var i = 0; i < kids.length; i++) {
         final k = kids[i];
         _lastUse[k] = _message;
-        // A steady block that the reader held as of the last message holds
-        // it now too. A block that only kept draws or dispatches refer to is
+        // A steady block that the reader held as of the last frame holds it
+        // now too. A block that only kept draws or dispatches refer to is
         // then still trusted when a new draw binds it.
-        if (_checked[k] == last && _steady.contains(_objects[k])) {
-          _checked[k] = _message;
+        if (_checkedFrame[k] == _lastFrame && _steady.contains(_objects[k])) {
+          _check(k);
         }
       }
     }
@@ -363,6 +394,7 @@ class PlanWriter {
       _lastUse.add(0);
       _sentLength.add(-1);
       _checked.add(0);
+      _checkedFrame.add(-1);
       _native.add(0);
       _kids.add(null);
     }
@@ -372,6 +404,7 @@ class PlanWriter {
     _sentLength[id] = length;
     _native[id] = 0;
     _checked[id] = _message;
+    _checkedFrame[id] = _aside ? -1 : _message;
     _kids[id] = null;
     _name(id);
     return id;
@@ -400,7 +433,7 @@ class PlanWriter {
         _int(tagRef);
         _int(id);
         _lastUse[id] = _message;
-        _checked[id] = _message;
+        _check(id);
         _name(id);
         return;
       }
@@ -473,7 +506,8 @@ class PlanWriter {
     for (var i = 0; i < p.passes.length; i++) {
       switch (p.passes[i]) {
         case final RenderPassPlan r:
-          if (_passKept(i, r)) continue;
+          final at = _slotOf(r.name);
+          if (_passKept(at, r)) continue;
           _string(r.name);
           _int(r.colors.length);
           r.colors.forEach(_attachment);
@@ -485,7 +519,7 @@ class PlanWriter {
           _int(r.draws.length);
           r.draws.forEach(_draw);
           _rows(r);
-          if (_passIds[i] == -2) _passIds[i] = _keep(r);
+          if (_passIds[at] == -2) _passIds[at] = _keep(r);
         case final DispatchPlan c:
           _dispatch(c);
       }
@@ -538,7 +572,7 @@ class PlanWriter {
         _int(tagRef);
         _int(id);
         _lastUse[id] = _message;
-        _checked[id] = _message;
+        _check(id);
         _name(id);
         return;
       }
@@ -560,7 +594,7 @@ class PlanWriter {
       _int(tagRef);
       _int(known);
       _lastUse[known] = _message;
-      _checked[known] = _message;
+      _check(known);
       return;
     }
     if (_rewritten.contains(b)) {
@@ -593,7 +627,7 @@ class PlanWriter {
       _int(tagRef);
       _int(same);
       _lastUse[same] = _message;
-      _checked[same] = _message;
+      _check(same);
       return;
     }
     final address = st.put(b);
@@ -634,26 +668,30 @@ class PlanWriter {
     _roleSent[role] = id;
   }
 
-  /// The render passes of the last message by position in the plan, with
-  /// the id of each once kept. The id is -1 when not kept and -2 when kept
-  /// since this message.
+  /// The render passes of the last frame by slot ([_slotOf]), with the id
+  /// of each once kept. The id is -1 when not kept and -2 when kept since
+  /// this message.
   final _passes = <RenderPassPlan?>[];
   final _passIds = <int>[];
 
   /// The message in which each of [_passes] was seen. Only the pass of the
-  /// last message is compared. A builder writes the draw list of a
-  /// published pass again two publishes later.
+  /// last frame is compared. A builder writes the draw list of a published
+  /// pass again two publishes later.
   final _passSeen = <int>[];
 
-  /// The pass object each kept id was given for, by position.
+  /// The pass slots of each pass name ([_slotOf]) and the count of slots.
+  final _slotsByName = <String, _NameSlots>{};
+  int _slotCount = 0;
+
+  /// The pass object each kept id was given for, by slot.
   final _keptPass = <RenderPassPlan?>[];
   final _touches = _PassTouches();
 
-  /// Writes a dispatch as a draw goes. A dispatch sent in the last message
-  /// and in this one is kept on both sides and sent by id after that.
+  /// Writes a dispatch as a draw goes. A dispatch sent in the last frame and
+  /// in this one is kept on both sides and sent by id after that.
   void _dispatch(DispatchPlan c) {
     if (_known(c)) return;
-    final again = _lastDraws.contains(c);
+    final again = (_aside ? _nowDraws : _lastDraws).contains(c);
     _nowDraws.add(c);
     _int(again ? tagDispatchKept : tagDispatch);
     _nameFrom();
@@ -694,7 +732,7 @@ class PlanWriter {
 
   void _draw(DrawPlan d) {
     if (_known(d)) return;
-    final again = _inPlan || _lastDraws.contains(d);
+    final again = _inPlan || (_aside ? _nowDraws : _lastDraws).contains(d);
     _nowDraws.add(d);
     _int(again ? tagDrawKept : tagDraw);
     _nameFrom();

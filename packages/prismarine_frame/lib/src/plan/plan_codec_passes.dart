@@ -1,8 +1,46 @@
 part of 'plan_codec.dart';
 
-/// The render passes of a plan as kept passes by position.
+/// The slots of the render passes of each name, in their order in a plan.
+final class _NameSlots {
+  // alloc: a pass name's first plan
+  final slots = <int>[];
+  int message = -1, used = 0;
+}
+
+/// The render passes of a plan as kept passes by slot.
 extension _PassKeep on PlanWriter {
-  /// Writes the pass [r] at [at] in the plan. A pass with the same name,
+  /// Returns the slot of the next render pass named [name] in the plan being
+  /// written: the slot of the pass of that name and place among the passes
+  /// of that name in the last plan. A pass keeps its slot when passes before
+  /// it come or go, such as the shadow passes of lights that come into view.
+  int _slotOf(String name) {
+    // alloc: a pass name's first plan
+    final n = _slotsByName[name] ??= _NameSlots();
+    if (n.message != _message) {
+      n
+        ..message = _message
+        ..used = 0;
+    }
+    final k = n.used++;
+    // alloc: a pass name's first plan with this many passes of the name
+    if (k == n.slots.length) n.slots.add(_slotCount++);
+    return n.slots[k];
+  }
+
+  /// Lets go of the passes of the slots that no plan of the last [planKeep]
+  /// messages held. The objects that they referred to are then swept.
+  void _forgetPasses() {
+    final before = _message - planKeep;
+    for (var at = 0; at < _passes.length; at++) {
+      if (_passes[at] == null || _passSeen[at] > before) continue;
+      _passes[at] = null;
+      _passIds[at] = -1;
+      if (at < _keptPass.length) _keptPass[at] = null;
+      _touches.forget(at);
+    }
+  }
+
+  /// Writes the pass [r] at slot [at]. A pass with the same name,
   /// attachments and draw objects as the pass sent there last time goes by
   /// its id. The pass of the reader is then the same object as before. A
   /// pass seen the same twice in a row is kept on both sides after that.
@@ -14,7 +52,7 @@ extension _PassKeep on PlanWriter {
       _passIds.add(-1);
       _passSeen.add(-1);
     }
-    final last = _passSeen[at] == _message - 1 ? _passes[at] : null;
+    final last = _passSeen[at] == _lastFrame ? _passes[at] : null;
     _passes[at] = r;
     _passSeen[at] = _message;
     // A pass with rows is the same while its rows are the same object too.
@@ -114,7 +152,7 @@ bool _sameAttachment(Attachment? a, Attachment? b) {
   return true;
 }
 
-/// The messages that referred to each kept pass by id, by position, which
+/// The messages that referred to each kept pass by id, by slot, which
 /// [_sweep] gives its draws as their last use before it drops what is
 /// unused: a pass kept for many messages has its draws' ids looked up once.
 final class _PassTouches {
@@ -134,7 +172,7 @@ final class _PassTouches {
       apply(w, at);
       _pass[at] = null;
       _ids[at] = null;
-      // alloc: a pass kept for the first time at its position
+      // alloc: a pass kept for the first time in its slot
       final ids = Int32List(draws.length);
       for (var i = 0; i < draws.length; i++) {
         final k = w._ids[draws[i]];
@@ -164,7 +202,14 @@ final class _PassTouches {
     }
   }
 
-  /// [apply] for every position.
+  /// Forgets the pass at [at] after [apply].
+  void forget(int at) {
+    if (at >= _pass.length) return;
+    _pass[at] = null;
+    _ids[at] = null;
+  }
+
+  /// [apply] for every slot.
   void applyAll(PlanWriter w) {
     for (var at = 0; at < _ids.length; at++) {
       apply(w, at);

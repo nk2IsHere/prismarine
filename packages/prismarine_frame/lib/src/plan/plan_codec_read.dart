@@ -314,6 +314,7 @@ class PlanReader {
     // The passes are read into scratch. The list of the last plan is used
     // again while it holds the same passes.
     final scratch = _passScratch..clear();
+    newPasses = 0;
     for (var n = _int(), k = 0; k < n; k++) {
       scratch.add(_pass(k));
     }
@@ -363,6 +364,10 @@ class PlanReader {
     KeptMap<Uint8List, Uint8List>.identity(),
   ];
   int _plans = 0;
+
+  /// The render passes of the last plan read that the writer sent whole, as
+  /// new objects.
+  int newPasses = 0;
   final _passScratch = KeptList<PassPlan>();
   List<PassPlan>? _lastPasses;
 
@@ -404,6 +409,7 @@ class PlanReader {
       final depth = _attachment();
       final draws = [for (var k = _int(); k > 0; k--) _draw()];
       final r = RenderPassPlan(name, colors, depth, draws)..rows = _rows(name);
+      newPasses++;
       return tag == tagRenderKept ? _keep(r) : r;
     }
     if (tag != tagDispatchKept) _expect(tag, tagDispatch);
