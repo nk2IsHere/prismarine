@@ -223,7 +223,7 @@ extension _RunnerPulledBinds on FrameRunner {
             format = ref.ref.format ?? 'R32G32B32A32_FLOAT';
           } else {
             view = _inline(_zeroTexel);
-            format = 'R32G32B32A32_FLOAT';
+            format = _zeroTexelFormat(plan.textureTypes[k]);
           }
           pass.bindTexelBuffer(plan.textureSlots[k], view, _formatOf(format));
         default:

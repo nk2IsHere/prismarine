@@ -24,6 +24,7 @@ gpu.PixelFormat pixelFormat(String name, {bool srgb = false}) {
     'R32G32B32A32_FLOAT' || 'R32G32B32A32_SFLOAT' => .r32g32b32a32Float,
     'R32_UINT' || 'UNKNOWN32' => .r32UInt,
     'R32G32B32A32_UINT' => .r32g32b32a32UInt,
+    'R32G32B32A32_SINT' => .r32g32b32a32SInt,
     'R16_FLOAT' => .r16Float,
     'R16G16_FLOAT' => .r16g16Float,
     'R8_UNORM' || 'L8' => .r8UNormInt,

@@ -90,7 +90,7 @@ extension _RunnerCompute on FrameRunner {
           format = ref.ref.format ?? 'R32G32B32A32_FLOAT';
         } else {
           view = _inline(_zeroTexel);
-          format = 'R32G32B32A32_FLOAT';
+          format = _zeroTexelFormat(t.type);
         }
         pass.bindTexelBuffer(
           slots.textures[i] ??= _texelSlot(shader, t.name),

@@ -859,7 +859,7 @@ class FrameRunner {
           view = _bufferView(r);
         } else {
           view = _inline(_zeroTexel);
-          format = 'R32G32B32A32_FLOAT';
+          format = _zeroTexelFormat(t.type);
         }
         final had = last[blocks + i];
         if (had is _TexelBound &&
@@ -966,3 +966,12 @@ class FrameRunner {
 
 /// The texel buffer of zeros for an input that the plan leaves out.
 final _zeroTexel = Uint8List(16);
+
+/// Returns the format of [_zeroTexel] for a texel buffer of the shader type
+/// [type]. Its numeric type, unsigned, signed or float, is the one that the
+/// shader declares. Vulkan refuses a view of another numeric type.
+String _zeroTexelFormat(String type) => type.startsWith('u')
+    ? 'R32G32B32A32_UINT'
+    : type.startsWith('i')
+    ? 'R32G32B32A32_SINT'
+    : 'R32G32B32A32_FLOAT';
