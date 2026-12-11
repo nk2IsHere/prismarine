@@ -42,12 +42,12 @@ A run whose plan has `fixedBlocks`, on a runner with `keepBlocks` and an engine 
 keeps the engine's record of each draw (flutter_gpu `DrawRecords`). A draw that is the same object as a draw that the
 last run recorded in the same pass, whose record bound nothing that changes from run to run, is sent again from its
 record, and a run of such draws takes one call into the engine. A pulled pass keeps the records of its buckets while a
-bucket has the same first draw, place among the buckets of the pass and arrays. A pass that the plan sends anew under
-the same name and with the same attachment formats takes over the records of the last run's pass of that name. A draw
-object in its first run is drawn without a record. A plan that makes some draws anew in each run then pays nothing for
-them. A draw is recorded in its second run. A run makes at most 64 more records than the draws that the last run sent
-again. After a change that makes every record stale, such as a new target, the records then spread over a few runs and
-no run records every draw.
+bucket has the same first draw, place among the buckets of the pass, arrays, table and sizes of the pulled buffers. A
+pass that the plan sends anew under the same name and with the same attachment formats takes over the records of the
+last run's pass of that name. A draw object in its first run is drawn without a record. A plan that makes some draws
+anew in each run then pays nothing for them. A draw is recorded in its second run. A run makes at most 64 more records
+than the draws that the last run sent again. After a change that makes every record stale, such as a new target, the
+records then spread over a few runs and no run records every draw.
 
 The uniform ring gives each role and declared size a place in buffers of their own, three in turn as the plan's
 buffers are, written in each run before any draw. A role then binds the same place in every frame. The buffers
@@ -88,8 +88,9 @@ names when the programs name them by their function; a texture's layer slot is i
 With `keepOrder` a bucket holds one run of draws with the same key, so the buckets draw in the plan's order, for a game whose opaque draws test depth less-or-equal without a prepass. Without it, a pass keeps the plan's order from its first blended draw on, the draws left to their records before it drawn after the buckets made so far, so blended draws are pulled too. A draw left to its own record then ends the run before it and is drawn between the buckets made before and after it, and blended draws are pulled too, since their runs keep their place. A file texture that no array of the scene holds (a swapped texture, another scene's) binds as an array of its own, its plain texture viewed as one layer. A layout's `unculled` passes have draws with cameras of their own, such as a shadow atlas with a camera per tile: their buckets draw every cluster instead of culling by one view. The layout also gives the function that makes a view's frustum planes, which must be the builder's.
 
 The buckets of a pass take consecutive ranges of the cluster buffer. The indirect draw of a bucket has its first
-cluster as its first instance, and every bucket binds the whole cluster buffer and the whole row buffers. A bucket
-then binds the same buffers when a bucket before it grows or goes.
+cluster as its first instance and every bucket binds the cluster buffer and the row buffers from their start, at a
+size that the buffers of the three frames in flight share. A bucket then binds the same views when a bucket before it
+grows or goes.
 
 A pulled program can read its material textures from a table of its bucket, the textures `<tablePrefix><i>` of the
 layout's `tablePrefix`. The layer word of a material input then holds the layer in its low 16 bits and the place of its

@@ -55,9 +55,10 @@ evidence in mcsm's `data/evidence/gpud/`.
 
 The buckets of a pass take consecutive ranges of the cluster buffer. The indirect draw of a bucket has its first
 cluster as its first instance and every bucket binds the whole cluster buffer. `gl_InstanceIndex` then reads the
-cluster that the view of the bucket's range gave. The row buffers are bound whole as well. A bucket's bindings then do
-not change when a bucket before it grows and a kept bucket is sent again while it has the same first draw, place and
-arrays. The room that each range kept for growth goes. Metal's `[[instance_id]]` and Vulkan's `InstanceIndex` both
+cluster that the view of the bucket's range gave. The row buffers are bound from their start as well. The buffers of
+the three frames in flight share one size per kind. A view has that size. A bucket's bindings then do not change
+when a bucket before it grows. A kept bucket is sent again while it has the same first draw, place, arrays, table and
+buffer sizes. The room that each range kept for growth goes. Metal's `[[instance_id]]` and Vulkan's `InstanceIndex` both
 count from the first instance and `drawIndirectFirstInstance` is enabled on every Vulkan device of the project.
 
 ### Texture tables
@@ -129,7 +130,7 @@ headless GNOME Shell at loads of 1.1 to 7.3, with another agent's players on the
 
 The GPU's own time did not grow: at the fair it went from 9.3 and 8.7 ms to 7.7 and 7.6 ms at the median on the M2
 Pro and stayed at 2.1 to 2.5 ms on the RTX. D1 through the build isolate is the reference byte for byte on the M2 Pro,
-D1, the fair and the chasm are main's byte for byte on the RTX, and the fair, the montage, the chasm, the cliffs and
+D1, the fair and the chasm are main's byte for byte on the RTX and the fair, the montage, the chasm, the cliffs and
 Fred Town are main's byte for byte on the M2 Pro. The evidence is in mcsm's `data/evidence/gpud/`.
 
 ## Steps
