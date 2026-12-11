@@ -1,0 +1,283 @@
+From 36741065ee363119486874364b179100a1bfd2d2 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Fri, 11 Dec 2026 10:34:49 +0100
+Subject: [PATCH 45/45] impeller (prismarine): layouts of a compute pass by
+ subresource
+
+A view of a texture (patch 0024) keeps a layout of its own, which starts as
+the layout of its texture. Two views of one image can cover the same
+subresources: a game writes the moments of a shadow map into one layer of
+a texture array through a storage view of that layer and the layers after
+it. The next light of the same compute pass writes another layer through
+another such view. ComputePassVK moved the second view to GENERAL
+from the layout that the view held, SHADER_READ_ONLY_OPTIMAL, while the
+first view had left the shared layers in GENERAL. At the end of the pass
+each view went back to SHADER_READ_ONLY_OPTIMAL from its own layout. The
+second view then gave GENERAL as the old layout of layers that the first
+had moved already. The Khronos validation layer reported both
+(VUID-VkImageMemoryBarrier-oldLayout-01197).
+
+ComputePassVK now keeps the layout of each subresource that one of its
+bindings moved, by image, mip level and array layer. A storage image moves
+each of its subresources from the layout that the pass left it in, or else
+from the layout of the view, with one image barrier for each run of layers
+of a mip level in one layout. A texture of an image that the pass moved
+before moves the same way. Other textures move as before. At the end of
+the pass each subresource that the pass left in GENERAL goes back to
+SHADER_READ_ONLY_OPTIMAL once, when its texture has the shader-read usage.
+Each storage image of the pass then holds that layout.
+TextureSourceVK gives the first mip level and array layer that it covers.
+---
+ .../backend/vulkan/compute_pass_vk.cc         | 146 ++++++++++++++++--
+ .../renderer/backend/vulkan/compute_pass_vk.h |  25 +++
+ .../backend/vulkan/texture_source_vk.h        |   5 +
+ 3 files changed, 162 insertions(+), 14 deletions(-)
+
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/compute_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/compute_pass_vk.cc
+index 5d86d7dc91..6c44c5bc7a 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/compute_pass_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/compute_pass_vk.cc
+@@ -165,7 +165,13 @@ bool ComputePassVK::BindResource(ShaderStage stage,
+   const vk::ImageLayout layout = storage
+                                      ? vk::ImageLayout::eGeneral
+                                      : vk::ImageLayout::eShaderReadOnlyOptimal;
+-  if (texture_vk.GetLayout() != layout) {
++  // prismarine: a storage image moves by subresource. A texture moves so
++  // too when this pass moved a subresource of its image before.
++  if (storage || McsmMovedAny(texture_vk.GetImage())) {
++    McsmMove(texture_vk, layout, vk::PipelineStageFlagBits::eComputeShader,
++             vk::AccessFlagBits::eShaderRead |
++                 vk::AccessFlagBits::eShaderWrite);
++  } else if (texture_vk.GetLayout() != layout) {
+     BarrierVK barrier;
+     barrier.cmd_buffer = command_buffer_->GetCommandBuffer();
+     barrier.new_layout = layout;
+@@ -295,26 +301,133 @@ bool ComputePassVK::EncodeCommands() const {
+ 
+   // mcsm: storage images go back to shader-read, where render passes sample
+   // them (a render pass can't move an image's layout once it has begun).
+-  for (const auto& texture : mcsm_storage_images_) {
+-    const TextureVK& texture_vk = TextureVK::Cast(*texture);
+-    if (texture_vk.GetLayout() == vk::ImageLayout::eShaderReadOnlyOptimal ||
+-        !(texture->GetTextureDescriptor().usage & TextureUsage::kShaderRead)) {
++  // prismarine: each subresource goes back once, from the layout that this
++  // pass left it in, whichever views of its image the pass bound.
++  mcsm_barriers_.clear();
++  for (McsmSubresource& moved : mcsm_moved_) {
++    if (moved.layout != vk::ImageLayout::eGeneral || !moved.shader_read) {
+       continue;
+     }
+-    BarrierVK to_read;
+-    to_read.cmd_buffer = command_buffer_->GetCommandBuffer();
+-    to_read.new_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+-    to_read.src_stage = vk::PipelineStageFlagBits::eComputeShader;
+-    to_read.src_access = vk::AccessFlagBits::eShaderWrite;
+-    to_read.dst_stage = dst_stages;
+-    to_read.dst_access = vk::AccessFlagBits::eShaderRead;
+-    texture_vk.SetLayout(to_read);
++    moved.layout = vk::ImageLayout::eShaderReadOnlyOptimal;
++    if (!mcsm_barriers_.empty()) {
++      vk::ImageMemoryBarrier& last = mcsm_barriers_.back();
++      vk::ImageSubresourceRange& range = last.subresourceRange;
++      if (last.image == moved.image && range.baseMipLevel == moved.mip &&
++          range.baseArrayLayer + range.layerCount == moved.layer) {
++        range.layerCount++;
++        continue;
++      }
++    }
++    vk::ImageMemoryBarrier to_read;
++    to_read.srcAccessMask = vk::AccessFlagBits::eShaderWrite;
++    to_read.dstAccessMask = vk::AccessFlagBits::eShaderRead;
++    to_read.oldLayout = vk::ImageLayout::eGeneral;
++    to_read.newLayout = vk::ImageLayout::eShaderReadOnlyOptimal;
++    to_read.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    to_read.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++    to_read.image = moved.image;
++    to_read.subresourceRange.aspectMask = vk::ImageAspectFlagBits::eColor;
++    to_read.subresourceRange.baseMipLevel = moved.mip;
++    to_read.subresourceRange.levelCount = 1u;
++    to_read.subresourceRange.baseArrayLayer = moved.layer;
++    to_read.subresourceRange.layerCount = 1u;
++    mcsm_barriers_.push_back(to_read);
++  }
++  if (!mcsm_barriers_.empty()) {
++    command_buffer_->GetCommandBuffer().pipelineBarrier(
++        vk::PipelineStageFlagBits::eComputeShader, dst_stages, {}, 0, nullptr,
++        0, nullptr, static_cast<uint32_t>(mcsm_barriers_.size()),
++        mcsm_barriers_.data());
++  }
++  for (const auto& texture : mcsm_storage_images_) {
++    if (texture->GetTextureDescriptor().usage & TextureUsage::kShaderRead) {
++      TextureVK::Cast(*texture).SetLayoutWithoutEncoding(
++          vk::ImageLayout::eShaderReadOnlyOptimal);
++    }
+   }
+   mcsm_storage_images_.clear();
++  mcsm_moved_.clear();
+ 
+   return true;
+ }
+ 
++bool ComputePassVK::McsmMovedAny(vk::Image image) const {
++  for (const McsmSubresource& moved : mcsm_moved_) {
++    if (moved.image == image) {
++      return true;
++    }
++  }
++  return false;
++}
++
++void ComputePassVK::McsmMove(const TextureVK& texture,
++                             vk::ImageLayout layout,
++                             vk::PipelineStageFlags dst_stage,
++                             vk::AccessFlags dst_access) const {
++  const std::shared_ptr<const TextureSourceVK> source =
++      texture.GetTextureSource();
++  const TextureDescriptor& desc = source->GetTextureDescriptor();
++  const vk::Image image = source->GetImage();
++  const vk::ImageLayout tracked = texture.GetLayout();
++  const bool shader_read =
++      static_cast<bool>(desc.usage & TextureUsage::kShaderRead);
++  const uint32_t mips = static_cast<uint32_t>(desc.mip_count);
++  const uint32_t layers = ToArrayLayerCount(desc);
++  mcsm_barriers_.clear();
++  for (uint32_t m = 0u; m < mips; m++) {
++    const uint32_t mip = source->McsmBaseMip() + m;
++    for (uint32_t l = 0u; l < layers; l++) {
++      const uint32_t layer = source->McsmBaseLayer() + l;
++      vk::ImageLayout old_layout = tracked;
++      bool found = false;
++      for (McsmSubresource& moved : mcsm_moved_) {
++        if (moved.image == image && moved.mip == mip && moved.layer == layer) {
++          old_layout = moved.layout;
++          moved.layout = layout;
++          found = true;
++          break;
++        }
++      }
++      if (!found) {
++        mcsm_moved_.push_back({image, mip, layer, layout, shader_read});
++      }
++      if (old_layout == layout) {
++        continue;
++      }
++      if (!mcsm_barriers_.empty()) {
++        vk::ImageMemoryBarrier& last = mcsm_barriers_.back();
++        vk::ImageSubresourceRange& range = last.subresourceRange;
++        if (last.oldLayout == old_layout && range.baseMipLevel == mip &&
++            range.baseArrayLayer + range.layerCount == layer) {
++          range.layerCount++;
++          continue;
++        }
++      }
++      vk::ImageMemoryBarrier barrier;
++      barrier.srcAccessMask = vk::AccessFlagBits::eMemoryWrite;
++      barrier.dstAccessMask = dst_access;
++      barrier.oldLayout = old_layout;
++      barrier.newLayout = layout;
++      barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++      barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
++      barrier.image = image;
++      barrier.subresourceRange.aspectMask = ToImageAspectFlags(desc.format);
++      barrier.subresourceRange.baseMipLevel = mip;
++      barrier.subresourceRange.levelCount = 1u;
++      barrier.subresourceRange.baseArrayLayer = layer;
++      barrier.subresourceRange.layerCount = 1u;
++      mcsm_barriers_.push_back(barrier);
++    }
++  }
++  if (!mcsm_barriers_.empty()) {
++    command_buffer_->GetCommandBuffer().pipelineBarrier(
++        vk::PipelineStageFlagBits::eAllCommands, dst_stage, {}, 0, nullptr, 0,
++        nullptr, static_cast<uint32_t>(mcsm_barriers_.size()),
++        mcsm_barriers_.data());
++  }
++  texture.SetLayoutWithoutEncoding(layout);
++}
++
+ // mcsm9
+ bool ComputePassVK::McsmBindTexelBuffer(ShaderStage stage,
+                                const McsmTexelBufferSlot& slot,
+@@ -360,7 +473,12 @@ bool ComputePassVK::McsmBindSeparateTexture(ShaderStage stage,
+   }
+   // A compute pass runs outside a render pass: move the image to
+   // shader-read here.
+-  if (texture_vk.GetLayout() != vk::ImageLayout::eShaderReadOnlyOptimal) {
++  if (McsmMovedAny(texture_vk.GetImage())) {
++    McsmMove(texture_vk, vk::ImageLayout::eShaderReadOnlyOptimal,
++             vk::PipelineStageFlagBits::eComputeShader,
++             vk::AccessFlagBits::eShaderRead);
++  } else if (texture_vk.GetLayout() !=
++             vk::ImageLayout::eShaderReadOnlyOptimal) {
+     BarrierVK barrier;
+     barrier.cmd_buffer = command_buffer_->GetCommandBuffer();
+     barrier.new_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/compute_pass_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/compute_pass_vk.h
+index 12f53ab8d3..e04280fb3c 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/compute_pass_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/compute_pass_vk.h
+@@ -12,6 +12,7 @@
+ namespace impeller {
+ 
+ class CommandBufferVK;
++class TextureVK;
+ 
+ class ComputePassVK final : public ComputePass {
+  public:
+@@ -54,6 +55,18 @@ class ComputePassVK final : public ComputePass {
+   // mcsm: storage images bound in this pass, moved back to shader-read when
+   // it ends.
+   mutable std::vector<std::shared_ptr<const Texture>> mcsm_storage_images_;
++  // prismarine: the layout of each subresource that a binding of this pass
++  // moved. Each view of an image keeps a layout of its own. Two views of one
++  // image can cover the same subresources.
++  struct McsmSubresource {
++    vk::Image image;
++    uint32_t mip = 0u;
++    uint32_t layer = 0u;
++    vk::ImageLayout layout = vk::ImageLayout::eUndefined;
++    bool shader_read = false;
++  };
++  mutable std::vector<McsmSubresource> mcsm_moved_;
++  mutable std::vector<vk::ImageMemoryBarrier> mcsm_barriers_;
+   size_t bound_image_offset_ = 0u;
+   size_t bound_buffer_offset_ = 0u;
+   size_t descriptor_write_offset_ = 0u;
+@@ -106,6 +119,18 @@ class ComputePassVK final : public ComputePass {
+                     raw_ptr<const Sampler> sampler) override;
+ 
+   bool BindResource(size_t binding, DescriptorType type, BufferView view);
++
++  // prismarine: moves the subresources of [texture] to [layout], each from
++  // the layout that this pass left it in or else from the layout of
++  // [texture].
++  void McsmMove(const TextureVK& texture,
++                vk::ImageLayout layout,
++                vk::PipelineStageFlags dst_stage,
++                vk::AccessFlags dst_access) const;
++
++  // prismarine: returns true when a binding of this pass moved a
++  // subresource of [image].
++  bool McsmMovedAny(vk::Image image) const;
+ };
+ 
+ }  // namespace impeller
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/texture_source_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/texture_source_vk.h
+index 076f2883d9..718a49adb2 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/texture_source_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/texture_source_vk.h
+@@ -175,6 +175,11 @@ class TextureSourceVK {
+   /// address, never reused), for keys that must not match a dead texture.
+   uint64_t McsmId() const { return mcsm_id_; }
+ 
++  /// prismarine: the first mip level and array layer of the image that this
++  /// source covers. A view of a part of a texture starts past 0.
++  uint32_t McsmBaseMip() const { return mcsm_base_mip_; }
++  uint32_t McsmBaseLayer() const { return mcsm_base_layer_; }
++
+  protected:
+   const TextureDescriptor desc_;
+ 
+-- 
+2.53.0
+

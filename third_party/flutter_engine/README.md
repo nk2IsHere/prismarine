@@ -485,6 +485,15 @@ first release with the patch.
   equal to the last one set. With `PRISMARINE_VK_RECORD_CHECK=1` a replay that would draw from a record draws through
   the bindings and compares the record that this makes with the kept one. `PRISMARINE_KEPT_LOG` logs the replays drawn
   from records and the records made. gpu_smoke's `lib/kept_draws.dart` replays a draw from its records.
+- `0045-vulkan-compute-subresource-layouts.patch` keeps the layouts of a Vulkan compute pass by subresource in
+  `ComputePassVK`. A view of a texture keeps a layout of its own. Two views of one texture array can cover the same
+  layers, such as storage views that start at layer 4 and at layer 0 of one texture array of 16 layers. The pass keeps
+  the layout of each mip level and array layer that one of its bindings moved. A storage image moves each of its
+  subresources from the layout that the pass left it in, or else from the layout of the view. A texture of an image
+  that the pass moved before moves the same way. At the end of the pass each subresource that the pass left in
+  `GENERAL` goes back to `SHADER_READ_ONLY_OPTIMAL` once, when its texture has the shader-read usage. Without the
+  patch, two such views in one pass give the Khronos validation layer `VUID-VkImageMemoryBarrier-oldLayout-01197`.
+  `TextureSourceVK` gives the first mip level and array layer that it covers.
 
 ## Checks of the current release
 
