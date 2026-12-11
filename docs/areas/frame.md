@@ -27,9 +27,16 @@ viewport and the resources of each stage. Formats have the form of DXGI names wi
 plan on the receiving isolate. Byte blocks, samplers, textures and other objects that a runner keys its GPU objects on
 cross once and are then referred to by id. The plan that the reader returns therefore shares these objects from
 frame to frame, as the builder's plan does. Both sides keep the draws of a plan's passes from their first message, so
-a pass sent again whole, such as a light's shadow pass whose casters change or a pass at another place in the plan,
-names them by id. A pass that the builder keeps for two frames in a row is kept on both sides, and so is one of the
-extra draws of a message that the next message sends again. A later message sends only its changes.
+a pass sent again whole, such as a light's shadow pass whose casters change, names them by id. The writer compares
+each render pass with the pass of the same name and place among the passes of that name in the last plan. A pass
+keeps its object on both sides while passes before it come or go, such as the shadow passes of lights that come into
+view. A pass that the builder keeps for two frames in a row is kept on both sides, and so is one of the extra draws of
+a message that the next message sends again. A later message sends only its changes.
+
+`PlanWriter.write` writes a frame, with or without a plan. `PlanWriter.writeDraws` writes draws alone between two
+frames, such as the draws of a scene listed ahead of its first frame. The next plan is then compared with the plan
+before such a message. A draws message written with `write` breaks that chain. The next plan then sends every pass
+whole as a new object.
 
 The bytes of frame roles change in most frames. Give the writer a `PlanBlockStore` to put them in memory outside the
 Dart heap, where the reader reads them in place. The store frees a block once both sides have dropped it and
@@ -37,7 +44,7 @@ Dart heap, where the reader reads them in place. The store frees a block once bo
 
 The writer hashes a role's bytes and the other blocks of a plan to tell whether they changed. A builder that knows a
 block holds what its last plan gave marks it with `FrameSlots.markSteady`. The plan lists them in `steadyBlocks` and the writer sends a marked
-block by id without reading it when the message before carried it, or referred to a kept draw or dispatch that binds
+block by id without reading it when the frame before carried it, or referred to a kept draw or dispatch that binds
 it while it was marked, and the plan written before was the builder's frame before (`FramePlan.steadyFrame`). A mark counts only after a published frame. A wrong mark leaves the reader with stale
 bytes, so mark only bytes that nothing wrote since the last frame. A builder that knows it wrote a block since its last
 plan, or made it new, marks it with `FrameSlots.markRewritten`, and the writer copies a marked block without hashing

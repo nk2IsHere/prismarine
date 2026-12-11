@@ -164,9 +164,9 @@ A draw is replayed when all of these hold.
 
 - It is the same `DrawPlan` object as a draw that the last frame recorded in this pass, or, in a pulled pass, the same
   bucket with the same first draw, place among the buckets and arrays, after the GPU-driven drawing design's buckets
-  independent of their ranges. A pass that the plan sends anew, as mcsm's plan codec does at Fred Town for seconds at
-  a time while it keeps the draws, takes over the records of the last frame's pass of the same name while the formats
-  of its attachments are the same.
+  independent of their ranges. A pass that the plan sends anew with the same draws, such as a pass whose attachment
+  moved to another layer, takes over the records of the last frame's pass of the same name while the formats of its
+  attachments are the same.
 - Its record is steady.
 - The frame stamps hold: the texture generation (`_texGen`), the plan buffers' generation, the block store's epoch, the
   role generation and the pulled forms' epoch.
@@ -299,10 +299,14 @@ at 3840 × 2160 with the draw records of patch 0044, with another agent's Dart j
 | S2's Fred Town | 3.7/9.4, 3.0/10.9 | 2.9/5.8, 3.8/5.6 | 7.6/11.5, 6.2/11.7 | 5.7/9.2, 5.6/9.9 |
 
 Fred Town on the RTX had a 90th percentile of 16.9 and 14.1 ms with the first runner, against 12.6 and 12.4 ms off.
-For seconds at a time mcsm's plan codec sends every pass of the town anew while it keeps the draws. Each run then
-recorded every draw again. The records of a pass by its name, the draws without records in their first run and the
-budget of records brought it under the 90th percentile with kept draws off. The cliffs are even on the M2 Pro within
-the noise of the rounds and better at the median on the RTX.
+For seconds at a time mcsm's plan codec sent every pass of the town anew while it kept the draws. Each run then
+recorded every draw again. The codec compared a plan's passes with those of the message before, which was a chunk of
+draws of a scene listed ahead of its first frame. It kept passes by their place in the plan, which moved when the
+shadow pass of a local light came into view. Messages of draws alone between two frames (`PlanWriter.writeDraws`) and
+passes kept by name and place among the passes of that name took the passes sent anew a frame at the town on the M2
+Pro from 3.8 to 0.2 and at the cliffs from 11.0 to 0.4. The records of a pass by its name, the draws without records
+in their first run and the budget of records brought it under the 90th percentile with kept draws off. The cliffs are
+even on the M2 Pro within the noise of the rounds and better at the median on the RTX.
 
 On the RTX a replay through the bindings cost 2.6 µs of the UI thread at the cliffs and a replay from a draw record
 1.5 µs.
