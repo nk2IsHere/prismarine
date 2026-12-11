@@ -464,27 +464,27 @@ first release with the patch.
   samplers, vertex and index buffers, the counts, the indirect argument buffer, the stencil reference and the viewport,
   scissor or viewport array. `RenderPass_PrismarineSetFrameTable` gives a pass the buffers of the frame that take
   turns, sorted by address for the lookup of each recorded binding. A recorded binding of such a buffer keeps its place
-  in the table, and a replay binds the buffer at that place in the table of the replaying pass.
+  in the table. A replay binds the buffer at that place in the table of the replaying pass.
   `RenderPass_PrismarineReplayRange` sends a range of records again and appends them to the list that the pass records
   into. A replay whose table lacks a place fails before it sends anything. A draw recorded without a viewport or scissor
   gets the whole target. `DrawList_PrismarineSame` compares two records by part. A recording pass sends copies of its
   vertex buffer views to the backend, which takes the buffers out of the views it gets. The records then own their
   buffers. On Metal a replay leaves out a binding that the draw replayed before it sent to the same index. With
-  `PRISMARINE_KEPT_LOG` set, a compare that finds a binding different logs both, and the replays that failed are logged
+  `PRISMARINE_KEPT_LOG` set, a compare that finds a binding different logs both. The replays that failed are logged
   by cause. Feature bit 262144 on Metal and Vulkan, flutter_gpu G21. gpu_smoke's `lib/kept_draws.dart` checks it.
 - `0044-vulkan-draw-records.patch` gives a kept draw of patch 0043 on Vulkan records of the backend
   (`draw_record_vk.h`, `draw_record_vk.cc`): the pipeline, a descriptor set of its own with the dynamic offsets, the
   vertex and index buffers and the counts or the indirect arguments, with the buffers, texture sources and texel views
-  that its bindings hold. The first replay of a kept draw with the buffers that its places hold now goes through the
-  bindings and writes the record's set in place of a set of the command buffer's pool. A later replay with the same
-  buffers binds the pipeline, the set and the buffers that the pass does not hold already, then draws, without making
-  a binding, a key or a set. A kept draw makes records from its second replay on. A kept draw keeps up to four records, the oldest replaced first, and a draw whose buffers
-  take turns over three frames has three. The sets come from pools of the context that free a set with its record. A
-  command buffer that binds a record tracks it once a pass, by the serial of the pass. `RenderPassVK` does not bind an
-  empty list of vertex buffers, which Vulkan refuses. With `PRISMARINE_VK_RECORD_CHECK=1` a replay that would draw from
-  a record draws through the bindings and compares the record that this makes with the kept one, and
-  `PRISMARINE_KEPT_LOG` logs the replays drawn from records and the records made. gpu_smoke's `lib/kept_draws.dart`
-  replays a draw from its records.
+  that its bindings hold. From its second replay on, a replay of a kept draw that finds no record for the buffers that
+  its places hold now goes through the bindings and writes the record's set in place of a set of the command buffer's
+  pool. A later replay with the same buffers binds the pipeline, the set and the buffers that the pass does not hold
+  already, then draws, without making a binding, a key or a set. A kept draw keeps up to four records, the oldest
+  replaced first. A draw whose buffers take turns over three frames has three. The sets come from pools of the context
+  that free a set with its record. A command buffer that binds a record tracks it once a pass, by the serial of the
+  pass. `RenderPassVK` does not bind an empty list of vertex buffers, which Vulkan refuses, nor a viewport or a scissor
+  equal to the last one set. With `PRISMARINE_VK_RECORD_CHECK=1` a replay that would draw from a record draws through
+  the bindings and compares the record that this makes with the kept one. `PRISMARINE_KEPT_LOG` logs the replays drawn
+  from records and the records made. gpu_smoke's `lib/kept_draws.dart` replays a draw from its records.
 
 ## Checks of the current release
 
