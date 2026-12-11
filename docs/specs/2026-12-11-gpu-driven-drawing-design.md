@@ -113,6 +113,25 @@ programs and it is planned after the tables with its own measurements.
 - A table entry is a reference that the bucket binds in each frame. A render target that was made again is looked up
   when the bucket binds it.
 
+## Results
+
+Steps 1 and 2 with S1's programs on tables of 8 places, against main, back to back, on release prismarine9 without
+kept draws. The figures are record ms at the median and the 90th percentile and the frame gap at the median. The M2
+Pro ran through the machine's measure lock at loads of 3.3 to 6.5. The RTX 4060 Ti ran at 3840 × 2160 under a
+headless GNOME Shell at loads of 1.1 to 7.3, with another agent's players on the same GPU at times.
+
+| Window | Buckets a run | M2 Pro main | M2 Pro tables | RTX main | RTX tables |
+|---|---|---|---|---|---|
+| S1's fair | 880 to 121 | 4.4/10.1, 4.0/9.2; 8.6, 8.5 | 2.8/6.4, 2.6/5.5; 8.4, 8.4 | 8.7/15.7, 8.1/14.4, 8.7/15.6; 13.0, 12.2, 12.7 | 4.5/8.3, 4.5/9.0, 4.1/8.1; 8.8, 8.8, 8.5 |
+| S1's montage | | 5.7/11.6, 6.0/11.9; 10.3, 10.6 | 3.5/7.3, 4.2/9.0; 8.6, 9.6 | 11.3/12.7, 11.8/13.4; 15.8, 16.3 | 10.4/11.5, 8.1/11.9; 12.6, 13.1 |
+| S1's chasm | 359 to 209 | 2.5/4.8, 2.9/5.7, 2.6/5.4 | 3.0/5.7, 2.1/4.4, 2.7/5.0 | 5.1/10.4, 5.5/11.1 | 4.4/7.0, 4.6/8.6 |
+| S2's cliffs | | 4.9/6.4 | 4.5/7.1 | | |
+
+The GPU's own time did not grow: at the fair it went from 9.3 and 8.7 ms to 7.7 and 7.6 ms at the median on the M2
+Pro and stayed at 2.1 to 2.5 ms on the RTX. D1 through the build isolate is the reference byte for byte on the M2 Pro,
+D1, the fair and the chasm are main's byte for byte on the RTX, and the fair, the montage, the chasm, the cliffs and
+Fred Town are main's byte for byte on the M2 Pro. The evidence is in mcsm's `data/evidence/gpud/`.
+
 ## Steps
 
 Each step is a commit series that lands alone, with its checks and A/B figures.

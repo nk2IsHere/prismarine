@@ -31,11 +31,17 @@ its checks and lands alone. No step needs an engine release.
 
 ## Step 3: per-draw blocks in rows
 
-1. Measure again with the tables: the buckets that per-draw blocks still split.
-2. `PulledLayout` lists the blocks of a draw that go into its rows. The prepare puts them after the material blocks and
-   writes their offsets into the instance row; S1's caster, occlusion and glow programs read them from there.
-3. S2's `BufferMeshBatch` of the cascade shadows through the same rows, with the cook of S2's programs and a reslice of
-   one episode's slice for the checks.
+1. Measure again with the tables: the buckets that per-draw blocks still split. With the tables the fair keeps 44 to
+   45 buckets in its shadow maps and 41 in its occlusion. The chasm keeps 98 and 51. With the per-draw blocks in rows
+   they would be 10, 28, 53 and 28.
+2. S1 in mcsm needs no runner change. `TtDepthParams` holds six members of the material's `MaterialParams` (members 0,
+   1, 7, 40, 41 and 42, mcsm's `look_shadow_plan.dart`). `MaterialParams` is S1's material block, which the rows hold
+   already. The caster and occlusion draws bind `MaterialParams` in place of `TtDepthParams` and `caster.frag` and
+   `occlusion.frag` read the six members from the material rows.
+3. `PulledLayout` lists the further blocks of a draw that go into its rows, after the material blocks, with their
+   offsets in the instance row. S2's `BufferMeshBatch` of the cascade shadows and S1's `TtShadowInfo` and
+   `GlowEmissiveInfo` go through them, with the cook of S2's programs and a reslice of one episode's slice for the
+   checks.
 
 ## Step 4: tables for S2
 
