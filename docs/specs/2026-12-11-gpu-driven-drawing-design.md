@@ -116,22 +116,44 @@ programs and it is planned after the tables with its own measurements.
 
 ## Results
 
-Steps 1 and 2 with S1's programs on tables of 8 places, against main, back to back, on release prismarine9 without
-kept draws. The figures are record ms at the median and the 90th percentile and the frame gap at the median. The M2
-Pro ran through the machine's measure lock at loads of 3.3 to 6.5. The RTX 4060 Ti ran at 3840 × 2160 under a
-headless GNOME Shell at loads of 1.1 to 7.3, with another agent's players on the same GPU at times.
+Steps 1 and 2 with S1's programs on tables of 8 places, against main, back to back. The figures are record ms at the
+median and the 90th percentile of each round. The M2 Pro ran through the machine's measure lock at loads of 3.3 to
+6.9. The RTX 4060 Ti ran at 3840 × 2160 under a headless GNOME Shell at loads of 1.1 to 8.5, with another agent's
+players on the same GPU at times.
+
+On release prismarine9, without kept draws:
 
 | Window | Buckets a run | M2 Pro main | M2 Pro tables | RTX main | RTX tables |
 |---|---|---|---|---|---|
-| S1's fair | 880 to 121 | 4.4/10.1, 4.0/9.2; 8.6, 8.5 | 2.8/6.4, 2.6/5.5; 8.4, 8.4 | 8.7/15.7, 8.1/14.4, 8.7/15.6; 13.0, 12.2, 12.7 | 4.5/8.3, 4.5/9.0, 4.1/8.1; 8.8, 8.8, 8.5 |
-| S1's montage | | 5.7/11.6, 6.0/11.9; 10.3, 10.6 | 3.5/7.3, 4.2/9.0; 8.6, 9.6 | 11.3/12.7, 11.8/13.4; 15.8, 16.3 | 10.4/11.5, 8.1/11.9; 12.6, 13.1 |
-| S1's chasm | 359 to 209 | 2.5/4.8, 2.9/5.7, 2.6/5.4 | 3.0/5.7, 2.1/4.4, 2.7/5.0 | 5.1/10.4, 5.5/11.1 | 4.4/7.0, 4.6/8.6 |
-| S2's cliffs | | 4.9/6.4 | 4.5/7.1 | | |
+| S1's fair | 880 to 121 | 4.4/10.1, 4.0/9.2 | 2.8/6.4, 2.6/5.5 | 8.7/15.7, 8.1/14.4, 8.7/15.6 | 4.5/8.3, 4.5/9.0, 4.1/8.1 |
+| S1's montage | | 5.7/11.6, 6.0/11.9 | 3.5/7.3, 4.2/9.0 | 11.3/12.7, 11.8/13.4 | 10.4/11.5, 8.1/11.9 |
+| S1's chasm | 359 to 209 | 2.5/4.8, 2.9/5.7, 2.6/5.4 | 3.0/5.7, 2.1/4.4, 2.7/5.0 | 5.1/10.4, 5.5/11.1, 6.5/13.0 | 4.4/7.0, 4.6/8.6, 4.2/7.7 |
 
-The GPU's own time did not grow: at the fair it went from 9.3 and 8.7 ms to 7.7 and 7.6 ms at the median on the M2
-Pro and stayed at 2.1 to 2.5 ms on the RTX. D1 through the build isolate is the reference byte for byte on the M2 Pro,
-D1, the fair and the chasm are main's byte for byte on the RTX and the fair, the montage, the chasm, the cliffs and
-Fred Town are main's byte for byte on the M2 Pro. The evidence is in mcsm's `data/evidence/gpud/`.
+On engines with patches 0043 and 0044, kept draws on:
+
+| Window | M2 Pro main | M2 Pro tables | RTX main | RTX tables |
+|---|---|---|---|---|
+| S1's fair | 2.9/7.2, 3.2/9.2 | 2.2/4.9, 2.0/4.6 | 7.7/14.7, 6.6/12.7 | 3.9/6.8, 3.9/7.2 |
+| S1's montage | 8.3/10.4, 7.3/10.6 | 3.8/7.5, 3.8/7.9 | 9.3/15.3, 10.0/15.8 | 8.9/10.1, 6.8/14.4 |
+| S1's chasm | 2.0/4.0, 1.8/4.2 | 2.1/4.2, 2.0/4.0 | 4.5/7.4, 4.1/7.3 | 3.6/6.0, 3.4/5.5 |
+| S2's Fred Town | | | 5.0/8.0, 5.3/7.8 | 5.3/7.9, 5.3/7.8 |
+
+The frame gap of the fair on the RTX went from 10.8 to 13.0 ms at the median to 8.3 to 8.8 ms, from about 80 to about
+117 frames a second. The GPU's own time did not grow: at the fair it went from 8.0 to 9.3 ms to 6.9 to 7.7 ms at the
+median on the M2 Pro and stayed at 2.1 to 2.5 ms on the RTX.
+
+The check mode of kept draws found records of S1's buckets that differed from fresh ones until a kept bucket also held
+the sizes of the pulled buffers and a table bound the array that a place held before past the entries of a frame. With
+those it found no record that differs at the fair, the montage and the chasm on the RTX. S2's cliffs had none. At the
+fair the runner made about 135 records a run with the tables against 320 on main.
+
+D1 through the build isolate is the reference byte for byte on the M2 Pro with kept draws on. The fair, the montage, the
+chasm and Fred Town are main's byte for byte on the M2 Pro with kept draws on and without them. The cliffs are main's
+byte for byte without them. On the RTX, D1, the fair, the montage, the chasm, the cliffs and Fred Town are main's byte
+for byte without kept draws. D1, the fair, the montage and Fred Town are main's byte for byte with them. The Khronos
+validation layer reported nothing over the fair and the montage with kept draws on. On prismarine9 it reported nothing
+over the montage and `VUID-vkCmdBindVertexBuffers-bindingCount-arraylength` 10 times as the fair starts, as it does for
+main. The evidence is in mcsm's `data/evidence/gpud/`.
 
 ## Steps
 
