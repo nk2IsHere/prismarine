@@ -85,7 +85,11 @@ rows of a cooked scene, which the GPU culls and draws by bucket. The layout give
 draw by, such as the blocks of the camera, the object, the instance and the material, the material textures and the
 object and instance rows of `prismarine_frame`. Material textures are named by a prefix and a number, or by a list of
 names when the programs name them by their function; a texture's layer slot is its number or its place in the list.
-With `keepOrder` a bucket holds one run of draws with the same key, so the buckets draw in the plan's order, for a game whose opaque draws test depth less-or-equal without a prepass. Without it, a pass keeps the plan's order from its first blended draw on, the draws left to their records before it drawn after the buckets made so far, so blended draws are pulled too. A draw left to its own record then ends the run before it and is drawn between the buckets made before and after it, and blended draws are pulled too, since their runs keep their place. A file texture that no array of the scene holds (a swapped texture, another scene's) binds as an array of its own, its plain texture viewed as one layer. A layout's `unculled` passes have draws with cameras of their own, such as a shadow atlas with a camera per tile: their buckets draw every cluster instead of culling by one view. The layout also gives the function that makes a view's frustum planes, which must be the builder's.
+With `keepOrder` a bucket holds one run of draws with the same key, so the buckets draw in the plan's order, for a game whose opaque draws test depth less-or-equal without a prepass. Without it, a pass keeps the plan's order from its first blended draw on, the draws left to their records before it drawn after the buckets made so far, so blended draws are pulled too. A draw left to its own record then ends the run before it and is drawn between the buckets made before and after it, and blended draws are pulled too, since their runs keep their place. A file texture that no array of the scene holds (a swapped texture, another scene's) binds as an array of its own, its plain texture viewed as one layer. A layout's `unculled` passes have draws with cameras of their own, such as a shadow atlas with a camera per tile: their buckets draw every cluster instead of culling by one view. `unculledPrefixes` does the same for the passes whose names start with one of them, such as a pass per light that draws each face of the light's shadow map with the face's camera. The layout also gives the function that makes a view's frustum planes, which must be the builder's.
+
+A bucket binds the blocks and textures that its pulled stages declare from its first draw. The bucket key of a draw
+holds only those. Draws that differ only in a block that no pulled stage reads share a bucket, such as the shadow
+casters of a cascade pass whose plain program reads a block of each caster batch.
 
 The buckets of a pass take consecutive ranges of the cluster buffer. The indirect draw of a bucket has its first
 cluster as its first instance and every bucket binds the cluster buffer and the row buffers from their start, at a
@@ -103,10 +107,11 @@ arrays and otherwise starts the next bucket of its key, or a run in a pass that 
 is sent again while its table holds the same arrays.
 
 A pulled pass keeps its prepare, the rows, buckets and material rows of its draws, from frame to frame. A pass that is
-the same object at the same version and with the same rows as in the last two frames, with no pulled form made and no
-cooked scene let go since, takes last frame's prepare. Only the bytes of its blocks bound by role are read again: the
-object rows, the instance blocks and the material blocks of this frame. A role whose bytes changed in length makes the
-prepare again.
+the same object at the same version and with the same rows as in the last two frames, with no cooked scene let go
+since, takes last frame's prepare. A new draw of another pass does not make it prepare again. A draw makes its pulled
+form again only after the cooked scene of its form was let go. Only the bytes of its blocks bound by role are read
+again: the object rows, the instance blocks and the material blocks of this frame. A role whose bytes changed in length
+makes the prepare again.
 
 `Pulled` reads the cooked directory through a `FileSource` of `prismarine_frame`: the scenes' `cooked.json`, their
 pools and, through `RenderAssets.atSource`, their texture arrays. `ArchiveSource` gives the files of a folder of an
