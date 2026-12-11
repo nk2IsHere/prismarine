@@ -314,7 +314,7 @@ records at the town and 300,000 at the cliffs with fresh ones and found none dif
 reports nothing in D1 with the draw records and in gpu_smoke. At the cliffs it reports
 VUID-vkCmdDrawIndexed-format-07753 and VUID-VkImageMemoryBarrier-oldLayout-01197 with kept draws off and on alike.
 
-A session of Ep204 of 28 minutes on the RTX kept its RSS within 150 MB of the same session with kept draws off at
+A session of 28 minutes in an S2 episode on the RTX kept its RSS within 150 MB of the same session with kept draws off at
 each 100 s of game time. 98 % of its replays drew from draw records, 56.7 million against 1.1 million records made.
 
 ## Composition
