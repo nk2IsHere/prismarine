@@ -1,4 +1,4 @@
-From 9746dffb75975c6db1186dcf8c66d8df580a325b Mon Sep 17 00:00:00 2001
+From e59b3a0e8f1bf203e08500bfe1037f317eda9410 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 10 Dec 2026 22:38:11 +0100
 Subject: [PATCH 44/44] impeller, flutter_gpu (prismarine): Vulkan descriptor
@@ -23,7 +23,10 @@ wrote it when no draw of the same pass had the same writes. A pulled bucket's
 cluster view has an offset of its own, so nearly every bucket allocated and
 wrote a new set in every frame.
 
-PRISMARINE_VK_KEPT_SETS=0 turns the cache off. Impeller's own passes keep
+The cache is off unless PRISMARINE_VK_KEPT_SETS is 1: with it a frame of a
+game recorded 10 to 25 % slower on an RTX 4060 Ti, the lookup under a mutex
+and the longer key costing more than the sets that the passes wrote, and its
+frames were the same byte for byte. Impeller's own passes keep
 the sets of their command buffer.
 
 RenderPassVK does not bind an empty list of vertex buffers, which Vulkan
@@ -57,9 +60,9 @@ records stay off.
  .../flutter/impeller/renderer/render_pass.h   |  32 ++
  engine/src/flutter/lib/gpu/kept_draw.h        |  16 +
  engine/src/flutter/lib/gpu/kept_draws.cc      |  97 +++++-
- engine/src/flutter/lib/gpu/render_pass.cc     |  10 +
+ engine/src/flutter/lib/gpu/render_pass.cc     |  11 +
  engine/src/flutter/lib/gpu/render_pass.h      |   5 +
- 14 files changed, 773 insertions(+), 17 deletions(-)
+ 14 files changed, 774 insertions(+), 17 deletions(-)
  create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.cc
  create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.h
 
@@ -1175,7 +1178,7 @@ index 1985a0b3a82..ecbda801388 100644
  }
  
 diff --git a/engine/src/flutter/lib/gpu/render_pass.cc b/engine/src/flutter/lib/gpu/render_pass.cc
-index 2c718b3463c..106073ca901 100644
+index 2c718b3463c..bc5f7a2e157 100644
 --- a/engine/src/flutter/lib/gpu/render_pass.cc
 +++ b/engine/src/flutter/lib/gpu/render_pass.cc
 @@ -4,6 +4,7 @@
@@ -1186,15 +1189,16 @@ index 2c718b3463c..106073ca901 100644
  #include <cstring>
  #include <future>
  #include <memory>
-@@ -99,6 +100,15 @@ bool RenderPass::Begin(flutter::gpu::CommandBuffer& command_buffer) {
+@@ -99,6 +100,16 @@ bool RenderPass::Begin(flutter::gpu::CommandBuffer& command_buffer) {
      ended_ = std::make_shared<bool>(false);
    }
    command_buffer.AddRenderPass(render_pass_, ended_);
 +  // prismarine: the draws take descriptor sets that the context keeps across
-+  // frames, unless PRISMARINE_VK_KEPT_SETS is 0.
++  // frames when PRISMARINE_VK_KEPT_SETS is 1. Off by default: a frame of a
++  // game recorded 10 to 25 % slower with them on an RTX 4060 Ti.
 +  static const bool keep_sets = [] {
 +    const char* v = std::getenv("PRISMARINE_VK_KEPT_SETS");
-+    return v == nullptr || std::strcmp(v, "0") != 0;
++    return v != nullptr && std::strcmp(v, "1") == 0;
 +  }();
 +  if (keep_sets) {
 +    render_pass_->McsmKeepSets();

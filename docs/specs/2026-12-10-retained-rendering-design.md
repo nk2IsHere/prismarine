@@ -189,8 +189,9 @@ in its last 4,096 passes, checked every 1,024 passes. The pools are the cache's,
 buffers.
 
 A draw builds the key of its writes and looks the set up, unless the draw before it in the pass had the same key.
-`PRISMARINE_VK_KEPT_SETS=0` turns the cache off for an A/B in one build. Impeller's own passes keep the sets of their
-command buffer.
+The cache is off unless `PRISMARINE_VK_KEPT_SETS=1`. On the RTX 4060 Ti it gave the same frames byte for byte and
+recorded a frame 10 to 25 % slower in mcsm's windows: the lookup under a mutex, the longer key and a shared pointer
+per draw cost more than the sets that a pass wrote. Impeller's own passes keep the sets of their command buffer.
 
 Draw records would let a replayed draw skip its bindings. The first replay of a kept draw makes the backend's record:
 the pipeline, the kept set with its dynamic offsets, the vertex and index buffers and the counts or the indirect
@@ -293,9 +294,11 @@ Each step is a commit series that lands alone, with its checks and A/B figures.
    uses it yet.
 2. The runner: roles at fixed places, frame tables, kept records and the check mode. Measured on the Mac and on the
    RTX with the engine of step 1.
-3. Engine patch 0044, descriptor sets kept across frames on Vulkan. Measured on the RTX with
-   `PRISMARINE_VK_KEPT_SETS=0` as its A.
-4. Only if step 3's measurements call for it: secondary command buffers.
+3. Engine patch 0044, descriptor sets kept across frames on Vulkan and draw records, both off by default after
+   their measurements on the RTX.
+4. Vulkan: draw records that give the frames of replays through the bindings, or secondary command buffers for
+   passes whose draws are all sent again. A replay on Vulkan without them makes every binding, builds the key and
+   looks the set up as a recorded draw does, which left mcsm's record time on the RTX where it was.
 
 Steps 1 and 3 need an engine release, which the owner makes. Step 2 runs on a locally built engine until then and on
 an engine without 0043 records every draw as before.

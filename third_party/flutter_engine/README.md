@@ -479,7 +479,9 @@ first release with the patch.
   tracks it, and the set goes back to the cache's own pools once the cache and every such command buffer let it go. A
   set that no pass found in 4,096 passes is let go. Before, each draw allocated and wrote a set from its command
   buffer's pool unless the same pass had written the same set, and nearly every pulled bucket did so in every frame.
-  `PRISMARINE_VK_KEPT_SETS=0` turns the cache off. Impeller's own passes keep the sets of their command buffer.
+  The cache is off unless `PRISMARINE_VK_KEPT_SETS` is `1`. With it a frame of a game recorded 10 to 25 % slower on the
+  RTX 4060 Ti with the same frames byte for byte: the lookup under a mutex and the longer key cost more than the sets
+  that the passes wrote. Impeller's own passes keep the sets of their command buffer.
   `RenderPassVK` does not bind an empty list of vertex buffers, which Vulkan refuses. The patch also adds draw records,
   off unless `PRISMARINE_VK_DRAW_RECORDS` is `1`: `McsmRecordNextDraw`, `McsmTakeDrawRecord`, `McsmDrawRecorded` and
   `McsmCompareRecords` of `impeller::RenderPass`. `RenderPassVK` records the pipeline, the kept set with its key and
