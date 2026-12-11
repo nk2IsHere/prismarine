@@ -30,12 +30,13 @@ final class _DrawCache {
   _PulledInputs? pulledVertex, pulledPixel;
 
   /// The records of the draw in its passes and of the bucket that the draw
-  /// is the first of (runner_kept_draws.dart).
-  // alloc: with the draw's cache, on its first run
-  final kept = List<_KeptEntry?>.filled(_entriesPerDraw, null);
+  /// is the first of (runner_kept_draws.dart), made at its second run.
+  List<_KeptEntry?>? kept;
   int keptCount = 0;
-  // alloc: with the draw's cache, on its first run
-  final bucketKept = _KeptEntry();
+  _KeptEntry? bucketKept;
+
+  /// The run that drew the draw first while the runner kept draws.
+  int keptFirst = -1;
 }
 
 /// The shaders, pipeline and vertex sources of a recorded draw. Once its

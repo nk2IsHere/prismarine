@@ -8,9 +8,10 @@ part of 'frame_runner.dart';
 /// record, `log` keeps draws and logs their counts every 240 runs.
 final _keptMode = envVar('KEPT_DRAWS');
 
-/// The places of a frame table: the ring's blocks of the frame, the pulled
-/// buffers of a pass and the plan's buffers by the order of first use.
-const _tableRing = 8, _tablePulled = 5, _tableMax = 256;
+/// The places of a frame table: the buffer of the role places of the frame,
+/// the pulled buffers of a pass and the plan's buffers by the order of first
+/// use.
+const _tableRoles = 1, _tablePulled = 5, _tableMax = 256;
 
 /// The passes of a draw whose records it keeps.
 const _entriesPerDraw = 6;
@@ -20,6 +21,9 @@ const _logRuns = 240;
 
 /// The bytes of role places past which the places start over.
 const _placesLimit = 1 << 20;
+
+/// The records that a run makes beyond the draws that it sends again.
+const _recordBudget = 64;
 
 /// The state of a runner's kept draws: whether this run keeps them, the frame
 /// table that its passes share with the pointers of a table and the places of
@@ -59,6 +63,16 @@ final class _KeptState {
   /// whose place, first cluster, cluster count or views changed.
   int roleMisses = 0, bucketMoves = 0;
 
+  /// The records that this run may still make, and the draws sent again in
+  /// the last run.
+  int budget = 0, sentRun = 0;
+
+  /// The counts of the last run: the draws sent again, recorded and drawn
+  /// without a record, the draws new to their pass, those whose entry another
+  /// pass took, those whose records went stale and the unsteady records.
+  final runCounts = Int32List(7);
+  final counts = Int32List(7);
+
   /// The moves of each part of the stamp: targets, none, block store, role
   /// places, cooked scenes let go and cooked scenes closed.
   final moves = Int32List(6);
@@ -83,6 +97,7 @@ final class _KeptPass {
   int first = -1;
   final draws = KeptList<DrawPlan?>();
   final buckets = KeptList<int>();
+  final entries = KeptList<_KeptEntry>();
 
   /// The pulled frame of the pass in this run.
   _PulledPrepared? prepared;
@@ -93,6 +108,9 @@ final class _KeptPass {
 
   /// True once the check mode reported a difference in this pass.
   bool reported = false;
+
+  /// True while the pass appends the draws that it sends to [next].
+  bool on = false;
 }
 
 /// The record of a draw or a bucket in the list of a pass.
@@ -112,9 +130,10 @@ final class _KeptEntry {
 }
 
 extension _RunnerKeptDraws on FrameRunner {
-  /// Logs the counts of kept draws of the last [_logRuns] runs in the modes `check`
-  /// and `log`.
+  /// Keeps the counts of this run and logs the counts of kept draws of the
+  /// last [_logRuns] runs in the modes `check` and `log`.
   void _keptLog() {
+    _kept.runCounts.setAll(0, _kept.counts);
     if (_runs % _logRuns != 0 || (_keptMode != 'check' && _keptMode != 'log')) {
       return;
     }
@@ -197,21 +216,22 @@ extension _RunnerKeptDraws on FrameRunner {
       gpu.prismarineKeptDrawsSupported;
 
   /// Fills the places of the frame table that every pass of this run shares:
-  /// the ring's blocks and the plan's buffers.
+  /// the buffer of the role places and the plan's buffers.
   void _keptTable(FramePlan plan, UniformRing host) {
+    _kept
+      ..counts.fillRange(0, 7, 0)
+      ..budget = _recordBudget + _kept.sentRun
+      ..sentRun = 0;
     final t = _kept.table;
-    if (t.length < _tableRing + _tablePulled) {
-      t.length = _tableRing + _tablePulled;
+    if (t.length < _tableRoles + _tablePulled) {
+      t.length = _tableRoles + _tablePulled;
     }
-    final blocks = host.frameBlocks;
-    for (var i = 0; i < _tableRing; i++) {
-      t[i] = i < blocks.length ? blocks[i] : null;
-    }
+    t[0] = host.placeBuffer;
     for (var i = 0; i < _tablePulled; i++) {
-      t[_tableRing + i] = null;
+      t[_tableRoles + i] = null;
     }
-    t.length = _tableRing + _tablePulled + _kept.tablePlaced;
-    for (var i = _tableRing + _tablePulled; i < t.length; i++) {
+    t.length = _tableRoles + _tablePulled + _kept.tablePlaced;
+    for (var i = _tableRoles + _tablePulled; i < t.length; i++) {
       t[i] = null;
     }
     for (final name in plan.buffers.keys) {
@@ -222,7 +242,7 @@ extension _RunnerKeptDraws on FrameRunner {
 
   // alloc-cold: a plan buffer's first run.
   int _newTablePlace(String name, KeptList<gpu.DeviceBuffer?> t) {
-    final at = _tableRing + _tablePulled + _kept.tablePlaced;
+    final at = _tableRoles + _tablePulled + _kept.tablePlaced;
     if (at >= _tableMax) return _kept.tablePlanBuffers[name] = -1;
     _kept.tablePlanBuffers[name] = at;
     _kept.tablePlaced++;
@@ -243,25 +263,27 @@ extension _RunnerKeptDraws on FrameRunner {
     final t = _kept.table;
     if (prepared != null) {
       t
-        ..[_tableRing] = prepared.instances.buffer
-        ..[_tableRing + 1] = prepared.objects.buffer
-        ..[_tableRing + 2] = prepared.materials.buffer
-        ..[_tableRing + 3] = prepared.args.buffer
-        ..[_tableRing + 4] = prepared.clusters;
+        ..[_tableRoles] = prepared.instances.buffer
+        ..[_tableRoles + 1] = prepared.objects.buffer
+        ..[_tableRoles + 2] = prepared.materials.buffer
+        ..[_tableRoles + 3] = prepared.args.buffer
+        ..[_tableRoles + 4] = prepared.clusters;
     } else {
       for (var i = 0; i < _tablePulled; i++) {
-        t[_tableRing + i] = null;
+        t[_tableRoles + i] = null;
       }
     }
     pass
       ..setFrameTable(t, _kept.tableScratch)
       ..record(k.next..clear());
     k
+      ..on = true
       ..length = 0
       ..first = -1
       ..prepared = prepared;
     k.draws.clear();
     k.buckets.clear();
+    k.entries.clear();
     // The sizes that the records depend on stay while the records do.
     if (k.stamp != _keptStampNow() || !_keptSizesHold(k)) {
       k.gen++;
@@ -300,6 +322,7 @@ extension _RunnerKeptDraws on FrameRunner {
     _keptFlush(pass, k, host);
     _kept.recording = null;
     pass.stopRecording();
+    k.on = false;
     final made = k.next;
     k
       ..next = k.kept
@@ -316,7 +339,14 @@ extension _RunnerKeptDraws on FrameRunner {
     _PassState state,
     _KeptPass k,
   ) {
-    final e = _entryOf(_cacheOf(d), k);
+    final c = _cacheOf(d);
+    if (_keptNew(c)) {
+      _keptFlush(pass, k, host);
+      _keptOff(pass, k);
+      _drawOne(pass, d, host, state);
+      return;
+    }
+    final e = _entryOf(c, k);
     _keptWhy(e, k);
     if (identical(e.pass, k) && e.gen == k.gen && e.steady) {
       if (_keptMode == 'check') {
@@ -326,10 +356,16 @@ extension _RunnerKeptDraws on FrameRunner {
         _keptCompare(k, e, at, d.label);
         return;
       }
-      _keptWait(pass, k, host, e.at, d, -1);
+      _keptWait(pass, k, host, e, d, -1);
       return;
     }
     _keptFlush(pass, k, host);
+    if (_keptLazy(c, e, k)) {
+      _keptOff(pass, k);
+      _drawOne(pass, d, host, state);
+      _keptSeen(e, k);
+      return;
+    }
     _keptRecordDraw(pass, d, host, state, k, e);
   }
 
@@ -344,7 +380,15 @@ extension _RunnerKeptDraws on FrameRunner {
   ) {
     final b = p.ranges[i];
     if (b.clusters == 0) return;
-    final e = _cacheOf(b.first).bucketKept;
+    final c = _cacheOf(b.first);
+    if (_keptNew(c)) {
+      _keptFlush(pass, k, host);
+      _keptOff(pass, k);
+      _pulledRecordOne(pass, p, i, host);
+      return;
+    }
+    // alloc: a bucket's first record
+    final e = c.bucketKept ??= _KeptEntry();
     _keptWhy(e, k);
     final holds =
         identical(e.pass, k) &&
@@ -368,11 +412,70 @@ extension _RunnerKeptDraws on FrameRunner {
         _keptCompare(k, e, at, b.first.label);
         return;
       }
-      _keptWait(pass, k, host, e.at, null, i);
+      _keptWait(pass, k, host, e, null, i);
       return;
     }
     _keptFlush(pass, k, host);
+    if (_keptLazy(c, e, k)) {
+      _keptOff(pass, k);
+      _pulledRecordOne(pass, p, i, host);
+      _keptSeen(e, k);
+      return;
+    }
     _keptRecordBucket(pass, p, i, host, k);
+  }
+
+  /// Returns true when the draw of [c] is drawn first in this run. It then
+  /// goes to its pass without a record and without entries, since a draw that
+  /// the plan makes again in each run is not drawn twice.
+  bool _keptNew(_DrawCache c) {
+    if (c.keptFirst < 0) c.keptFirst = _runs;
+    if (c.keptFirst != _runs) return false;
+    _kept.counts[2]++;
+    _kept.counts[3]++;
+    return true;
+  }
+
+  /// Returns true when the draw of [c] with the entry [e] goes to [k]'s pass
+  /// without a record: the last run did not draw it in that pass, or this run
+  /// made as many records as it may. The records after a stamp moved then
+  /// spread over several runs.
+  bool _keptLazy(_DrawCache c, _KeptEntry e, _KeptPass k) {
+    // A draw of the last run without an entry in this pass yet counts as one
+    // that the last run drew in it.
+    final last = identical(e.pass, k)
+        ? e.run == _runs - 1
+        : e.pass == null && c.keptFirst == _runs - 1;
+    if (!last || _kept.budget <= 0) {
+      _kept.counts[2]++;
+      return true;
+    }
+    _kept.budget--;
+    return false;
+  }
+
+  /// Notes that the draw of [e] went to [k]'s pass in this run without a
+  /// record.
+  void _keptSeen(_KeptEntry e, _KeptPass k) {
+    e
+      ..pass = k
+      ..run = _runs
+      ..gen = -1
+      ..steady = false;
+  }
+
+  /// Stops the pass of [k] from appending the draws that it sends.
+  void _keptOff(gpu.RenderPass pass, _KeptPass k) {
+    if (!k.on) return;
+    pass.stopRecording();
+    k.on = false;
+  }
+
+  /// Makes the pass of [k] append the draws that it sends to [_KeptPass.next].
+  void _keptOn(gpu.RenderPass pass, _KeptPass k) {
+    if (k.on) return;
+    pass.record(k.next);
+    k.on = true;
   }
 
   /// Returns [ticks] of the kept clock as ms a run of the log.
@@ -384,7 +487,8 @@ extension _RunnerKeptDraws on FrameRunner {
   /// mesh in its shadow, depth and main passes. Another pass takes the entry
   /// that was used longest ago.
   _KeptEntry _entryOf(_DrawCache c, _KeptPass k) {
-    final entries = c.kept;
+    // alloc: a draw's first record
+    final entries = c.kept ??= List<_KeptEntry?>.filled(_entriesPerDraw, null);
     var oldest = 0;
     for (var i = 0; i < c.keptCount; i++) {
       final e = entries[i]!;
@@ -402,10 +506,13 @@ extension _RunnerKeptDraws on FrameRunner {
   void _keptWhy(_KeptEntry e, _KeptPass k) {
     if (!identical(e.pass, k)) {
       _kept.fresh++;
+      _kept.counts[e.pass == null ? 3 : 4]++;
     } else if (e.gen != k.gen) {
       _kept.stale++;
+      _kept.counts[5]++;
     } else if (!e.steady) {
       _kept.unsteadyRecords++;
+      _kept.counts[6]++;
     }
   }
 
@@ -415,23 +522,25 @@ extension _RunnerKeptDraws on FrameRunner {
   int _clusterViewBytes(_PulledPrepared p, _PulledBucket b) =>
       (b.capacity * 8).clamp(8, p.clusters.sizeInBytes - b.start * 8);
 
-  /// Adds the record at [at] of the last list to the run waiting to be sent,
-  /// for the draw [d] or the bucket [bucket]. A record that does not follow
-  /// the run sends the run first.
+  /// Adds the record of the entry [e] in the last list to the run waiting to
+  /// be sent, for the draw [d] or the bucket [bucket]. A record that does not
+  /// follow the run sends the run first.
   void _keptWait(
     gpu.RenderPass pass,
     _KeptPass k,
     UniformRing host,
-    int at,
+    _KeptEntry e,
     DrawPlan? d,
     int bucket,
   ) {
+    final at = e.at;
     if (k.first >= 0 && at != k.first + k.draws.length) {
       _keptFlush(pass, k, host);
     }
     if (k.first < 0) k.first = at;
     k.draws.add(d);
     k.buckets.add(bucket);
+    k.entries.add(e);
   }
 
   /// Sends the waiting run. A record that the engine could not send, and
@@ -440,16 +549,13 @@ extension _RunnerKeptDraws on FrameRunner {
     final n = k.draws.length;
     if (n == 0) return;
     final from = k.length;
+    _keptOn(pass, k);
     final t0 = _kept.clock.elapsedTicks;
     final sent = pass.replay(k.kept, k.first, n);
     _kept.replayTicks += _kept.clock.elapsedTicks - t0;
     k.length += sent;
     for (var j = 0; j < sent; j++) {
-      final d = k.draws[j];
-      final e = d != null
-          ? _entryOf(_cacheOf(d), k)
-          : _cacheOf(k.prepared!.ranges[k.buckets[j]].first).bucketKept;
-      e
+      k.entries[j]
         ..run = _runs
         ..gen = k.gen + 1
         ..at = from + j;
@@ -460,22 +566,18 @@ extension _RunnerKeptDraws on FrameRunner {
       for (var j = sent; j < n; j++) {
         final d = k.draws[j];
         if (d != null) {
-          _keptRecordDraw(
-            pass,
-            d,
-            host,
-            _passState,
-            k,
-            _entryOf(_cacheOf(d), k),
-          );
+          _keptRecordDraw(pass, d, host, _passState, k, k.entries[j]);
         } else {
           _keptRecordBucket(pass, k.prepared!, k.buckets[j], host, k);
         }
       }
     }
     _kept.sent += sent;
+    _kept.sentRun += sent;
+    _kept.counts[0] += sent;
     k.draws.clear();
     k.buckets.clear();
+    k.entries.clear();
   }
 
   void _keptRecordDraw(
@@ -486,7 +588,7 @@ extension _RunnerKeptDraws on FrameRunner {
     _KeptPass k,
     _KeptEntry e,
   ) {
-    final before = _keptBefore(k);
+    final before = _keptBefore(pass, k);
     _drawOne(pass, d, host, state);
     _keptAfter(k, e, before);
   }
@@ -499,8 +601,9 @@ extension _RunnerKeptDraws on FrameRunner {
     _KeptPass k,
   ) {
     final b = p.ranges[i];
-    final e = _cacheOf(b.first).bucketKept;
-    final before = _keptBefore(k);
+    // alloc: a bucket's first record
+    final e = _cacheOf(b.first).bucketKept ??= _KeptEntry();
+    final before = _keptBefore(pass, k);
     _pulledRecordOne(pass, p, i, host);
     _keptAfter(k, e, before);
     e
@@ -514,7 +617,8 @@ extension _RunnerKeptDraws on FrameRunner {
   }
 
   /// Starts the record of one draw. Returns the length of this run's list.
-  int _keptBefore(_KeptPass k) {
+  int _keptBefore(gpu.RenderPass pass, _KeptPass k) {
+    _keptOn(pass, k);
     _kept.unsteady = false;
     _kept.recordStart = _kept.clock.elapsedTicks;
     return k.length;
@@ -534,6 +638,7 @@ extension _RunnerKeptDraws on FrameRunner {
       ..at = before
       ..steady = after == before + 1 && !_kept.unsteady;
     _kept.recorded++;
+    _kept.counts[1]++;
   }
 
   /// Compares the record just made for [e] with the one at [at] of the last

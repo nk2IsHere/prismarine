@@ -141,6 +141,12 @@ class FrameRunner {
   final _retained = _Retained();
   int get lastRetained => _retained.left;
 
+  /// The kept draws of the last run that kept them: the draws sent again,
+  /// recorded and drawn without a record, then the draws new to their pass,
+  /// those whose entry another pass took, those with stale records and those
+  /// with unsteady records.
+  List<int> get lastKeptCounts => _kept.runCounts;
+
   /// The uint textures that each pixel shader declares, by id. These are the
   /// stencil views that a one-draw pass may read (runner_stencil.dart).
   final _stencilReaders = <String, List<String>>{};
