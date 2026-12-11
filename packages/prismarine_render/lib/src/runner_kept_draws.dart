@@ -71,7 +71,7 @@ final class _KeptState {
   /// whose place, first cluster, cluster count or views changed.
   int roleMisses = 0, bucketMoves = 0;
 
-  /// The records that this run may still make, and the draws sent again in
+  /// The records that this run may still make and the draws sent again in
   /// the last run.
   int budget = 0, sentRun = 0;
 
