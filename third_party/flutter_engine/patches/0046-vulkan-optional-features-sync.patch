@@ -1,0 +1,382 @@
+From 62f8f772b0d205567afae36684c8b35ee2700c73 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Fri, 11 Dec 2026 18:04:26 +0100
+Subject: [PATCH 46/46] impeller, flutter_gpu (prismarine): optional Vulkan
+ features as feature bits, two synchronization fixes
+
+The desktop embedders enable drawIndirectFirstInstance and
+shaderStorageImageExtendedFormats where the device has them (patch
+0021). Nothing reported a device without them. Flutter GPU now sets
+feature bit 524288 where an indirect draw may start at a first instance
+other than 0 and bit 1048576 where every storage image extended format
+can be a storage image. Metal sets both. On Vulkan they follow the two
+features. Bit 2097152 marks an engine that reports them, on every
+backend, and a caller treats both as present without it, as the engines
+before did. The renderer line of the embedder names a missing one, such as
+"without drawIndirectFirstInstance". PRISMARINE_VK_FEATURES_OFF, a
+comma-separated list of the two names, keeps a feature off for checks of
+the paths of devices that lack it.
+
+Vulkan's SPIR-V capability StorageImageExtendedFormats needs no feature.
+A storage image of such a format needs the storage feature of its format,
+which shaderStorageImageExtendedFormats guarantees for all of them at
+once. Context_SupportsTextureFormat with shader_write now reads that
+feature of the format on Vulkan, where it returned true before. With
+shaderStorageImageExtendedFormats off by PRISMARINE_VK_FEATURES_OFF it
+reports no storage for the extended formats.
+
+Mip generation moved every level to TRANSFER_DST_OPTIMAL with a barrier
+that made the levels visible to transfer reads only, and the blits then
+wrote the levels past the first. The synchronization validation of the
+Khronos layer reported a write-after-write in vkCmdBlitImage. The barrier
+now makes them visible to transfer writes too.
+
+The incoming dependency of a render pass made its attachments visible to
+colour attachment writes and depth reads and writes. A colour attachment
+loaded with LOAD_OP_LOAD is read at the start of the subpass, after the
+layout transition of the render pass. The layer reported a
+read-after-write at vkCmdBeginRenderPass. The dependency now covers
+colour attachment reads.
+---
+ .../renderer/backend/vulkan/blit_pass_vk.cc   |   7 +-
+ .../backend/vulkan/blit_pass_vk_unittests.cc  |   2 +
+ .../backend/vulkan/render_pass_builder_vk.cc  |   5 +-
+ engine/src/flutter/lib/gpu/context.cc         | 122 +++++++++++++++++-
+ .../platform/common/mcsm_vulkan_device.cc     |  46 ++++++-
+ .../platform/common/mcsm_vulkan_device.h      |   2 +
+ 6 files changed, 171 insertions(+), 13 deletions(-)
+
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc
+index 7d967f73c4c..bfe12b033ab 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc
+@@ -424,13 +424,16 @@ bool BlitPassVK::OnGenerateMipmapCommand(std::shared_ptr<Texture> texture,
+   // after writing to that mip level, we'll first switch its layout to
+   // TransferSrc to prepare the mip level after it, use the image as the source
+   // of the blit, before finally switching it to ShaderReadOnly so its available
+-  // for sampling in a shader.
++  // for sampling in a shader. prismarine: the blits write the levels past
++  // the first after this transition, so it makes them visible to transfer
++  // writes as well.
+   InsertImageMemoryBarrier(
+       /*cmd=*/cmd,
+       /*image=*/image,
+       /*src_access_mask=*/vk::AccessFlagBits::eTransferWrite |
+           vk::AccessFlagBits::eColorAttachmentWrite,
+-      /*dst_access_mask=*/vk::AccessFlagBits::eTransferRead,
++      /*dst_access_mask=*/vk::AccessFlagBits::eTransferRead |
++          vk::AccessFlagBits::eTransferWrite,
+       /*old_layout=*/src.GetLayout(),
+       /*new_layout=*/vk::ImageLayout::eTransferDstOptimal,
+       /*src_stage=*/vk::PipelineStageFlagBits::eTransfer |
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc
+index aba82444d5a..aa0545b640c 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc
+@@ -40,6 +40,8 @@ TEST(BlitPassVKTest, MipmapGenerationTransitionsAllLevelsCorrectly) {
+   EXPECT_EQ(barriers[0].newLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+   EXPECT_EQ(barriers[0].subresourceRange.baseMipLevel, 0u);
+   EXPECT_EQ(barriers[0].subresourceRange.levelCount, 6u);
++  // The blits write levels 1 to 5 after this transition.
++  EXPECT_TRUE(barriers[0].dstAccessMask & VK_ACCESS_TRANSFER_WRITE_BIT);
+ 
+   for (uint32_t i = 1; i < 7; ++i) {
+     EXPECT_EQ(barriers[i].oldLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) << i;
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_builder_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_builder_vk.cc
+index b8babe22746..3b7b691c7b3 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_builder_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_builder_vk.cc
+@@ -220,7 +220,10 @@ vk::UniqueRenderPass RenderPassBuilderVK::Build(
+   deps[0].dstStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                          vk::PipelineStageFlagBits::eEarlyFragmentTests |
+                          vk::PipelineStageFlagBits::eLateFragmentTests;
+-  deps[0].dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite |
++  // prismarine: a loaded colour attachment is read at the start of the pass,
++  // after the layout transition of the pass.
++  deps[0].dstAccessMask = vk::AccessFlagBits::eColorAttachmentRead |
++                          vk::AccessFlagBits::eColorAttachmentWrite |
+                           vk::AccessFlagBits::eDepthStencilAttachmentRead |
+                           vk::AccessFlagBits::eDepthStencilAttachmentWrite;
+   deps[0].dependencyFlags = kSelfDependencyFlags;
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index c7046cb6bb7..4c89b03a91e 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -6,6 +6,8 @@
+ 
+ #include <atomic>
+ #include <chrono>
++#include <cstdlib>
++#include <cstring>
+ #include <future>
+ 
+ #include "flutter/lib/gpu/formats.h"
+@@ -18,6 +20,7 @@
+ #include "third_party/dart/runtime/include/dart_tools_api.h"
+ #if IMPELLER_ENABLE_VULKAN
+ #include "impeller/renderer/backend/vulkan/context_vk.h"  // nogncheck
++#include "impeller/renderer/backend/vulkan/formats_vk.h"  // nogncheck
+ #endif
+ #include "tonic/converter/dart_converter.h"
+ 
+@@ -121,6 +124,35 @@ std::shared_ptr<impeller::Context>& Context::GetContextShared() {
+ // 0 Metal, 1 GLES, 2 Vulkan.
+ static std::atomic<int> g_mcsm_backend{-1};
+ static std::atomic<bool> g_mcsm_vk_viewports{false};
++// prismarine: the optional Vulkan features of feature bits 524288 and
++// 1048576, as the desktop embedders enable them.
++static std::atomic<bool> g_prismarine_vk_first_instance{false};
++static std::atomic<bool> g_prismarine_vk_extended_formats{false};
++
++#if IMPELLER_ENABLE_VULKAN
++// prismarine: whether PRISMARINE_VK_FEATURES_OFF, a comma-separated list of
++// VkPhysicalDeviceFeatures names, lists [name]. The desktop embedders do not
++// enable a listed feature (mcsm_vulkan_device.cc).
++static bool PrismarineFeatureOff(const char* name) {
++  const char* off = std::getenv("PRISMARINE_VK_FEATURES_OFF");
++  if (off == nullptr) {
++    return false;
++  }
++  const size_t length = std::strlen(name);
++  for (const char* at = off; *at != '\0';) {
++    const char* end = std::strchr(at, ',');
++    const size_t token = end == nullptr ? std::strlen(at) : end - at;
++    if (token == length && std::strncmp(at, name, length) == 0) {
++      return true;
++    }
++    if (end == nullptr) {
++      break;
++    }
++    at = end + 1;
++  }
++  return false;
++}
++#endif  // IMPELLER_ENABLE_VULKAN
+ 
+ static int McsmBackendIndex(impeller::Context::BackendType type) {
+   switch (type) {
+@@ -166,6 +198,12 @@ Dart_Handle InternalFlutterGpu_Context_InitializeDefault(Dart_Handle wrapper) {
+         }
+       }
+       g_mcsm_vk_viewports = features.multiViewport && index;
++      g_prismarine_vk_first_instance =
++          features.drawIndirectFirstInstance &&
++          !PrismarineFeatureOff("drawIndirectFirstInstance");
++      g_prismarine_vk_extended_formats =
++          features.shaderStorageImageExtendedFormats &&
++          !PrismarineFeatureOff("shaderStorageImageExtendedFormats");
+     }
+ #endif  // IMPELLER_ENABLE_VULKAN
+   }
+@@ -230,6 +268,44 @@ extern bool InternalFlutterGpu_Context_SupportsTextureCompression(
+       flutter::gpu::ToImpellerCompressedTextureFamily(family));
+ }
+ 
++#if IMPELLER_ENABLE_VULKAN
++// prismarine: whether [format] is one of the storage image extended formats
++// of Vulkan's shaderStorageImageExtendedFormats. A device that keeps the
++// feature off by PRISMARINE_VK_FEATURES_OFF reports no storage for them,
++// as a device without the feature may.
++static bool PrismarineExtendedStorageFormat(impeller::vk::Format format) {
++  using F = impeller::vk::Format;
++  switch (format) {
++    case F::eR16G16Sfloat:
++    case F::eB10G11R11UfloatPack32:
++    case F::eR16Sfloat:
++    case F::eR16G16B16A16Unorm:
++    case F::eA2B10G10R10UnormPack32:
++    case F::eR16G16Unorm:
++    case F::eR8G8Unorm:
++    case F::eR16Unorm:
++    case F::eR8Unorm:
++    case F::eR16G16B16A16Snorm:
++    case F::eR16G16Snorm:
++    case F::eR8G8Snorm:
++    case F::eR16Snorm:
++    case F::eR8Snorm:
++    case F::eR16G16Sint:
++    case F::eR8G8Sint:
++    case F::eR16Sint:
++    case F::eR8Sint:
++    case F::eA2B10G10R10UintPack32:
++    case F::eR16G16Uint:
++    case F::eR8G8Uint:
++    case F::eR16Uint:
++    case F::eR8Uint:
++      return true;
++    default:
++      return false;
++  }
++}
++#endif  // IMPELLER_ENABLE_VULKAN
++
+ extern bool InternalFlutterGpu_Context_SupportsTextureFormat(
+     flutter::gpu::Context* wrapper,
+     int format,
+@@ -250,9 +326,30 @@ extern bool InternalFlutterGpu_Context_SupportsTextureFormat(
+     return wrapper->GetContext().GetCapabilities()->SupportsTextureCompression(
+         impeller::CompressedTextureFamilyForFormat(impeller_format));
+   }
+-  // For uncompressed formats, today's Impeller capability surface does not
+-  // expose a per-format usage query, so this returns true. As that surface
+-  // grows it should be wired in here.
++#if IMPELLER_ENABLE_VULKAN
++  // prismarine: a storage image of an uncompressed format on Vulkan needs
++  // the format's storage feature, which varies by device.
++  auto& context = wrapper->GetContext();
++  if (shader_write &&
++      context.GetBackendType() == impeller::Context::BackendType::kVulkan) {
++    const auto vk_format = impeller::ToVKImageFormat(impeller_format);
++    if (vk_format == impeller::vk::Format::eUndefined) {
++      return false;
++    }
++    if (!g_prismarine_vk_extended_formats &&
++        PrismarineFeatureOff("shaderStorageImageExtendedFormats") &&
++        PrismarineExtendedStorageFormat(vk_format)) {
++      return false;
++    }
++    const auto properties = impeller::ContextVK::Cast(context)
++                                .GetPhysicalDevice()
++                                .getFormatProperties(vk_format);
++    return static_cast<bool>(properties.optimalTilingFeatures &
++                             impeller::vk::FormatFeatureFlagBits::eStorageImage);
++  }
++#endif  // IMPELLER_ENABLE_VULKAN
++  // For other uncompressed formats, today's Impeller capability surface does
++  // not expose a per-format usage query, so this returns true.
+   return true;
+ }
+ 
+@@ -299,18 +396,29 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+   //
+   // prismarine: 262144 = kept draws of every kind with frame tables
+   // (RenderPass_PrismarineReplayRange, Metal and Vulkan).
+-  const int64_t common = 1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768;
++  //
++  // prismarine: 524288 = indirect draws may start at a first instance other
++  // than 0 (Metal, Vulkan with drawIndirectFirstInstance). 1048576 = every
++  // storage image extended format can be a storage image (Metal, Vulkan
++  // with shaderStorageImageExtendedFormats). Without it a storage format
++  // needs Context_SupportsTextureFormat with shader_write. 2097152 = the
++  // engine reports these two bits (every backend).
++  const int64_t common =
++      1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768 | 2097152;
+   switch (backend) {
+     case 0:
+       return common | 16 | 64 | 256 | 1024 | 2048 | 4096 | 65536 | 131072 |
+-             262144;
++             262144 | 524288 | 1048576;
+     case 1:
+       return common | 64 | 128 | 1024;
+     case 2:
+       return common | 64 | (g_mcsm_vk_viewports ? 256 : 0) | 1024 | 2048 |
+-             4096 | 131072 | 262144;
++             4096 | 131072 | 262144 |
++             (g_prismarine_vk_first_instance ? 524288 : 0) |
++             (g_prismarine_vk_extended_formats ? 1048576 : 0);
+     default:
+-      return common | 16 | 64 | 128 | 256 | 2048 | 4096 | 131072;
++      return common | 16 | 64 | 128 | 256 | 2048 | 4096 | 131072 | 524288 |
++             1048576;
+   }
+ }
+ 
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
+index 468e2693a59..bbe71740605 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
+@@ -5,6 +5,7 @@
+ #include "flutter/shell/platform/common/mcsm_vulkan_device.h"
+ 
+ #include <algorithm>
++#include <cstdlib>
+ #include <cstring>
+ #include <sstream>
+ 
+@@ -18,6 +19,34 @@
+ 
+ namespace flutter {
+ 
++namespace {
++
++// prismarine: whether PRISMARINE_VK_FEATURES_OFF, a comma-separated list of
++// VkPhysicalDeviceFeatures names, lists [name]. A listed feature is not
++// enabled, for checks of the paths of devices that lack it. lib/gpu's
++// context.cc reads the same list for the feature bits.
++bool PrismarineFeatureOff(const char* name) {
++  const char* off = std::getenv("PRISMARINE_VK_FEATURES_OFF");
++  if (off == nullptr) {
++    return false;
++  }
++  const size_t length = std::strlen(name);
++  for (const char* at = off; *at != '\0';) {
++    const char* end = std::strchr(at, ',');
++    const size_t token = end == nullptr ? std::strlen(at) : end - at;
++    if (token == length && std::strncmp(at, name, length) == 0) {
++      return true;
++    }
++    if (end == nullptr) {
++      break;
++    }
++    at = end + 1;
++  }
++  return false;
++}
++
++}  // namespace
++
+ // Instance and device functions McsmVulkanDevice calls itself.
+ struct McsmVulkanProcs {
+   PFN_vkDestroyInstance DestroyInstance = nullptr;
+@@ -487,13 +516,20 @@ bool McsmVulkanDevice::Init(const Options& options, std::string* error) {
+   enabled.textureCompressionBC = supported.textureCompressionBC;
+   enabled.imageCubeArray = supported.imageCubeArray;
+   enabled.independentBlend = supported.independentBlend;
+-  enabled.drawIndirectFirstInstance = supported.drawIndirectFirstInstance;
++  // prismarine: Flutter GPU reports these two as feature bits 524288 and
++  // 1048576, and PRISMARINE_VK_FEATURES_OFF may keep them off.
++  first_instance_ = supported.drawIndirectFirstInstance == VK_TRUE &&
++                    !PrismarineFeatureOff("drawIndirectFirstInstance");
++  extended_formats_ =
++      supported.shaderStorageImageExtendedFormats == VK_TRUE &&
++      !PrismarineFeatureOff("shaderStorageImageExtendedFormats");
++  enabled.drawIndirectFirstInstance = first_instance_ ? VK_TRUE : VK_FALSE;
+   enabled.multiDrawIndirect = supported.multiDrawIndirect;
+   enabled.vertexPipelineStoresAndAtomics =
+       supported.vertexPipelineStoresAndAtomics;
+   enabled.fragmentStoresAndAtomics = supported.fragmentStoresAndAtomics;
+   enabled.shaderStorageImageExtendedFormats =
+-      supported.shaderStorageImageExtendedFormats;
++      extended_formats_ ? VK_TRUE : VK_FALSE;
+   enabled.shaderStorageImageReadWithoutFormat =
+       supported.shaderStorageImageReadWithoutFormat;
+   enabled.shaderStorageImageWriteWithoutFormat =
+@@ -760,7 +796,11 @@ std::string McsmVulkanDevice::Describe() const {
+       << std::hex << properties_.driverVersion << std::dec << ", "
+       << DeviceTypeName(properties_.deviceType)
+       << (multi_viewport_ ? ", multiViewport" : "")
+-      << (viewport_index_ ? ", vertex viewport index" : "") << ")";
++      << (viewport_index_ ? ", vertex viewport index" : "")
++      << (first_instance_ ? "" : ", without drawIndirectFirstInstance")
++      << (extended_formats_ ? ""
++                            : ", without shaderStorageImageExtendedFormats")
++      << ")";
+   return out.str();
+ }
+ 
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
+index b4d2a0544be..0e59c32cb79 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
+@@ -138,6 +138,8 @@ class McsmVulkanDevice {
+   uint32_t api_version_ = 0;
+   bool multi_viewport_ = false;
+   bool viewport_index_ = false;
++  bool first_instance_ = false;
++  bool extended_formats_ = false;
+   bool external_fd_ = false;
+   bool swapchain_colorspace_ = false;
+   bool hdr_metadata_ = false;
+-- 
+2.54.0 (Apple Git-157)
+

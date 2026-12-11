@@ -157,6 +157,10 @@ Impeller Vulkan path, used by default where the machine has a working Vulkan dev
 - The feature bits of `InternalFlutterGpu_PrismarineFeatures` are those of the running backend, with bit 1024 set. Vulkan has
   1, 2, 4, 8, 64 and 512 and 256 for viewport arrays where the device has `multiViewport` and a viewport index in the
   vertex stage. GLES has 1, 2, 4, 8, 64, 128 and 512 and Metal 1, 2, 4, 8, 16, 64, 256 and 512.
+- A Vulkan device may lack `drawIndirectFirstInstance` or `shaderStorageImageExtendedFormats`. The renderer line then
+  ends with `without drawIndirectFirstInstance` or `without shaderStorageImageExtendedFormats` and the feature bits
+  524288 or 1048576 of patch 0046 are off. `PRISMARINE_VK_FEATURES_OFF`, a comma-separated list of the two names,
+  keeps the listed features off on a device that has them, for checks of the paths of such devices.
 - On ANGLE, with WARP and the UHD 620, a Flutter GPU texture read back from the UI thread right after its command buffer
   completes can come back empty. The stock engine does the same and the screen is not affected. gpu_smoke reads again
   once before it counts a read as wrong.
@@ -504,6 +508,20 @@ first release with the patch.
   `GENERAL` goes back to `SHADER_READ_ONLY_OPTIMAL` once, when its texture has the shader-read usage. Without the patch,
   two such views in one pass give the Khronos validation layer `VUID-VkImageMemoryBarrier-oldLayout-01197`.
   `TextureSourceVK` gives the first mip level and array layer that it covers.
+- `0046-vulkan-optional-features-sync.patch` reports two optional features of a Vulkan device and fixes two hazards that
+  the synchronization validation of the Khronos layer reported. Feature bit 524288 is set where an indirect draw may
+  start at a first instance other than 0: on Metal and on Vulkan with `drawIndirectFirstInstance`. Without it Vulkan
+  takes the first instance of an indirect draw as 0. Bit 1048576 is set where every storage image extended format can
+  be a storage image: on Metal and on Vulkan with `shaderStorageImageExtendedFormats`. Bit 2097152 marks an engine
+  that reports the two, on every backend. The SPIR-V capability `StorageImageExtendedFormats` needs no feature in
+  Vulkan, while a storage image of such a format needs the storage feature of its format.
+  `Context_SupportsTextureFormat` with `shader_write` gives that feature on Vulkan, where it returned true before. The
+  embedder's renderer line names a missing feature and `PRISMARINE_VK_FEATURES_OFF` keeps listed features off. Mip
+  generation on Vulkan moved every level to `TRANSFER_DST_OPTIMAL` with a barrier for transfer reads only, and the
+  blits then wrote the levels past the first, a write-after-write in `vkCmdBlitImage`. The barrier covers transfer
+  writes now. The incoming dependency of a render pass did not cover colour attachment reads, and a colour attachment
+  loaded with `LOAD_OP_LOAD` gave a read-after-write at `vkCmdBeginRenderPass`. It covers them now. flutter_gpu's G22
+  and gpu_smoke's `lib/optional_features.dart` use the bits.
 
 ## Checks of the current release
 

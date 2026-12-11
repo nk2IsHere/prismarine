@@ -90,7 +90,10 @@ With `keepOrder` a bucket holds one run of draws with the same key, so the bucke
 The buckets of a pass take consecutive ranges of the cluster buffer. The indirect draw of a bucket has its first
 cluster as its first instance and every bucket binds the cluster buffer and the row buffers from their start, at a
 size that the buffers of the three frames in flight share. A bucket then binds the same views when a bucket before it
-grows or goes.
+grows or goes. On a device without first-instance indirect draws (flutter_gpu's `prismarineIndirectFirstInstance`, such as a
+Vulkan device without `drawIndirectFirstInstance`), each range starts on a 256-byte boundary, the draw starts at
+instance 0 and the bucket binds a view of the cluster buffer from its first cluster. The runner logs this once, and a
+kept bucket is sent again only while its view keeps its offset.
 
 A pulled program can read its material textures from a table of its bucket, the textures `<tablePrefix><i>` of the
 layout's `tablePrefix`. The layer word of a material input then holds the layer in its low 16 bits and the place of its
