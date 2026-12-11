@@ -419,6 +419,7 @@ extension RunnerResources on FrameRunner {
     final had = _inlineBuffers[bytes];
     if (had != null) {
       had.run = _runs;
+      if (_kept.recordingDraw) _kept.bound.add(had);
       return had.view;
     }
     if (_grownBlocks.isNotEmpty) {
@@ -444,6 +445,7 @@ extension RunnerResources on FrameRunner {
         _up4(length) <= had.view.buffer.sizeInBytes) {
       // The new block takes the buffer over. The one of [from] is not let go.
       _inlineBuffers.remove(from);
+      had.gone = true;
       buffer = had.view.buffer;
       _writeFrom(buffer, bytes, n);
     } else {
@@ -490,6 +492,7 @@ extension RunnerResources on FrameRunner {
     final had = _vertexBuffers[bytes];
     if (had != null) {
       had.run = _runs;
+      if (_kept.recordingDraw) _kept.bound.add(had);
       return had.view;
     }
     return _newInline(_vertexBuffers, bytes, 'buffer.inlineVertex');
@@ -571,16 +574,19 @@ extension RunnerResources on FrameRunner {
       slots.removeWhere((_, s) => s.usedIn < before);
       return slots.isEmpty;
     });
-    // The buffers of inline bytes that no run bound since go now, not when
-    // a collection finds the bytes gone. A pass replayed natively keeps what
-    // it bound. Bytes bound again later make a buffer again.
+    // The buffers of inline bytes that no run bound or sent again from a
+    // record since go now, not when a collection finds the bytes gone. Bytes
+    // bound again later make a buffer again, and a record that binds a
+    // buffer that went is made again.
     _inlineBuffers.removeWhere(_unbound);
     _vertexBuffers.removeWhere(_unbound);
   }
 
   bool _unbound(Uint8List _, _InlineBuffer b) {
     if (b.run >= _runs - _unnamedRuns) return false;
-    b.view.buffer.prismarineRelease();
+    b
+      ..gone = true
+      ..view.buffer.prismarineRelease();
     return true;
   }
 
@@ -672,6 +678,10 @@ final class _InlineBuffer {
 
   /// True for a grown block's buffer, whose bytes past [view] are free.
   bool grows = false;
+
+  /// True once the runner let go of the buffer. A later bind of its bytes
+  /// makes another buffer, which a kept record of a draw does not bind.
+  bool gone = false;
 }
 
 final class _InlineSlot {

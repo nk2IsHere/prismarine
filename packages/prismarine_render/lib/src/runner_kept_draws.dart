@@ -51,6 +51,10 @@ final class _KeptState {
   /// bookkeeping of its binds.
   bool recordingDraw = false;
 
+  /// The inline buffers that the draw being recorded bound from the runner's
+  /// buffers of earlier runs.
+  final bound = KeptList<_InlineBuffer>();
+
   /// The pass whose draws are being recorded.
   _KeptPass? recording;
 
@@ -127,6 +131,9 @@ final class _KeptPass {
   bool on = false;
 }
 
+// alloc-cold: a draw's first record that binds inline buffers.
+KeptList<_InlineBuffer> _newInlineList() => KeptList<_InlineBuffer>();
+
 /// The record of a draw or a bucket in the list of a pass.
 final class _KeptEntry {
   _KeptPass? pass;
@@ -143,6 +150,10 @@ final class _KeptEntry {
   int index = 0, tableVersion = 0;
   int instances = 0, objects = 0, materials = 0, clusters = 0;
   int clusterOffset = 0;
+
+  /// The inline buffers that the record binds. The record is sent again only
+  /// while the runner keeps all of them.
+  KeptList<_InlineBuffer>? inline;
 }
 
 extension _RunnerKeptDraws on FrameRunner {
@@ -380,7 +391,10 @@ extension _RunnerKeptDraws on FrameRunner {
     }
     final e = _entryOf(c, k);
     _keptWhy(e, k);
-    if (identical(e.pass, k) && e.gen == k.gen && e.steady) {
+    if (identical(e.pass, k) &&
+        e.gen == k.gen &&
+        e.steady &&
+        _keptInlineHeld(e)) {
       if (_keptMode == 'check') {
         _keptFlush(pass, k, host);
         final at = e.at;
@@ -422,10 +436,12 @@ extension _RunnerKeptDraws on FrameRunner {
     // alloc: a bucket's first record
     final e = c.bucketKept ??= _KeptEntry();
     _keptWhy(e, k);
+    final held = _keptInlineHeld(e);
     final holds =
         identical(e.pass, k) &&
         e.gen == k.gen &&
         e.steady &&
+        held &&
         e.index == b.index &&
         identical(e.arrays, b.arrays) &&
         e.tableVersion == b.tableVersion &&
@@ -434,7 +450,7 @@ extension _RunnerKeptDraws on FrameRunner {
         e.materials == p.materials.lengthInBytes &&
         e.clusters == p.clusterView.lengthInBytes &&
         e.clusterOffset == _pulledClusterOffset(b);
-    if (!holds && identical(e.pass, k) && e.gen == k.gen && e.steady) {
+    if (!holds && identical(e.pass, k) && e.gen == k.gen && e.steady && held) {
       _kept.bucketMoves++;
     }
     if (holds) {
@@ -546,7 +562,22 @@ extension _RunnerKeptDraws on FrameRunner {
     } else if (!e.steady) {
       _kept.unsteadyRecords++;
       _kept.counts[6]++;
+    } else if (!_keptInlineHeld(e)) {
+      _kept.stale++;
+      _kept.counts[5]++;
     }
+  }
+
+  /// Returns true while the runner keeps every inline buffer that the record
+  /// of [e] binds. The records of a pass that the plan retains for more runs
+  /// than the runner keeps an unbound buffer are then made again.
+  bool _keptInlineHeld(_KeptEntry e) {
+    final bound = e.inline;
+    if (bound == null) return true;
+    for (var i = 0; i < bound.length; i++) {
+      if (bound[i].gone) return false;
+    }
+    return true;
   }
 
   /// Adds the record of the entry [e] in the last list to the run waiting to
@@ -582,10 +613,16 @@ extension _RunnerKeptDraws on FrameRunner {
     _kept.replayTicks += _kept.clock.elapsedTicks - t0;
     k.length += sent;
     for (var j = 0; j < sent; j++) {
-      k.entries[j]
+      final e = k.entries[j]
         ..run = _runs
         ..gen = k.gen + 1
         ..at = from + j;
+      // A record sent again binds its inline buffers in this run.
+      if (e.inline case final bound?) {
+        for (var i = 0; i < bound.length; i++) {
+          bound[i].run = _runs;
+        }
+      }
     }
     k.first = -1;
     if (sent < n) {
@@ -650,7 +687,8 @@ extension _RunnerKeptDraws on FrameRunner {
     _kept
       ..unsteady = false
       ..recordingDraw = true
-      ..recordStart = _kept.clock.elapsedTicks;
+      ..recordStart = _kept.clock.elapsedTicks
+      ..bound.clear();
     return k.length;
   }
 
@@ -669,6 +707,16 @@ extension _RunnerKeptDraws on FrameRunner {
       ..gen = k.gen + 1
       ..at = before
       ..steady = after == before + 1 && !_kept.unsteady;
+    final bound = _kept.bound;
+    if (bound.isNotEmpty) {
+      final into = e.inline ??= _newInlineList();
+      into.clear();
+      for (var i = 0; i < bound.length; i++) {
+        into.add(bound[i]);
+      }
+    } else {
+      e.inline?.clear();
+    }
     _kept.recorded++;
     _kept.counts[1]++;
   }
