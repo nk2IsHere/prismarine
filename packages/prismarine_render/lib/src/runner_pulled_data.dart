@@ -200,6 +200,7 @@ class PulledLayout {
     this.keepOrder = false,
     this.unculled = const {},
     this.passPrefixes = const [],
+    this.unculledPrefixes = const [],
     required this.uvTransforms,
     required this.cascadesBuffer,
     required this.frustumPlanes,
@@ -248,6 +249,23 @@ class PulledLayout {
   /// passes an application names per scene, such as a UI scene's own main
   /// pass (`main <scene>`). Each takes its camera from its own draws.
   final List<String> passPrefixes;
+
+  /// The starts of the names of passes of [passPrefixes] whose draws have
+  /// cameras of their own, as the passes of [unculled] have. An example is a
+  /// pass per light that draws each face of the light's shadow map with the
+  /// face's camera.
+  final List<String> unculledPrefixes;
+
+  /// Returns true when the buckets of pass [name] draw every cluster, for a
+  /// pass of [unculled] and one that starts with one of [unculledPrefixes].
+  /// It allocates nothing, as every pulled pass of every frame asks it.
+  bool isUnculled(String name) {
+    if (unculled.contains(name)) return true;
+    for (var i = 0; i < unculledPrefixes.length; i++) {
+      if (name.startsWith(unculledPrefixes[i])) return true;
+    }
+    return false;
+  }
 
   /// Whether pass [name] is drawn in pulled form: one of [passes] or one
   /// that starts with one of [passPrefixes]. It allocates nothing, as every

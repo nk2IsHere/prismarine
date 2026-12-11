@@ -716,7 +716,7 @@ extension _RunnerPulled on FrameRunner {
       // The cull takes the planes of the camera, from the view-projection of
       // the camera block as the builder computes them. It also takes the
       // instance count.
-      final planes = pulled!.layout.unculled.contains(pass)
+      final planes = pulled!.layout.isUnculled(pass)
           ? _keepAllPlanes
           : pulled!.layout.frustumPlanes(
               Float32List.sublistView(camera!, 0, 64),

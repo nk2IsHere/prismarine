@@ -2,14 +2,16 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:prismarine_frame/prismarine_frame.dart';
 import 'package:prismarine_render/prismarine_render.dart';
 
-// Tests the passes that a layout draws in pulled form and the blocks and
-// textures that split its buckets.
+// Tests the passes that a layout draws in pulled form, those it leaves
+// unculled and the blocks and textures that split its buckets.
 void main() {
   final layout = PulledLayout(
     objectRow: RowLayout('object', const []),
     instanceRow: RowLayout('instance', const []),
     passes: const {'main', 'glow_over'},
-    passPrefixes: const ['main '],
+    passPrefixes: const ['main ', 'light '],
+    unculled: const {'shadows'},
+    unculledPrefixes: const ['light '],
     cameraBlock: 'Camera',
     objectBlock: 'Object',
     instanceBlock: 'Instance',
@@ -27,6 +29,14 @@ void main() {
     expect(layout.pulls('main ui_dialog.scene'), isTrue);
     expect(layout.pulls('mainly'), isFalse);
     expect(layout.pulls('resolve'), isFalse);
+  });
+
+  test('the unculled passes by name and by prefix', () {
+    expect(layout.isUnculled('shadows'), isTrue);
+    expect(layout.isUnculled('light lamp_01'), isTrue);
+    expect(layout.isUnculled('main'), isFalse);
+    expect(layout.isUnculled('main ui_dialog.scene'), isFalse);
+    expect(layout.isUnculled('lights'), isFalse);
   });
 
   // A stage that declares the camera, a skin block and a frame texture, as
