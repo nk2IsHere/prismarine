@@ -37,9 +37,10 @@ class _PulledBucket {
   /// record reads them right after.
   int clusters = 0, start = 0;
 
-  /// The recent views of its arguments, taken again by [view] while they
-  /// hold. The buffers of the frames take turns.
+  /// The recent views of its arguments and of its clusters, taken again by
+  /// [view] while they hold. The buffers of the frames take turns.
   final argViews = List<gpu.BufferView?>.filled(4, null);
+  final clusterViews = List<gpu.BufferView?>.filled(4, null);
   int _viewTurn = 0;
 
   /// Returns a view of [buffer] from [offset] for [length]. A matching view

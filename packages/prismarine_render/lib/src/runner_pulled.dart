@@ -644,7 +644,8 @@ extension _RunnerPulled on FrameRunner {
     // The cluster range of each bucket follows the range of the bucket
     // before it. The indirect draw of a bucket starts at its first cluster
     // as its first instance, and every bucket binds the whole cluster
-    // buffer. The bases and the arguments of the indirect draws start with
+    // buffer ([_RunnerPulledFirst] has the binding of devices without such
+    // draws). The bases and the arguments of the indirect draws start with
     // their counts at zero.
     final ranges = f.ranges..clear();
     final bases = f.bases..reset();
@@ -654,12 +655,12 @@ extension _RunnerPulled on FrameRunner {
       b.scene.lastRun = _runs;
       // A cascade row may draw into every cascade.
       if (bounds != null) b.clusters *= _cascadeCount;
-      ranges.add(b..start = next);
+      ranges.add(b..start = _pulledRangeStart(next));
       bases.addUint32Pair(b.start, 0);
       args
         ..addUint32Pair(192, 0)
-        ..addUint32Pair(0, b.start);
-      next += b.clusters;
+        ..addUint32Pair(0, _pulledFirstInstanceOf(b.start));
+      next = b.start + b.clusters;
     }
     // The bases, a uint each. The pairs above hold one in their first. The
     // words go through the own data view of the bases.
@@ -781,7 +782,7 @@ extension _RunnerPulled on FrameRunner {
         pass,
         b,
         host,
-        p.clusterView,
+        _pulledClusterView(p, b),
         b.view(b.argViews, p.args.buffer, b.index * 16, 16),
         p.instances,
         p.objects,
