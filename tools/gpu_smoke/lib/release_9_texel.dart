@@ -229,6 +229,7 @@ Future<String?> _computeBuffers(_Kit kit) async {
 
 Future<String?> _drawParameters(_Kit kit) async {
   final ctx = kit.ctx;
+  final first = gpu.prismarineIndirectFirstInstance;
   final out = kit.rgba8(16);
   final cb = ctx.createCommandBuffer();
   cb.createRenderPass(
@@ -243,12 +244,14 @@ Future<String?> _drawParameters(_Kit kit) async {
       ),
     )
     ..bindVertexBuffer(kit.quad)
-    // Six vertices, one instance, from vertex 0 and instance 3.
-    ..drawIndirect(_u32(kit, [6, 1, 0, 3]));
+    // Six vertices, one instance, from vertex 0 and instance 3. A device
+    // without first-instance indirect draws starts at instance 0.
+    ..drawIndirect(_u32(kit, [6, 1, 0, first ? 3 : 0]));
   if (!await done(cb)) return 'the command buffer failed';
   final left = await _pixel(out, 3, 8);
   final right = await _pixel(out, 12, 8);
   if (!near(left, [0, 0, 0, 255])) return 'clip distance: left half $left';
+  if (!first) return null;
   return near(right, [120, 128, 64, 255])
       ? null
       : 'base instance 3: got $right, want [120, 128, 64, 255]';

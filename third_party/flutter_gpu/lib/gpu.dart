@@ -39,6 +39,7 @@ part 'src/context.dart';
 part 'src/formats.dart';
 part 'src/kept_draws.dart';
 part 'src/natives.dart';
+part 'src/optional_features.dart';
 part 'src/texture.dart';
 part 'src/surface.dart';
 part 'src/render_pass.dart';

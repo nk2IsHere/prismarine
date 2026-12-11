@@ -204,3 +204,13 @@ holds the list and throws otherwise.
 - `setFrameTable` gives a pass the buffers of the frame that take turns, as native pointers in a typed list. A record
   keeps such a buffer as its place in the list and a replay binds the buffer at that place in its own pass's list.
 - Every call but the making of a list is a leaf call.
+
+## G22: optional features of a Vulkan device
+
+- `optional_features.dart` has `prismarineIndirectFirstInstance`, true when the backend has feature bit 524288 of
+  engine patch 0046: an indirect draw may start at a first instance other than 0. Metal has it, Vulkan where the
+  device has `drawIndirectFirstInstance`. `prismarineStorageExtendedFormats` is true with feature bit 1048576, where
+  every storage image extended format of Vulkan can be a storage image. Bit 2097152 marks an engine that reports
+  them, and both are true on an engine without it.
+- `GpuContext.supportsTextureFormat` with `shaderWrite` gives the storage support of an uncompressed format on Vulkan,
+  from the format's features on the device.

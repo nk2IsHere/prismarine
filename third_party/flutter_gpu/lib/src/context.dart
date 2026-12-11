@@ -106,8 +106,9 @@ base class GpuContext extends NativeFieldWrapperClass1 {
   ///
   /// For block-compressed formats this returns false if either [renderTarget]
   /// or [shaderWrite] is true, since compressed formats are sample-only.
-  /// For uncompressed formats this currently returns true: today the
-  /// underlying capability surface does not vary by per-format usage.
+  /// prismarine G22: on Vulkan an uncompressed format with [shaderWrite]
+  /// gives the device's storage support of the format (engine patch 0046).
+  /// Other uncompressed cases return true.
   bool supportsTextureFormat(
     PixelFormat format, {
     bool renderTarget = false,

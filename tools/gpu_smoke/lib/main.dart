@@ -18,6 +18,7 @@ import 'package:vector_math/vector_math.dart';
 import 'buffer_uploads.dart';
 import 'kept_draws.dart';
 import 'old_space_rounds.dart';
+import 'optional_features.dart';
 import 'release_10.dart';
 import 'release_11.dart';
 import 'release_7.dart';
@@ -196,6 +197,7 @@ Future<int> _smoke() async {
   final uploads = await bufferUploadChecks(_log);
   final kept = await keptDrawChecks(_log);
   final rounds = await oldSpaceRoundChecks(_log);
+  final optional = optionalFeatureChecks(_log);
   final group = await workerGroupChecks(_log);
   if (firstEmpty) {
     // ANGLE on Windows gives an empty first readback on the stock engine too,
@@ -249,6 +251,7 @@ Future<int> _smoke() async {
           uploads &&
           kept &&
           rounds &&
+          optional &&
           group
       ? 0
       : 2;
