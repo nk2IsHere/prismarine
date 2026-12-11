@@ -1,4 +1,4 @@
-From 478ef9eb45858b816e91fc6b22918d6264505f24 Mon Sep 17 00:00:00 2001
+From ab5811cc33f6a15ca689adfb912fd3221953eba5 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Fri, 11 Dec 2026 03:54:12 +0100
 Subject: [PATCH 44/44] impeller, flutter_gpu (prismarine): Vulkan draw records
@@ -37,7 +37,9 @@ records then gave other frames. The cache is gone and each record has a set
 of its own.
 
 RenderPassVK does not bind an empty list of vertex buffers, which Vulkan
-refuses (VUID-vkCmdBindVertexBuffers-bindingCount-arraylength).
+refuses (VUID-vkCmdBindVertexBuffers-bindingCount-arraylength), and leaves out
+a viewport or a scissor equal to the last one set, which a replay sets for
+every draw.
 
 PRISMARINE_VK_RECORD_CHECK=1 draws a replay that would draw from a record
 through the bindings and compares the record made with the kept one, with
