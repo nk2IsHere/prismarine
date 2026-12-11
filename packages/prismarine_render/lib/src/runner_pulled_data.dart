@@ -352,7 +352,6 @@ class _CookedSceneGpu {
   /// collection finds the last draw that used it gone.
   void free() {
     dead = true;
-    _pulledFormsEpoch++;
     _pulledScenesFreed++;
     for (final p in _pools.values) {
       p.indices.buffer.prismarineRelease();

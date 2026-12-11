@@ -254,13 +254,15 @@ extension _RunnerPulledWhole on FrameRunner {
 
   /// Takes the prepare of [plan] that the adds of this frame made in [f] as
   /// its whole prepare when the last frame prepared the same pass at the
-  /// same version, rows and pulled forms. A pass prepared once is not taken.
+  /// same version and rows, with no cooked scene let go since. A pass
+  /// prepared once is not taken. A draw of another pass that is new does not
+  /// change the draws of this pass or their pulled forms.
   void _keepWhole(_PulledFrame f, RenderPassPlan plan, RowSet? rows) {
-    final forms = _pulledFormsEpoch;
+    final freed = _pulledScenesFreed;
     if (identical(f.addedPass, plan) &&
         f.addedVersion == plan.version &&
         identical(f.addedRows, rows) &&
-        f.addedForms == forms) {
+        f.addedFreed == freed) {
       f
         ..whole = f.wholeStore.take(
           f,
@@ -275,7 +277,7 @@ extension _RunnerPulledWhole on FrameRunner {
         ..wholePass = plan
         ..wholeVersion = plan.version
         ..wholeRows = rows
-        ..wholeForms = forms;
+        ..wholeFreed = freed;
     } else {
       f.whole = null;
     }
@@ -283,6 +285,6 @@ extension _RunnerPulledWhole on FrameRunner {
       ..addedPass = plan
       ..addedVersion = plan.version
       ..addedRows = rows
-      ..addedForms = forms;
+      ..addedFreed = freed;
   }
 }

@@ -28,7 +28,7 @@ class _PulledFrame {
   final instanceRoles = KeptList<Uint8List>(),
       materialRoles = KeptList<Uint8List>();
 
-  /// The whole prepare of [wholePass] at its version, rows and pulled forms,
+  /// The whole prepare of [wholePass] at its version and rows,
   /// taken on the second frame in a row that prepares the same pass. Null
   /// while there is none. A frame of the same pass restores it with the
   /// bytes of this frame's roles and adds no draw.
@@ -36,7 +36,7 @@ class _PulledFrame {
   final wholeStore = _KeptRows();
   RenderPassPlan? wholePass, addedPass;
   RowSet? wholeRows, addedRows;
-  int wholeVersion = -1, addedVersion = -1, wholeForms = -1, addedForms = -1;
+  int wholeVersion = -1, addedVersion = -1, wholeFreed = -1, addedFreed = -1;
   final objectAt = KeptMap<Uint8List, int>.identity(),
       materialAt = KeptMap<Uint8List, int>.identity();
   final indexCounts = KeptList<int>();
@@ -91,11 +91,9 @@ class _PulledFrame {
   var wordBytes = Uint8List(0);
 }
 
-/// Counts the pulled forms made and the cooked scenes let go. A prepare kept
-/// whole holds while it is the same.
-int _pulledFormsEpoch = 0;
-
-/// Counts the cooked scenes let go (runner_kept_draws.dart).
+/// Counts the cooked scenes let go. A draw makes its pulled form again only
+/// when the cooked scene of its form was let go. A prepare kept whole and the
+/// records of kept draws hold while the count is the same.
 int _pulledScenesFreed = 0;
 
 /// Six planes that keep every cluster: no normal, a far-off distance.
@@ -305,7 +303,6 @@ extension _RunnerPulled on FrameRunner {
   // alloc-cold: a draw's first pulled form.
   _PulledDraw _makePulled(DrawPlan d) {
     _pulledStats.made++;
-    _pulledFormsEpoch++;
     final p = pulled!;
     final layout = p.layout, instanceRow = layout.instanceRow;
     final g = d.geometry;
@@ -592,7 +589,7 @@ extension _RunnerPulled on FrameRunner {
         identical(f.wholePass, plan) &&
         f.wholeVersion == plan.version &&
         identical(f.wholeRows, rows) &&
-        f.wholeForms == _pulledFormsEpoch &&
+        f.wholeFreed == _pulledScenesFreed &&
         whole.rolesHold(_frameBlocks)) {
       _restoreWhole(f, whole);
     } else {
