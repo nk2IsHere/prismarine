@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine11`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine12`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,9 +51,10 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine11 on the tree of
-prismarine10 the patch was 0045. Each macOS out dir then took 39 to 47 s at 6 jobs and each Linux out dir 64 to 75 s at
-10 jobs. The Windows release out dirs took 7⅔ minutes for x64 and 6 for arm64 at 10 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine12 on the tree of
+prismarine11 the patch was 0046. Each macOS out dir then took 37 to 41 s at 6 jobs and each Linux out dir 59 to 74 s at
+10 jobs. The Windows out dirs took 9¾ minutes for x64 and 4¾ for arm64 in release and 4½ and 4¼ minutes in debug, at
+10 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -509,48 +510,52 @@ first release with the patch.
   `GENERAL` goes back to `SHADER_READ_ONLY_OPTIMAL` once, when its texture has the shader-read usage. Without the patch,
   two such views in one pass give the Khronos validation layer `VUID-VkImageMemoryBarrier-oldLayout-01197`.
   `TextureSourceVK` gives the first mip level and array layer that it covers.
-- `0046-vulkan-optional-features-sync.patch` reports two optional features of a Vulkan device and fixes the hazards
-  that the synchronization validation of the Khronos layer reported. Feature bit 524288 is set where an indirect draw
-  may start at a first instance other than 0: on Metal and on Vulkan with `drawIndirectFirstInstance`. Without it
-  Vulkan takes the first instance of an indirect draw as 0. Bit 1048576 is set where every storage image extended
-  format can be a storage image: on Metal and on Vulkan with `shaderStorageImageExtendedFormats`. Bit 2097152 marks an
-  engine that reports the two, on every backend. The SPIR-V capability `StorageImageExtendedFormats` needs no feature
-  in Vulkan, while a storage image of such a format needs the storage feature of its format.
+- `0046-vulkan-optional-features-sync.patch` (prismarine12) reports two optional features of a Vulkan device and fixes
+  the hazards that the synchronization validation of the Khronos layer reported. Feature bit 524288 is set where an
+  indirect draw may start at a first instance other than 0: on Metal and on Vulkan with `drawIndirectFirstInstance`.
+  Without it Vulkan takes the first instance of an indirect draw as 0. Bit 1048576 is set where every storage image
+  extended format can be a storage image: on Metal and on Vulkan with `shaderStorageImageExtendedFormats`. Bit 2097152
+  marks an engine that reports the two, on every backend. The SPIR-V capability `StorageImageExtendedFormats` needs no
+  feature in Vulkan, while a storage image of such a format needs the storage feature of its format.
   `Context_SupportsTextureFormat` with `shader_write` gives that feature on Vulkan, where it returned true before. The
-  embedder's renderer line names a missing feature. `PRISMARINE_VK_FEATURES_OFF` keeps the listed features off, and
-  with `extendedFormatStorage` in the list the extended formats report no storage. The barriers that the fixes change
-  are these. Mip generation makes the levels past the first visible to the transfer writes of its blits, a render
-  pass's incoming dependency covers colour attachment reads of a loaded attachment and copies before the pass, a copy
-  of a texture into a buffer moves the texture for a transfer read, a copy of a texture into another or a resize moves
-  the destination to shader-read after the transfer write, and a copy of a texture level into a buffer makes the
-  buffer visible to later reads. flutter_gpu's G22 and gpu_smoke's `lib/optional_features.dart` use the bits.
+  embedder's renderer line names a missing feature. `PRISMARINE_VK_FEATURES_OFF` keeps the listed features off, and with
+  `extendedFormatStorage` in the list the extended formats report no storage. The barriers that the fixes change are
+  these. Mip generation makes the levels past the first visible to the transfer writes of its blits, a render pass's
+  incoming dependency covers colour attachment reads of a loaded attachment and copies before the pass, a copy of a
+  texture into a buffer moves the texture for a transfer read, a copy of a texture into another or a resize moves the
+  destination to shader-read after the transfer write, and a copy of a texture level into a buffer makes the buffer
+  visible to later reads. flutter_gpu's G22 and gpu_smoke's `lib/optional_features.dart` use the bits.
 
 ## Checks of the current release
 
-These checks ran on release prismarine11. It is prismarine10 with patch 0045, which keeps the layouts of a Vulkan
-compute pass by subresource.
+These checks ran on release prismarine12. It is prismarine11 with patch 0046, which reports the optional features of a
+Vulkan device and fixes the hazards that the synchronization validation of the Khronos layer reported.
 
 - gpu_smoke passes every check on Metal from the fetched macOS arm64 archive without validation, with Metal's API
-  validation and with its API and shader validation. On Vulkan it passes every check on an RTX 4060 Ti with NVIDIA's
-  driver 610 under a headless GNOME Shell from the fetched Linux x64 archive, with and without the Khronos validation
-  layer. The layer came from Ubuntu's `vulkan-validationlayers`, unpacked without an install. The loader's log showed
-  it loaded and it reported no error. The checks of prismarine10, prismarine9, prismarine7, prismarine5 and
-  prismarine1 pass as before. gpu_smoke has no check of two storage views of one texture array in one compute pass.
+  validation and with its API and shader validation. Metal reports the feature bits 524288, 1048576 and 2097152. On
+  Vulkan gpu_smoke passes every check on an RTX 4060 Ti with NVIDIA's driver 610 under a headless GNOME Shell from the
+  fetched Linux x64 archive. It ran without validation and under the Khronos validation layer with its synchronization
+  validation and no message limit. The layer came from Ubuntu's `vulkan-validationlayers`, unpacked without an
+  install. The loader's log showed it loaded and it reported no error and no hazard. With `drawIndirectFirstInstance`
+  and `shaderStorageImageExtendedFormats` in `PRISMARINE_VK_FEATURES_OFF` the renderer line named both features as
+  missing and their bits were off. With `extendedFormatStorage` added, R16G16B16A16 unorm reported no storage support.
+  The layer reported no error and no hazard in these runs too. The checks of prismarine11 and the releases before it
+  pass as before. gpu_smoke has no check of two storage views of one texture array in one compute pass.
 - A game on prismarine built on the fetched macOS arm64 archive gave the frames, events and audio of its D1 reference
   byte for byte. Built on the fetched Linux x64 archive, its D1 frames, events and audio on the RTX were byte for byte
-  the same as on the engine library of prismarine10 and under the validation layer, which reported no error there. In a
-  scene of the second season the shadow maps of two lights share one atlas. A compute pass writes both through two
-  storage views of the atlas. There the layer reported 32,016 errors `VUID-VkImageMemoryBarrier-oldLayout-01197` in 18 s
-  on the engine library of prismarine10 and none on prismarine11.
-- The impellerc of each macOS out dir kept the bytes of prismarine10. The impellerc of prismarine7 and the one of
+  the same as on the engine library of prismarine11 and under the validation layer. The renderer line named no missing
+  feature. Under the layer with its synchronization validation the game reported no error and no hazard at D1, at a
+  cliff scene of the second season and in its town with the shadow maps of two lights in one atlas.
+- The impellerc of each macOS out dir kept the bytes of prismarine11. The impellerc of prismarine7 and the one of
   prismarine6 built the same bundles from the programs of a game on prismarine, 4,044 shaders for Metal and Vulkan in
   414 bundles. Every bundle without an unread block is byte-identical. The two bundles with an unread block differ only
   in the mark of that block, and their code and reflection are identical.
-- The Windows archives are built in a VM and fetched there. gpu_smoke did not build in the VM, where its Dart packages
-  did not resolve, as for prismarine9 and prismarine10. The VM has no Vulkan device and no arm64 CPU. gpu_smoke ran on
-  no Windows machine for this release. The program database of `flutter_windows.dll` in each of the four Windows out
-  dirs has `ComputePassVK::McsmMove` of 0045. Each Windows archive holds that DLL byte for byte. On release mcsm11 the
-  checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD 620.
+- The Windows archives are built in a VM and fetched there. gpu_smoke did not build in the VM, where its build hooks
+  failed. It did not build there for prismarine9 to prismarine11 either. The VM has no Vulkan device and no arm64 CPU.
+  gpu_smoke ran on no Windows machine for this release. Each `flutter_windows.dll` of the four Windows out dirs has the
+  `extendedFormatStorage` of 0046 and its program database has `ComputePassVK::McsmMove` of 0045. Each Windows archive
+  holds that DLL byte for byte. On release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD
+  620.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
   under Rosetta passed the checks of prismarine5 and every check but the gaps of the worker group, whose worst gap is
