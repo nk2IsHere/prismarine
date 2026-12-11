@@ -19,7 +19,7 @@ release and are published as a release by the owner.
 
 ## Step 2: kept records in the runner
 
-1. `UniformRing`: role places at the start of each frame's first block, written each run, with their views per frame.
+1. `UniformRing`: role places written each run, with their views per frame.
 2. The runner: the frame table of each pass, the records of each pass and of each draw and bucket, the frame stamp,
    the marks of an unsteady record and the modes `off`, `check` and `log` of `PRISMARINE_KEPT_DRAWS`.
 3. Checks: the runner's tests, prismarine's lints with the alloc lint, D1 byte for byte on the Mac with kept draws on
@@ -28,14 +28,19 @@ release and are published as a release by the owner.
 4. A/B on the RTX and on the Mac: record ms, the UI thread's busy time and frames a second at S2's cliffs and town and
    S1's fair and chasm, two or three rounds each, kept draws on against `off` in the same build.
 
-## Step 3: descriptor sets kept across frames on Vulkan
+## Step 3: draw records on Vulkan
 
-1. Patch 0044 in `impeller/renderer/backend/vulkan`: never-reused ids of buffers, the context's set cache with its
-   pools, `RenderPassVK::Draw` through it and `PRISMARINE_VK_KEPT_SETS=0` for an A/B in one build.
-2. Checks: the Vulkan unit tests of Impeller on SwiftShader, gpu_smoke and the window captures on the RTX with the
-   validation layer, the A/B of step 2 again.
+1. Patch 0044 in `impeller/renderer/backend/vulkan`: `DrawRecordVK` with a descriptor set of its own from pools of the
+   context, made at the first replay of a kept draw with the buffers that its places hold and drawn from at the
+   later ones, tracked once a pass by the pass's serial. A kept draw of patch 0043 keeps up to four records.
+2. The runner: role places in three buffers of their own, a draw object's first run drawn without a record, records
+   at a draw's second run within a budget of 64 more than the last run's replays.
+3. Checks: gpu_smoke on Metal and on Vulkan with the validation layer, D1 on the Mac, captures of D1 and the four
+   windows byte for byte on and off on the RTX, the check modes of the runner and of the records, the validation
+   layer over the cliffs with kept draws on and off, the A/B of step 2 again with the 90th percentile and a long
+   session of a S2 episode for the memory of the records.
 
 ## Step 4: secondary command buffers on Vulkan
 
-Taken only when step 3's measurements show that the Vulkan calls of replayed draws still cost a part of a frame worth
-the work.
+Taken only when measurements show that the Vulkan calls of replayed draws from records still cost a part of a frame
+worth the work.

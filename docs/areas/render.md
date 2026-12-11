@@ -42,12 +42,21 @@ A run whose plan has `fixedBlocks`, on a runner with `keepBlocks` and an engine 
 keeps the engine's record of each draw (flutter_gpu `DrawRecords`). A draw that is the same object as a draw that the
 last run recorded in the same pass, whose record bound nothing that changes from run to run, is sent again from its
 record, and a run of such draws takes one call into the engine. A pulled pass keeps the records of its buckets while a
-bucket has the same first draw, first cluster and cluster count. The uniform ring gives each role and declared size a
-place at the start of each frame's first block, written in each run before any draw, so that a role binds the same
-place in every frame. The buffers that take turns between frames, the ring's blocks, the plan's buffers and the pulled
-buffers, are given to each pass as its frame table. A block that goes into the ring for one frame, a new inline buffer
-and a texel buffer of a role's bytes make a record that is not sent again. A new target, a change of the plan's
-buffers, a start-over of the block store, new role places and a released scene make every draw record again.
+bucket has the same first draw, first cluster and cluster count. A pass that the plan sends anew under the same name and
+with the same attachment formats takes over the records of the last run's pass of that name. A draw object in its first
+run is drawn without a record. A plan that makes some draws anew in each run then pays nothing for them. A draw is
+recorded in its second run. A run makes at most 64 more records than the draws that the last run sent again. After a
+change that makes every record stale, such as a new target, the records then spread over a few runs and no run records
+every draw.
+
+The uniform ring gives each role and declared size a place in buffers of their own, three in turn as the plan's
+buffers are, written in each run before any draw. A role then binds the same place in every frame. The buffers
+that take turns between frames, the role places, the plan's buffers and the pulled buffers, are given to each pass as
+its frame table. A block that goes into the ring for one frame, a new inline buffer and a texel buffer of a role's
+bytes make a record that is not sent again. A new target, a change of the plan's buffers, a start-over of the block
+store, new role places and a released scene make every record stale. On Vulkan the engine keeps a record of its own
+for each set of buffers that the places of a kept draw held, three for buffers that take turns over three frames. A
+replay with the same buffers binds the record's descriptor set without making the bindings again.
 
 ## Assets
 

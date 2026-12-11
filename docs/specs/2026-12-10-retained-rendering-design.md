@@ -84,9 +84,9 @@ Three parts work together.
 
 On Vulkan a fourth part makes a replayed draw cheap in the engine as well.
 
-4. **Descriptor sets kept across frames.** The context keeps each descriptor set by its layout and the ids of the
-   resources it holds. These ids are not reused. A set made in one frame serves every later frame that binds the same
-   resources.
+4. **Draw records on Vulkan.** A kept draw keeps the backend's record of each set of buffers that its places held: the
+   pipeline, a descriptor set of its own and the buffers. A replay with the same buffers binds the record's set and
+   draws, without making the bindings again.
 
 ### Kept draws
 
@@ -111,7 +111,8 @@ setters of the pass do not reach the record: their effect is the Impeller pipeli
 
 A replay sends records `first` to `first + count - 1` of a list in order. On Metal the encoder keeps bindings between
 draws and a replayed draw sends only what differs from the draw replayed before it, as patch 0008 does. On Vulkan a
-replayed draw goes through `RenderPassVK` as a recorded one does and, with part 4, binds a kept set. After a replay the
+replayed draw goes through `RenderPassVK` as a recorded one does the first time and, with part 4, draws from its
+record after. After a replay the
 pass sends its own bindings again with its next draw. The binding maps and the pipeline state that the app set on the
 pass are not changed by a replay, so a draw after a replay binds as it would have after the replayed draws' records.
 
@@ -129,19 +130,21 @@ in an order that the runner keeps the same from frame to frame. While a pass rec
 is looked for in the table. A found buffer is kept as its place. A replay resolves each place in the replaying pass's
 table. A place past the end of that table fails the replay of that draw, which the runner then records.
 
-The runner's table has 8 places for the uniform ring's blocks of this frame, 5 for the pulled buffers of the pass
-(instances, objects, materials, arguments and clusters) and one for each of the plan's buffers in the order of their
-first use, at most 64 in all. The table is set once a pass.
+The runner's table has one place for the buffer of the role places of this frame, 5 for the pulled buffers of the
+pass (instances, objects, materials, arguments and clusters) and one for each of the plan's buffers in the order of
+their first use, at most 256 in all. The table is set once a pass. The engine sorts it by address for the lookup of
+each binding that a pass records.
 
 ### Roles at fixed places
 
-The uniform ring gives each frame role a place at the start of the first block of each frame. A role keeps its place
+The uniform ring gives each frame role a place in buffers of their own, three in turn as the plan's buffers are. A
+role keeps its place
 while its bytes and the declared sizes of the blocks that bind it fit the space it has, which grows to the largest of
 them rounded to the uniform alignment. The run writes the bytes of each role of `FramePlan.frameBlocks` into its place
 before any draw, with zeros after them up to its space, and the bytes of a role that the plan does not give as zeros.
 A view of a role is its place with the declared size of the block. This is the bump allocation's view of the same bytes
 at another offset, so the frames stay the same. A role that does not fit makes the places again, raises the role
-generation and the next frame's places are laid out anew.
+generation and the next frame's places are laid out anew. Place buffers that grow are made again with the places.
 
 ### Kept records in the runner
 
@@ -160,13 +163,28 @@ The runner marks a record unsteady while it records the draw when one of these h
 A draw is replayed when all of these hold.
 
 - It is the same `DrawPlan` object as a draw that the last frame recorded in this pass, or, in a pulled pass, the same
-  bucket with the same first draw, first cluster, cluster count and the same lengths of the pulled views.
+  bucket with the same first draw, first cluster, cluster count and the same lengths of the pulled views. A pass that
+  the plan sends anew, as mcsm's plan codec does at Fred Town for seconds at a time while it keeps the draws, takes
+  over the records of the last frame's pass of the same name while the formats of its attachments are the same.
 - Its record is steady.
 - The frame stamps hold: the texture generation (`_texGen`), the plan buffers' generation, the block store's epoch, the
   role generation and the pulled forms' epoch.
 
-Consecutive replayed draws go to the engine as one replay. A draw that is not replayed is recorded as today and closes
-the run before it. The Dart work of a replayed draw that does not reach the engine still happens: the stencil copy's
+Consecutive replayed draws go to the engine as one replay. A draw that is not replayed closes the run before it and
+is drawn with or without a record.
+
+- A draw object in its first run is drawn without a record and without an entry of the runner. A plan that makes
+  some of its draws anew in each run, as mcsm's S2 builder does at times for a few seconds with about 2,300 draws a run
+  at Fred Town, then pays for them what it pays with kept draws off.
+- A draw that the last run drew in this pass is recorded, unless the run made its budget of records: 64 more than the
+  draws that the last run sent again. A draw beyond the budget is drawn without a record and recorded in a later run.
+  After a stamp moved, the records spread over a few runs and the budget doubles in each of them.
+
+A draw without a record skips the bookkeeping of its binds: the places of plan buffers and the sizes that records depend
+on. A record costs more than a draw without one, the engine's copy of the bindings and the runner's entry. When every
+draw was recorded again in each run that the plan made its draws anew, or after a stamp moved, such runs recorded slower
+than with kept draws off: at Fred Town on the RTX 4060 Ti the 90th percentile of the record went from 12.6 and 12.4 ms
+to 16.9 and 14.1 ms. The Dart work of a replayed draw that does not reach the engine still happens: the stencil copy's
 bookkeeping of each draw.
 
 The runner keeps no records while `PRISMARINE_RENDER_TRACE` logs each draw.
@@ -175,33 +193,41 @@ The runner keeps no records while `PRISMARINE_RENDER_TRACE` logs each draw.
 record of each draw that it would have replayed with the record just made and logs the first difference of each pass,
 once. The default is on where the engine has kept draws.
 
-### Descriptor sets on Vulkan
+### Draw records on Vulkan
 
-`ContextVK` gets a set cache. Its key is the set layout, the key of the pipeline and, for each write, the binding,
-the descriptor type and the ids of its resources, with a buffer's offset and range and an image's layout. A buffer gets
-an id when it is made, as a texture source has since patch 0017. A sampler is the context's own object for the life of
-the context. A texel buffer view is identified by its buffer's id, its range and its format. A dynamic uniform
-buffer's offset is not in the key, as in patch 0018.
+A replay through the bindings on Vulkan stages every binding, builds the key of its descriptor set as a vector of
+words, hashes it, looks it up in a cache of the pass and allocates and writes a set from the command buffer's pool when
+the pass has none. A draw record of patch 0044 removes that work from a replayed draw.
 
-A cached set is written once and not changed. A command buffer that binds it tracks it, and the set goes back to the
-cache's own pools once the cache and every such command buffer let it go. The cache lets a set go when no pass found it
-in its last 4,096 passes, checked every 1,024 passes. The pools are the cache's, apart from those of the command
-buffers.
+The first replay of a kept draw with the buffers that its places hold in this frame goes through the bindings and
+makes the record. The draw's descriptor set then comes from pools of the context and not from the command buffer's
+pool. The record keeps it with the pipeline, the dynamic offsets, the vertex and index buffers, the counts or the
+indirect arguments and the buffers, texture sources and texel views that the bindings hold. The kept draw keeps the
+record with the addresses of the buffers at its places. A later replay whose places hold the same buffers binds the
+pipeline, the set and the vertex and index buffers that the pass does not hold already, then draws. A record holds its
+buffers. No other buffer then takes their address while the record stands.
 
-A draw builds the key of its writes and looks the set up, unless the draw before it in the pass had the same key.
-The cache is off unless `PRISMARINE_VK_KEPT_SETS=1`. On the RTX 4060 Ti it gave the same frames byte for byte and
-recorded a frame 10 to 25 % slower in mcsm's windows: the lookup under a mutex, the longer key and a shared pointer
-per draw cost more than the sets that a pass wrote. Impeller's own passes keep the sets of their command buffer.
+A kept draw keeps up to four records, the oldest replaced first. The role places, the plan's buffers and the pulled
+buffers take turns over three frames. A draw then has three records. The ring's blocks take turns over four frames and
+the role places were in them at first, which made twelve sets of buffers for a draw that binds a role and a plan
+buffer and a record made in a fifth of the replays at a S2 town. The role places have three buffers of their own for
+that.
 
-Draw records would let a replayed draw skip its bindings. The first replay of a kept draw makes the backend's record:
-the pipeline, the kept set with its dynamic offsets, the vertex and index buffers and the counts or the indirect
-arguments, with the objects that its bindings hold. The kept draw keeps that record for the buffers that its places
-held, up to four sets of them, and a later replay with the same buffers binds only the pipeline, the set and the
-buffers that the pass does not hold already. Patch 0044 has them, off unless `PRISMARINE_VK_DRAW_RECORDS=1`: on the RTX
-4060 Ti replays from records gave other frames than replays through the bindings, while a check of every record
-against a fresh one found them equal apart from the handle of a set made again. The open causes to look at are the
-lifetime of a record against the command buffers in flight (a record is tracked once a pass by the address of its
-object) and a kept set that the cache let go while a record held it.
+A command buffer that binds a record tracks it once a pass. A pass has a serial that no other pass gets. The
+record keeps the serial of the last pass that tracked it. A set goes back to its pool when its record goes, after
+the last command buffer that bound it. A pool keeps the count of its live sets. A set goes to the first pool
+with room.
+
+`PRISMARINE_VK_RECORD_CHECK=1` draws a replay that would draw from a record through the bindings and compares the
+record that this makes with the kept one: the pipeline, the descriptors of the set by handle, offset, range and
+layout, the dynamic offsets, the buffers and the counts.
+
+A first form kept the descriptor sets of every draw in a cache of the context, keyed by the ids of their resources,
+and its records bound the cached sets. On the RTX 4060 Ti the cache recorded a frame 10 to 25 % slower in mcsm's
+windows: the lookup under a mutex, the longer key and a shared pointer per draw cost more than the sets that a pass
+wrote. With records its replays gave other frames. The Khronos validation layer reported a set that a recording
+command buffer had bound as written again (VUID-vkCmdBindDescriptorSets-commandBuffer-recording). The sets of records
+are their own since.
 
 ### Metal
 
@@ -259,25 +285,34 @@ Vulkan.
 
 ## Results
 
-The record ms of a frame at the median, kept draws off against on in the same build, back to back. The Mac is an M2
-Pro on Metal through the machine's measure lock, two rounds each. The RTX 4060 Ti is on Vulkan at 3840 × 2160 with the
-kept sets and the draw records off, two rounds each, with another agent's players on the same machine at times.
+The record ms of a frame, the median and the 90th percentile, kept draws off against on in the same build, back to
+back, two rounds each. The Mac is an M2 Pro on Metal through the machine's measure lock. The RTX 4060 Ti is on Vulkan
+at 3840 × 2160 with the draw records of patch 0044, with another agent's Dart jobs and players on the machine (load
+3.7 to 5.5). The evidence is in mcsm's `data/evidence/ret2/`.
 
 | Window | M2 Pro off | M2 Pro on | RTX off | RTX on |
 |---|---|---|---|---|
-| S1's fair | 4.3, 4.6 | 3.4, 3.6 | 9.4, 9.2 | 8.3, 7.9 |
-| S1's chasm | 3.2, 3.3 | 2.8, 2.8 | 5.9, 5.1 | 5.4, 5.3 |
-| S2's cliffs | 4.8, 4.8 | 4.5, 4.5 | 9.2, 8.9 | 9.7, 9.1 |
-| S2's town | 4.4, 3.6 | 3.6, 3.9 | 8.1, 8.2 | 6.2, 6.7 |
+| S1's fair | 4.2/10.0, 3.6/9.2 | 2.9/8.4, 2.7/8.2 | 8.4/15.0, 8.9/14.5 | 7.7/14.3, 8.0/13.6 |
+| S1's chasm | 2.8/5.5, 2.9/5.7 | 2.3/5.0, 2.3/4.7 | 5.9/11.5, 5.6/10.7 | 4.8/8.8, 5.0/9.1 |
+| S2's cliffs | 4.6/6.1, 4.4/6.3 | 4.8/6.2, 4.5/6.4 | 8.4/12.0, 8.9/11.6 | 7.8/11.5, 8.0/11.7 |
+| S2's Fred Town | 3.7/9.4, 3.0/10.9 | 2.9/5.8, 3.8/5.6 | 7.6/11.5, 6.2/11.7 | 5.7/9.2, 5.6/9.9 |
 
-On the RTX the 90th percentile of the town grew from 12.6 and 12.4 ms to 16.9 and 14.1 ms: a frame whose stamp moved
-records every draw again and makes a record of each, which costs more than a frame without kept draws. On Vulkan a
-replay still makes every binding and looks its set up, and the gain is the Dart walk alone. Draw records or secondary
-command buffers are the step that removes the engine's part.
+Fred Town on the RTX had a 90th percentile of 16.9 and 14.1 ms with the first runner, against 12.6 and 12.4 ms off.
+For seconds at a time mcsm's plan codec sends every pass of the town anew while it keeps the draws. Each run then
+recorded every draw again. The records of a pass by its name, the draws without records in their first run and the
+budget of records brought it under the 90th percentile with kept draws off. The cliffs are even on the M2 Pro within
+the noise of the rounds and better at the median on the RTX.
 
-The frames: D1 through the build isolate with kept draws on is the reference byte for byte on the M2 Pro, and D1, the
-town, the cliffs and the fair are byte for byte with kept draws on against off on the RTX. The check mode found no
-record that differs in any of the four windows on either machine.
+On the RTX a replay through the bindings cost 2.6 µs of the UI thread at the cliffs and a replay from a draw record
+1.5 µs.
+
+The frames: D1 through the build isolate with kept draws on is the reference byte for byte on the M2 Pro. D1, the town,
+the cliffs, the fair and the chasm are byte for byte with kept draws on against off on the M2 Pro and on the RTX. The
+check mode of the runner found no record that differs in the town, the cliffs and the fair on the RTX and in the fair
+and the cliffs on the M2 Pro, 50,000 to 475,000 compares a window. `PRISMARINE_VK_RECORD_CHECK` compared 800,000 draw
+records at the town and 300,000 at the cliffs with fresh ones and found none different. The Khronos validation layer
+reports nothing in D1 with the draw records and in gpu_smoke. At the cliffs it reports
+VUID-vkCmdDrawIndexed-format-07753 and VUID-VkImageMemoryBarrier-oldLayout-01197 with kept draws off and on alike.
 
 ## Composition
 
@@ -292,9 +327,9 @@ record that differs in any of the four windows on either machine.
   - The draw data of a frame, the instance rows, the arguments and the counts, is in buffers that take turns between
     frames, at places of the frame table. A kept draw then stays the same while the data changes.
   - The roles at fixed places are the per-frame constants that every draw reads.
-  - The kept descriptor sets serve the sets that bind the same resources each frame. A bindless texture table is one
-    set that the frames change in place, with update-after-bind descriptors. It does not go through the cache, whose
-    sets are not changed once written, and its patch gives it a set of its own beside them.
+  - The sets of the draw records serve the draws that bind the same resources each frame. A bindless texture table is
+    one set that the frames change in place, with update-after-bind descriptors. A record's set is not changed once
+    written. The table's patch gives the table a set of its own beside it.
   - The check mode of the runner compares the records of the new draws as it does those of buckets.
 
 ## Later steps
@@ -302,8 +337,9 @@ record that differs in any of the four windows on either machine.
 - **Secondary command buffers on Vulkan.** A pass whose every draw is replayed could execute one kept secondary
   command buffer. The secondary must inherit the render pass and framebuffer of patch 0017's cache, needs
   `SIMULTANEOUS_USE` or one buffer per frame in flight and a pass whose only content it is. Every dynamic offset and
-  every buffer that takes turns would be fixed in it. The kept sets leave a replayed draw at a few Vulkan calls, so
-  this step is taken only when the measurements after part 4 show that those calls still matter.
+  every buffer that takes turns would be fixed in it. A pass with one new draw among its kept ones could not use
+  it. The draw records leave a replayed draw at a few Vulkan calls and serve the passes that mix kept and new draws.
+  This step is taken only when measurements show that those calls still matter.
 - **Replays across passes.** A pass of S2's post chain that binds the same targets each frame is one draw. Its set-up
   is the cost, not its draw.
 
@@ -316,11 +352,11 @@ Each step is a commit series that lands alone, with its checks and A/B figures.
    uses it yet.
 2. The runner: roles at fixed places, frame tables, kept records and the check mode. Measured on the Mac and on the
    RTX with the engine of step 1.
-3. Engine patch 0044, descriptor sets kept across frames on Vulkan and draw records, both off by default after
-   their measurements on the RTX.
-4. Vulkan: draw records that give the frames of replays through the bindings, or secondary command buffers for
-   passes whose draws are all sent again. A replay on Vulkan without them makes every binding, builds the key and
-   looks the set up as a recorded draw does, which left mcsm's record time on the RTX where it was.
+3. Engine patch 0044, the draw records on Vulkan with descriptor sets of their own and the runner's lazy records:
+   a draw object's first run without a record, the budget of records, role places in three buffers of their own and
+   the records of a pass by its name.
+4. Secondary command buffers on Vulkan, taken only when measurements show that the calls of replays from records
+   still matter.
 
-Steps 1 and 3 need an engine release, which the owner makes. Step 2 runs on a locally built engine until then and on
-an engine without 0043 records every draw as before.
+Steps 1 and 3 need an engine release, which the owner makes. Steps 2 and 3 run on a locally built engine until then,
+and on an engine without 0043 the runner records every draw as before.
