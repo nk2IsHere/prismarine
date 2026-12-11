@@ -1,4 +1,4 @@
-From 2da06835e4f4a726838efd8a3e076de5be34c537 Mon Sep 17 00:00:00 2001
+From 9746dffb75975c6db1186dcf8c66d8df580a325b Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Thu, 10 Dec 2026 22:38:11 +0100
 Subject: [PATCH 44/44] impeller, flutter_gpu (prismarine): Vulkan descriptor
@@ -10,7 +10,8 @@ is keyed by its layout, the key of its pipeline and, for each write, the
 binding, the descriptor type and the ids of its resources: a buffer by an id
 that no other buffer of the process gets, a texture by the id of its texture
 source, a sampler by its object, a texel view by its buffer, range and
-format, with a buffer's offset and range and an image's layout. Handles are
+format, an input attachment by its texture source, with a buffer's offset and
+range and an image's layout. Handles are
 not in the key, since a key outlives the frame and a handle may name another
 object later. A set is written once. A command buffer that binds one tracks
 it, and the set goes back to the cache's own pools once the cache and every
@@ -28,34 +29,37 @@ the sets of their command buffer.
 RenderPassVK does not bind an empty list of vertex buffers, which Vulkan
 refuses (VUID-vkCmdBindVertexBuffers-bindingCount-arraylength).
 
-Draw records: impeller::RenderPass gets McsmRecordNextDraw,
-McsmTakeDrawRecord and McsmDrawRecorded, which a backend without records
-leaves out. RenderPassVK makes the record of a draw that lib/gpu asks for:
-the pipeline, the kept descriptor set with its dynamic offsets, the vertex
-and index buffers, the counts or the indirect arguments, with the buffers,
-texture sources and texel views that its bindings hold. McsmDrawRecorded
-tracks the record once a pass and binds the pipeline, the set and the
-buffers that the pass does not hold already, then draws. A kept draw of
-patch 0043 keeps such a record for each set of buffers that its places held,
-up to four, and a replay whose places hold the buffers of one sends it with
-the stencil reference, viewport and scissor of the draw and none of its
-bindings.
+Draw records, off unless PRISMARINE_VK_DRAW_RECORDS is 1: impeller::
+RenderPass gets McsmRecordNextDraw, McsmTakeDrawRecord, McsmDrawRecorded and
+McsmCompareRecords, which a backend without records leaves out. RenderPassVK
+makes the record of a draw that lib/gpu asks for: the pipeline, the kept
+descriptor set with its key and dynamic offsets, the vertex and index
+buffers, the counts or the indirect arguments, with the buffers, texture
+sources and texel views that its bindings hold. McsmDrawRecorded tracks the
+record once a pass and binds the pipeline, the set and the buffers that the
+pass does not hold already, then draws. A kept draw of patch 0043 keeps a
+record for each set of buffers that its places held, up to four, holding
+those buffers. Replays from records gave other frames of a game than replays
+through the bindings on an RTX 4060 Ti (D1 6 of 24 frames byte for byte),
+while PRISMARINE_VK_RECORD_CHECK found every record equal to the one that a
+draw through the bindings makes, set handles aside; the cause is open, so
+records stay off.
 ---
  .../impeller/renderer/backend/vulkan/BUILD.gn |   2 +
  .../renderer/backend/vulkan/context_vk.cc     |   1 +
  .../renderer/backend/vulkan/context_vk.h      |   6 +
- .../backend/vulkan/descriptor_set_cache_vk.cc | 160 +++++++++++
- .../backend/vulkan/descriptor_set_cache_vk.h  | 105 ++++++++
+ .../backend/vulkan/descriptor_set_cache_vk.cc | 160 ++++++++++
+ .../backend/vulkan/descriptor_set_cache_vk.h  | 105 ++++++
  .../backend/vulkan/device_buffer_vk.cc        |  12 +-
  .../backend/vulkan/device_buffer_vk.h         |   5 +
- .../renderer/backend/vulkan/render_pass_vk.cc | 248 +++++++++++++++++-
- .../renderer/backend/vulkan/render_pass_vk.h  |  35 +++
- .../flutter/impeller/renderer/render_pass.h   |  23 ++
- engine/src/flutter/lib/gpu/kept_draw.h        |  14 +
- engine/src/flutter/lib/gpu/kept_draws.cc      |  68 ++++-
+ .../renderer/backend/vulkan/render_pass_vk.cc | 300 +++++++++++++++++-
+ .../renderer/backend/vulkan/render_pass_vk.h  |  39 +++
+ .../flutter/impeller/renderer/render_pass.h   |  32 ++
+ engine/src/flutter/lib/gpu/kept_draw.h        |  16 +
+ engine/src/flutter/lib/gpu/kept_draws.cc      |  97 +++++-
  engine/src/flutter/lib/gpu/render_pass.cc     |  10 +
- engine/src/flutter/lib/gpu/render_pass.h      |   3 +
- 14 files changed, 675 insertions(+), 17 deletions(-)
+ engine/src/flutter/lib/gpu/render_pass.h      |   5 +
+ 14 files changed, 773 insertions(+), 17 deletions(-)
  create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.cc
  create mode 100644 engine/src/flutter/impeller/renderer/backend/vulkan/descriptor_set_cache_vk.h
 
@@ -453,10 +457,10 @@ index 653b4942a73..b815f9e9179 100644
    // |DeviceBuffer|
    uint8_t* OnGetContents() const override;
 diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
-index 47580044d9d..30fc010fd1f 100644
+index 47580044d9d..8bf808812b0 100644
 --- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
 +++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
-@@ -28,6 +28,37 @@
+@@ -28,6 +28,38 @@
  
  namespace impeller {
  
@@ -470,6 +474,7 @@ index 47580044d9d..30fc010fd1f 100644
 +  vk::PipelineLayout layout;
 +  vk::DescriptorSet set;
 +  std::shared_ptr<KeptSetVK> kept;
++  std::vector<uint64_t> key;
 +  std::vector<uint32_t> offsets;
 +  std::array<vk::Buffer, kMaxVertexBuffers> vertex_buffers{};
 +  std::array<vk::DeviceSize, kMaxVertexBuffers> vertex_offsets{};
@@ -494,7 +499,17 @@ index 47580044d9d..30fc010fd1f 100644
  namespace {
  // mcsm9: whether a depth attachment is also sampled by shaders (a stored
  // depth texture with shader-read usage): it then ends its pass shader-read.
-@@ -637,6 +668,139 @@ bool RenderPassVK::McsmAlreadyTracked(const void* object) {
+@@ -552,6 +584,9 @@ void RenderPassVK::SetPipeline(PipelineRef pipeline) {
+     image_info.sampler = VK_NULL_HANDLE;
+     image_info.imageView = TextureVK::Cast(*color_image_vk_).GetImageView();
+     image_workspace_[bound_image_offset_++] = image_info;
++    // prismarine: a kept set's key names the attachment by its texture source.
++    mcsm_write_ids_[descriptor_write_offset_] = {
++        TextureVK::Cast(*color_image_vk_).McsmSourceId(), 0u, 0u};
+ 
+     vk::WriteDescriptorSet write_set;
+     write_set.dstBinding = kMagicSubpassInputBinding;
+@@ -637,6 +672,187 @@ bool RenderPassVK::McsmAlreadyTracked(const void* object) {
    return false;
  }
  
@@ -534,6 +549,7 @@ index 47580044d9d..30fc010fd1f 100644
 +  r->layout = layout;
 +  r->set = set;
 +  r->kept = mcsm_bound_kept_;
++  r->key = mcsm_set_key_;
 +  r->offsets = offsets;
 +  r->vertex_count = mcsm_draw_vertex_count_;
 +  for (size_t i = 0; i < r->vertex_count; i++) {
@@ -560,6 +576,53 @@ index 47580044d9d..30fc010fd1f 100644
 +  r->textures = std::move(mcsm_record_textures_);
 +  r->objects = std::move(mcsm_record_objects_);
 +  mcsm_made_record_ = std::move(r);
++}
++
++// |RenderPass|
++int RenderPassVK::McsmCompareRecords(const std::shared_ptr<void>& a,
++                                     const std::shared_ptr<void>& b) {
++  auto x = std::static_pointer_cast<McsmDrawRecordVK>(a);
++  auto y = std::static_pointer_cast<McsmDrawRecordVK>(b);
++  if (!x || !y) {
++    return 1;
++  }
++  if (x->pipeline != y->pipeline || x->layout != y->layout) {
++    return 2;
++  }
++  if (x->key != y->key) {
++    return 3;
++  }
++  if (x->set != y->set) {
++    return 10;
++  }
++  if (x->offsets != y->offsets) {
++    return 4;
++  }
++  if (x->vertex_count != y->vertex_count) {
++    return 5;
++  }
++  for (size_t i = 0; i < x->vertex_count; i++) {
++    if (x->vertex_buffers[i] != y->vertex_buffers[i] ||
++        x->vertex_offsets[i] != y->vertex_offsets[i]) {
++      return 6;
++    }
++  }
++  if (x->indexed != y->indexed ||
++      (x->indexed && (x->index_buffer != y->index_buffer ||
++                      x->index_offset != y->index_offset ||
++                      x->index_type != y->index_type))) {
++    return 7;
++  }
++  if (x->element_count != y->element_count ||
++      x->instance_count != y->instance_count ||
++      x->base_vertex != y->base_vertex) {
++    return 8;
++  }
++  if (x->indirect != y->indirect ||
++      (x->indirect && (x->args != y->args || x->args_offset != y->args_offset))) {
++    return 9;
++  }
++  return 0;
 +}
 +
 +// |RenderPass|
@@ -634,7 +697,7 @@ index 47580044d9d..30fc010fd1f 100644
  // |RenderPass|
  void RenderPassVK::SetElementCount(size_t count) {
    element_count_ = count;
-@@ -665,7 +829,9 @@ bool RenderPassVK::SetVertexBuffer(BufferView vertex_buffers[],
+@@ -665,7 +881,9 @@ bool RenderPassVK::SetVertexBuffer(BufferView vertex_buffers[],
      if (device_buffer && !McsmAlreadyTracked(device_buffer.get())) {
        command_buffer_->Track(device_buffer);
      }
@@ -644,7 +707,7 @@ index 47580044d9d..30fc010fd1f 100644
  
    // Bind the vertex buffers (mcsm8: unless they are the ones bound).
    bool same = vertex_buffer_count == mcsm_vertex_count_;
-@@ -673,7 +839,8 @@ bool RenderPassVK::SetVertexBuffer(BufferView vertex_buffers[],
+@@ -673,7 +891,8 @@ bool RenderPassVK::SetVertexBuffer(BufferView vertex_buffers[],
      same = buffers[i] == mcsm_vertex_buffers_[i] &&
             vertex_buffer_offsets[i] == mcsm_vertex_offsets_[i];
    }
@@ -654,7 +717,7 @@ index 47580044d9d..30fc010fd1f 100644
      command_buffer_vk_.bindVertexBuffers(0u, vertex_buffer_count, buffers,
                                           vertex_buffer_offsets);
      for (size_t i = 0; i < vertex_buffer_count; i++) {
-@@ -713,6 +880,7 @@ bool RenderPassVK::SetIndexBuffer(BufferView index_buffer,
+@@ -713,6 +932,7 @@ bool RenderPassVK::SetIndexBuffer(BufferView index_buffer,
          !command_buffer_->Track(index_buffer)) {
        return false;
      }
@@ -662,7 +725,7 @@ index 47580044d9d..30fc010fd1f 100644
  
      vk::Buffer index_buffer_handle =
          DeviceBufferVK::Cast(*index_buffer_view.GetBuffer()).GetBuffer();
-@@ -821,7 +989,27 @@ fml::Status RenderPassVK::Draw() {
+@@ -821,7 +1041,27 @@ fml::Status RenderPassVK::Draw() {
    key.clear();
    key.push_back(reinterpret_cast<uint64_t>(
        static_cast<VkDescriptorSetLayout>(pipeline_vk.GetDescriptorSetLayout())));
@@ -691,7 +754,7 @@ index 47580044d9d..30fc010fd1f 100644
      const auto& w = write_workspace_[i];
      key.push_back((static_cast<uint64_t>(w.dstBinding) << 32) |
                    static_cast<uint64_t>(w.descriptorType));
-@@ -844,7 +1032,30 @@ fml::Status RenderPassVK::Draw() {
+@@ -844,7 +1084,30 @@ fml::Status RenderPassVK::Draw() {
    vk::DescriptorSet descriptor_set = mcsm_bound_set_;
    bool reuse_set = mcsm_bound_set_ && key == mcsm_set_key_;
    uint64_t key_hash = 1469598103934665603ull;
@@ -723,7 +786,7 @@ index 47580044d9d..30fc010fd1f 100644
      for (uint64_t v : key) {
        key_hash = (key_hash ^ v) * 1099511628211ull;
      }
-@@ -906,6 +1117,12 @@ fml::Status RenderPassVK::Draw() {
+@@ -906,6 +1169,12 @@ fml::Status RenderPassVK::Draw() {
          command_buffer_vk_, TextureVK::Cast(*color_image_vk_).GetImage());
    }
  
@@ -736,7 +799,7 @@ index 47580044d9d..30fc010fd1f 100644
    if (mcsm_indirect_) {
      // mcsm9: counts from an argument buffer.
      std::shared_ptr<const DeviceBuffer> args = mcsm_indirect_.TakeBuffer();
-@@ -959,6 +1176,8 @@ void RenderPassVK::ResetDrawState() {
+@@ -959,6 +1228,8 @@ void RenderPassVK::ResetDrawState() {
    pipeline_uses_input_attachments_ = false;
    immutable_sampler_ = nullptr;
    mcsm_indirect_ = {};
@@ -745,7 +808,7 @@ index 47580044d9d..30fc010fd1f 100644
  }
  
  // The RenderPassVK binding methods only need the binding, set, and buffer type
-@@ -996,8 +1215,11 @@ bool RenderPassVK::BindResource(size_t binding,
+@@ -996,8 +1267,11 @@ bool RenderPassVK::BindResource(size_t binding,
        !command_buffer_->Track(device_buffer)) {
      return false;
    }
@@ -757,7 +820,7 @@ index 47580044d9d..30fc010fd1f 100644
  
    vk::DescriptorBufferInfo buffer_info;
    buffer_info.buffer = buffer;
-@@ -1042,6 +1264,9 @@ bool RenderPassVK::BindResource(ShaderStage stage,
+@@ -1042,6 +1316,9 @@ bool RenderPassVK::BindResource(ShaderStage stage,
    if (!McsmAlreadyTracked(texture.get()) && !command_buffer_->Track(texture)) {
      return false;
    }
@@ -767,7 +830,7 @@ index 47580044d9d..30fc010fd1f 100644
  
    if (!immutable_sampler_) {
      immutable_sampler_ = texture_vk.GetImmutableSamplerVariant(sampler_vk);
-@@ -1052,6 +1277,8 @@ bool RenderPassVK::BindResource(ShaderStage stage,
+@@ -1052,6 +1329,8 @@ bool RenderPassVK::BindResource(ShaderStage stage,
    image_info.sampler = sampler_vk.GetSampler();
    image_info.imageView = texture_vk.GetImageView();
    image_workspace_[bound_image_offset_++] = image_info;
@@ -776,7 +839,7 @@ index 47580044d9d..30fc010fd1f 100644
  
    vk::WriteDescriptorSet write_set;
    write_set.dstBinding = slot.binding;
-@@ -1086,8 +1313,16 @@ bool RenderPassVK::McsmBindTexelBuffer(ShaderStage stage,
+@@ -1086,8 +1365,16 @@ bool RenderPassVK::McsmBindTexelBuffer(ShaderStage stage,
        !command_buffer_->Track(texel)) {
      return false;
    }
@@ -793,7 +856,7 @@ index 47580044d9d..30fc010fd1f 100644
    vk::WriteDescriptorSet write_set;
    write_set.dstBinding = slot.binding;
    write_set.descriptorCount = 1u;
-@@ -1111,10 +1346,15 @@ bool RenderPassVK::McsmBindSeparateTexture(ShaderStage stage,
+@@ -1111,10 +1398,15 @@ bool RenderPassVK::McsmBindSeparateTexture(ShaderStage stage,
    if (!command_buffer_->Track(texture)) {
      return false;
    }
@@ -809,7 +872,7 @@ index 47580044d9d..30fc010fd1f 100644
    vk::WriteDescriptorSet write_set;
    write_set.dstBinding = binding;
    write_set.descriptorCount = 1u;
-@@ -1134,6 +1374,8 @@ bool RenderPassVK::McsmBindSeparateSampler(ShaderStage stage,
+@@ -1134,6 +1426,8 @@ bool RenderPassVK::McsmBindSeparateSampler(ShaderStage stage,
    vk::DescriptorImageInfo image_info;
    image_info.sampler = SamplerVK::Cast(*sampler).GetSampler();
    image_workspace_[bound_image_offset_++] = image_info;
@@ -819,7 +882,7 @@ index 47580044d9d..30fc010fd1f 100644
    write_set.dstBinding = binding;
    write_set.descriptorCount = 1u;
 diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
-index af690a60178..61b5ebb40ba 100644
+index af690a60178..5ab4aa86291 100644
 --- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
 +++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
 @@ -9,6 +9,7 @@
@@ -859,7 +922,7 @@ index af690a60178..61b5ebb40ba 100644
    size_t mcsm_tracked_next_ = 0;
    // Whether [object] was tracked already by this pass (remembering it if not).
    bool McsmAlreadyTracked(const void* object);
-@@ -133,6 +156,18 @@ class RenderPassVK final : public RenderPass {
+@@ -133,6 +156,22 @@ class RenderPassVK final : public RenderPass {
                          const IRect32* scissors,
                          size_t count) override;
  
@@ -875,14 +938,18 @@ index af690a60178..61b5ebb40ba 100644
 +  // |RenderPass|
 +  bool McsmDrawRecorded(const std::shared_ptr<void>& record) override;
 +
++  // |RenderPass|
++  int McsmCompareRecords(const std::shared_ptr<void>& a,
++                         const std::shared_ptr<void>& b) override;
++
    // |RenderPass|
    void SetElementCount(size_t count) override;
  
 diff --git a/engine/src/flutter/impeller/renderer/render_pass.h b/engine/src/flutter/impeller/renderer/render_pass.h
-index ab5e0f5f76b..48b0c8f2f83 100644
+index ab5e0f5f76b..dd4a16bd861 100644
 --- a/engine/src/flutter/impeller/renderer/render_pass.h
 +++ b/engine/src/flutter/impeller/renderer/render_pass.h
-@@ -92,6 +92,29 @@ class RenderPass : public ResourceBinder {
+@@ -92,6 +92,38 @@ class RenderPass : public ResourceBinder {
                                  const IRect32* scissors,
                                  size_t count);
  
@@ -909,11 +976,20 @@ index ab5e0f5f76b..48b0c8f2f83 100644
 +    return false;
 +  }
 +
++  //----------------------------------------------------------------------------
++  /// prismarine: 0 when two records of the backend draw the same, else the
++  /// first part that differs.
++  ///
++  virtual int McsmCompareRecords(const std::shared_ptr<void>& a,
++                                 const std::shared_ptr<void>& b) {
++    return 0;
++  }
++
    //----------------------------------------------------------------------------
    /// The number of elements to draw. When only a vertex buffer is set, this is
    /// the vertex count. When an index buffer is set, this is the index count.
 diff --git a/engine/src/flutter/lib/gpu/kept_draw.h b/engine/src/flutter/lib/gpu/kept_draw.h
-index 7e49ade8350..5fce9f335dc 100644
+index 7e49ade8350..2ac969118ec 100644
 --- a/engine/src/flutter/lib/gpu/kept_draw.h
 +++ b/engine/src/flutter/lib/gpu/kept_draw.h
 @@ -5,6 +5,7 @@
@@ -924,7 +1000,7 @@ index 7e49ade8350..5fce9f335dc 100644
  #include <cstdint>
  #include <memory>
  #include <optional>
-@@ -77,6 +78,19 @@ struct KeptDraw {
+@@ -77,6 +78,21 @@ struct KeptDraw {
    // False when a binding holds a buffer that the draw does not own and that
    // is not in the frame table. A replay of such a draw fails.
    bool keepable = true;
@@ -934,9 +1010,11 @@ index 7e49ade8350..5fce9f335dc 100644
 +
 +  // The backend's records of the draw (impeller::RenderPass::
 +  // McsmTakeDrawRecord), each for the buffers that its places held, which a
-+  // replay with the same buffers sends again without the bindings.
++  // replay with the same buffers sends again without the bindings. A record
++  // holds those buffers, so that no other buffer takes their address while
++  // the record stands.
 +  struct BackendRecord {
-+    std::array<const impeller::DeviceBuffer*, 8> table{};
++    std::array<std::shared_ptr<const impeller::DeviceBuffer>, 8> table{};
 +    std::shared_ptr<void> record;
 +  };
 +  mutable std::array<BackendRecord, 4> backend;
@@ -945,10 +1023,18 @@ index 7e49ade8350..5fce9f335dc 100644
  
  /// prismarine: compares two kept draws. Returns 0 when they send the same,
 diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
-index 1985a0b3a82..2fa49af2f8d 100644
+index 1985a0b3a82..ecbda801388 100644
 --- a/engine/src/flutter/lib/gpu/kept_draws.cc
 +++ b/engine/src/flutter/lib/gpu/kept_draws.cc
-@@ -174,6 +174,9 @@ KeptBuffer RenderPass::Keep(const impeller::BufferView& view,
+@@ -9,6 +9,7 @@
+ 
+ #include <algorithm>
+ #include <cstdlib>
++#include <cstring>
+ #include <memory>
+ #include <sstream>
+ 
+@@ -174,6 +175,9 @@ KeptBuffer RenderPass::Keep(const impeller::BufferView& view,
      if (frame_table_[i].get() == buffer) {
        kept.place = static_cast<int32_t>(i);
        kept.range = view.GetRange();
@@ -958,7 +1044,7 @@ index 1985a0b3a82..2fa49af2f8d 100644
        return kept;
      }
    }
-@@ -247,6 +250,7 @@ void RenderPass::Record(
+@@ -247,6 +251,7 @@ void RenderPass::Record(
      bool indexed,
      const impeller::BufferView& indirect) {
    auto d = std::make_shared<KeptDraw>();
@@ -966,7 +1052,7 @@ index 1985a0b3a82..2fa49af2f8d 100644
    d->render_pipeline = render_pipeline_;
    d->pipeline = pipeline;
    bool keepable = true;
-@@ -325,6 +329,7 @@ void RenderPass::Record(
+@@ -325,6 +330,7 @@ void RenderPass::Record(
      d->viewport = viewport;
    }
    d->keepable = keepable;
@@ -974,19 +1060,33 @@ index 1985a0b3a82..2fa49af2f8d 100644
    recording_->draws.push_back(std::move(d));
  }
  
-@@ -365,6 +370,28 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+@@ -365,8 +371,48 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
      NoteFailure(1);
      return false;
    }
 +  // The buffers that the draw's places hold now, which pick the backend's
 +  // record of the draw.
-+  std::array<const impeller::DeviceBuffer*, 8> table{};
-+  const bool recordable = d.places.size() <= table.size();
++  std::array<std::shared_ptr<const impeller::DeviceBuffer>, 8> table{};
++  // The backend's records are off unless PRISMARINE_VK_DRAW_RECORDS is 1:
++  // replays from them on Vulkan gave other frames than replays through the
++  // bindings, with records that compared equal.
++  static const bool records = [] {
++    const char* v = std::getenv("PRISMARINE_VK_DRAW_RECORDS");
++    return v != nullptr && std::strcmp(v, "1") == 0;
++  }();
++  const bool recordable = records && d.places.size() <= table.size();
 +  if (recordable) {
 +    for (size_t i = 0; i < d.places.size(); i++) {
-+      table[i] = frame_table_[d.places[i]].get();
++      table[i] = frame_table_[d.places[i]];
 +    }
++    // PRISMARINE_VK_RECORD_CHECK=1 draws through the bindings and compares
++    // the record that makes with the kept one.
++    static const bool check = std::getenv("PRISMARINE_VK_RECORD_CHECK");
 +    for (const auto& r : d.backend) {
++      if (check && r.record && r.table == table) {
++        check_record_ = r.record;
++        break;
++      }
 +      if (r.record && r.table == table) {
 +        render_pass_->SetStencilReference(d.stencil_reference);
 +        if (!ReplayViewports(d)) {
@@ -1002,8 +1102,14 @@ index 1985a0b3a82..2fa49af2f8d 100644
 +  }
    const auto backend = GetContext()->GetBackendType();
    const bool vulkan = backend == impeller::Context::BackendType::kVulkan;
++  // The record keeps what the bindings that follow hold.
++  if (recordable) {
++    render_pass_->McsmRecordNextDraw();
++  }
    render_pass_->SetPipeline(impeller::PipelineRef(d.pipeline));
-@@ -474,27 +501,42 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+   for (const auto& b : d.bindings) {
+     switch (b.kind) {
+@@ -474,19 +520,9 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
    render_pass_->SetElementCount(d.element_count);
    render_pass_->SetInstanceCount(d.instance_count);
    render_pass_->SetStencilReference(d.stencil_reference);
@@ -1026,16 +1132,25 @@ index 1985a0b3a82..2fa49af2f8d 100644
    }
    if (d.indirect) {
      render_pass_->McsmSetIndirect(Resolve(d.indirect, ok));
-   }
-+  if (recordable) {
-+    render_pass_->McsmRecordNextDraw();
-+  }
-   if (!render_pass_->Draw().ok()) {
+@@ -495,6 +531,41 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
      NoteFailure(3);
      return false;
    }
 +  if (recordable) {
 +    if (auto record = render_pass_->McsmTakeDrawRecord()) {
++      if (check_record_) {
++        const int part = render_pass_->McsmCompareRecords(check_record_, record);
++        check_record_ = nullptr;
++        static size_t compared = 0, differ = 0;
++        compared++;
++        if (part != 0) {
++          differ++;
++          FML_LOG(ERROR) << "kept draws: a backend record differs in part "
++                         << part << " (" << differ << " of " << compared
++                         << ")";
++        }
++        return true;
++      }
 +      auto& slot = d.backend[d.backend_next];
 +      d.backend_next = (d.backend_next + 1) % d.backend.size();
 +      slot.table = table;
@@ -1088,14 +1203,16 @@ index 2c718b3463c..106073ca901 100644
    // GetOrCreatePipeline would add it at the first draw), so the pipeline key
    // doesn't change shape when it does.
 diff --git a/engine/src/flutter/lib/gpu/render_pass.h b/engine/src/flutter/lib/gpu/render_pass.h
-index e00218ad9ce..17af0bee81b 100644
+index e00218ad9ce..92436da06b4 100644
 --- a/engine/src/flutter/lib/gpu/render_pass.h
 +++ b/engine/src/flutter/lib/gpu/render_pass.h
-@@ -359,6 +359,9 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+@@ -359,6 +359,11 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
    bool ReplayOne(const KeptDraw& draw);
    void AfterReplay();
    bool Placed(const KeptBuffer& kept) const;
 +  bool ReplayViewports(const KeptDraw& draw);
++  // The kept backend record that the check compares with the next one made.
++  std::shared_ptr<void> check_record_;
 +  // The places of the draw being recorded, while Record runs.
 +  mutable std::vector<int32_t>* keep_places_ = nullptr;
    // On Metal, what a replay sent to each buffer, texture and sampler index of

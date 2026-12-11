@@ -188,14 +188,19 @@ cache's own pools once the cache and every such command buffer let it go. The ca
 in its last 4,096 passes, checked every 1,024 passes. The pools are the cache's, apart from those of the command
 buffers.
 
-A draw that the pass records builds the key of its writes and looks the set up, unless the draw before it in the pass
-had the same key. A replayed draw does less. Its first replay makes the backend's record of the draw: the pipeline,
-the kept set with its dynamic offsets, the vertex and index buffers and the counts or the indirect arguments, with the
-objects that its bindings hold. The kept draw keeps that record for the buffers that its places held, up to four sets
-of them, one for each copy of the buffers that take turns. A later replay whose places hold the same buffers tracks
-the record once a pass and binds only the pipeline, the set and the buffers that the pass does not hold already. It
-builds no key and binds nothing one by one. `PRISMARINE_VK_KEPT_SETS=0` turns the cache and the records off for an
-A/B in one build. Impeller's own passes keep the sets of their command buffer.
+A draw builds the key of its writes and looks the set up, unless the draw before it in the pass had the same key.
+`PRISMARINE_VK_KEPT_SETS=0` turns the cache off for an A/B in one build. Impeller's own passes keep the sets of their
+command buffer.
+
+Draw records would let a replayed draw skip its bindings. The first replay of a kept draw makes the backend's record:
+the pipeline, the kept set with its dynamic offsets, the vertex and index buffers and the counts or the indirect
+arguments, with the objects that its bindings hold. The kept draw keeps that record for the buffers that its places
+held, up to four sets of them, and a later replay with the same buffers binds only the pipeline, the set and the
+buffers that the pass does not hold already. Patch 0044 has them, off unless `PRISMARINE_VK_DRAW_RECORDS=1`: on the RTX
+4060 Ti replays from records gave other frames than replays through the bindings, while a check of every record
+against a fresh one found them equal apart from the handle of a set made again. The open causes to look at are the
+lifetime of a record against the command buffers in flight (a record is tracked once a pass by the address of its
+object) and a kept set that the cache let go while a record held it.
 
 ### Metal
 
