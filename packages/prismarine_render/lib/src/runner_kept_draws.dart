@@ -136,11 +136,9 @@ final class _KeptEntry {
   int run = -1;
   bool steady = false;
 
-  /// A bucket's place, arrays, first cluster and the lengths of the pulled
-  /// views and of its cluster view when it was recorded.
+  /// A bucket's place and arrays when it was recorded.
   Object? arrays;
-  int index = 0, start = 0;
-  int instances = 0, objects = 0, materials = 0, clusterBytes = 0;
+  int index = 0;
 }
 
 extension _RunnerKeptDraws on FrameRunner {
@@ -425,12 +423,7 @@ extension _RunnerKeptDraws on FrameRunner {
         e.gen == k.gen &&
         e.steady &&
         e.index == b.index &&
-        identical(e.arrays, b.arrays) &&
-        e.start == b.start &&
-        e.instances == p.instances.lengthInBytes &&
-        e.objects == p.objects.lengthInBytes &&
-        e.materials == p.materials.lengthInBytes &&
-        e.clusterBytes == _clusterViewBytes(p, b);
+        identical(e.arrays, b.arrays);
     if (!holds && identical(e.pass, k) && e.gen == k.gen && e.steady) {
       _kept.bucketMoves++;
     }
@@ -546,12 +539,6 @@ extension _RunnerKeptDraws on FrameRunner {
     }
   }
 
-  /// Returns the length of the cluster view of bucket [b] of [p], as
-  /// [_pulledRecordOne] binds it. The cluster buffers of the frames may
-  /// differ in size.
-  int _clusterViewBytes(_PulledPrepared p, _PulledBucket b) =>
-      (b.capacity * 8).clamp(8, p.clusters.sizeInBytes - b.start * 8);
-
   /// Adds the record of the entry [e] in the last list to the run waiting to
   /// be sent, for the draw [d] or the bucket [bucket]. A record that does not
   /// follow the run sends the run first.
@@ -638,12 +625,7 @@ extension _RunnerKeptDraws on FrameRunner {
     _keptAfter(k, e, before);
     e
       ..arrays = b.arrays
-      ..index = b.index
-      ..start = b.start
-      ..instances = p.instances.lengthInBytes
-      ..objects = p.objects.lengthInBytes
-      ..materials = p.materials.lengthInBytes
-      ..clusterBytes = _clusterViewBytes(p, b);
+      ..index = b.index;
   }
 
   /// Starts the record of one draw. Returns the length of this run's list.

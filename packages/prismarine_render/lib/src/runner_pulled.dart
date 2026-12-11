@@ -78,9 +78,6 @@ class _PulledFrame {
   /// The buckets in cluster order and their base words.
   final ranges = KeptList<_PulledBucket>();
 
-  /// The end of the last bucket's range in the cluster buffer and the
-  /// clusters that the buckets needed, in clusters.
-  int rangeEnd = 0, rangeNeed = 0;
   var words = Uint32List(0);
   var wordBytes = Uint8List(0);
 }
@@ -141,8 +138,12 @@ class _PulledFrameBuffers {
     _ => boxes = b,
   };
 
+  /// The views of the whole buffer of each kind.
+  final _views = List<gpu.BufferView?>.filled(6, null);
+
   /// Puts the first [length] of [bytes] into the buffer of [kind], grown
-  /// when it is too small. Returns the view of the bytes.
+  /// when it is too small. Returns the view of the whole buffer, the same
+  /// object while the buffer stays.
   gpu.BufferView put(int kind, Uint8List bytes, int length) {
     var b = _of(kind);
     final want = length < 16 ? 16 : length;
@@ -156,7 +157,14 @@ class _PulledFrameBuffers {
       _setOf(kind, b);
     }
     b.overwrite(ByteData.sublistView(bytes, 0, length));
-    return gpu.BufferView(b, offsetInBytes: 0, lengthInBytes: want);
+    final had = _views[kind];
+    if (had != null && identical(had.buffer, b)) return had;
+    // alloc: a new buffer of the kind
+    return _views[kind] = gpu.BufferView(
+      b,
+      offsetInBytes: 0,
+      lengthInBytes: b.sizeInBytes,
+    );
   }
 }
 
@@ -624,39 +632,26 @@ extension _RunnerPulled on FrameRunner {
     if (FrameRunner.trace) {
       _tracePulled(instanceCount, buckets.length, rest, why);
     }
-    // The cluster range of each bucket, on a 256-byte boundary for the
-    // offset alignment of Metal, with room for at least as many clusters as
-    // its instances have. A bucket keeps its range from frame to frame while
-    // it has room and no bucket before it reaches into it, so that its draw
-    // binds the same view. The bases and the arguments of the indirect draws
-    // start with their counts at zero. The ranges are kept per pass.
+    // The cluster range of each bucket follows the range of the bucket
+    // before it. The indirect draw of a bucket starts at its first cluster
+    // as its first instance, and every bucket binds the whole cluster
+    // buffer. The bases and the arguments of the indirect draws start with
+    // their counts at zero.
     final ranges = f.ranges..clear();
     final bases = f.bases..reset();
     final args = f.args..reset();
-    var next = 0, needed = 0;
-    // Ranges left by buckets that shrank or went start over once they hold
-    // twice the clusters that the last frame needed.
-    final compact = f.rangeEnd > 2 * f.rangeNeed + 1024;
+    var next = 0;
     for (final b in buckets.values) {
       b.scene.lastRun = _runs;
       // A cascade row may draw into every cascade.
       if (bounds != null) b.clusters *= _cascadeCount;
-      needed += b.clusters;
-      if (compact || b.capacity < b.clusters || b.placed < next) {
-        b
-          ..placed = (next + 31) & ~31
-          ..capacity = (b.clusters + (b.clusters >> 2) + 63) & ~31;
-      }
-      ranges.add(b..start = b.placed);
+      ranges.add(b..start = next);
       bases.addUint32Pair(b.start, 0);
       args
         ..addUint32Pair(192, 0)
-        ..addUint32Pair(0, 0);
-      next = b.start + b.capacity;
+        ..addUint32Pair(0, b.start);
+      next += b.clusters;
     }
-    f
-      ..rangeEnd = next
-      ..rangeNeed = needed;
     // The bases, a uint each. The pairs above hold one in their first. The
     // words go through the own data view of the bases.
     if (f.words.length < buckets.length) {
@@ -693,12 +688,11 @@ extension _RunnerPulled on FrameRunner {
     );
     final clusterBytes = next * 8;
     var clusters = slot.clusters;
-    // The view of a bucket is rounded up to 256 bytes past its last cluster.
-    if (clusters == null || clusters.sizeInBytes < clusterBytes + 256) {
+    if (clusters == null || clusters.sizeInBytes < clusterBytes + 8) {
       gpu.GpuMemory.tag = 'buffer.pulledRows';
       clusters = slot.clusters = gpu.gpuContext.createDeviceBuffer(
         gpu.StorageMode.devicePrivate,
-        clusterBytes * 2 + 256,
+        clusterBytes * 2 + 8,
       );
       gpu.GpuMemory.tag = null;
     }
@@ -770,6 +764,7 @@ extension _RunnerPulled on FrameRunner {
       materialView,
       argsView,
       clusters,
+      clusterView,
     );
   }
 
@@ -789,18 +784,13 @@ extension _RunnerPulled on FrameRunner {
   ) {
     final ranges = p.ranges;
     {
-      final b = ranges[i], start = b.start;
+      final b = ranges[i];
       if (b.clusters == 0) return;
       _pulledBucket(
         pass,
         b,
         host,
-        b.view(
-          b.clusterViews,
-          p.clusters,
-          start * 8,
-          (b.capacity * 8).clamp(8, p.clusters.sizeInBytes - start * 8),
-        ),
+        p.clusterView,
         b.view(b.argViews, p.args.buffer, b.index * 16, 16),
         p.instances,
         p.objects,

@@ -17,17 +17,13 @@ class _PulledBucket {
   /// frame.
   final int index;
 
-  /// The clusters of this frame and the first of them. The prepare of
-  /// [_RunnerPulled] sets them and its record reads them right after.
+  /// The clusters of this frame and the first of them, the first instance
+  /// of its indirect draw. The prepare of [_RunnerPulled] sets them and its
+  /// record reads them right after.
   int clusters = 0, start = 0;
 
-  /// The range of the bucket in the cluster buffer as placed in an earlier
-  /// frame: its first cluster and its room in clusters, a multiple of 32.
-  int placed = -1, capacity = 0;
-
-  /// The recent views of its record, a few of each kind, taken again by
-  /// [view] while they hold. The buffers of the frames take turns.
-  final clusterViews = List<gpu.BufferView?>.filled(4, null);
+  /// The recent views of its arguments, taken again by [view] while they
+  /// hold. The buffers of the frames take turns.
   final argViews = List<gpu.BufferView?>.filled(4, null);
   int _viewTurn = 0;
 
@@ -68,6 +64,7 @@ class _PulledPrepared {
     this.materials,
     this.args,
     this.clusters,
+    this.clusterView,
   );
 
   /// The draws left to their own records.
@@ -81,6 +78,9 @@ class _PulledPrepared {
   final List<_PulledBucket> ranges;
   final gpu.BufferView instances, objects, materials, args;
   final gpu.DeviceBuffer clusters;
+
+  /// The view of the whole of [clusters], which every bucket binds.
+  final gpu.BufferView clusterView;
 }
 
 /// The bits of InstanceRow.flags that carry the output stride in words and
