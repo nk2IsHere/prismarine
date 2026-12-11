@@ -5,8 +5,8 @@
 // - On Vulkan a feature that PRISMARINE_VK_FEATURES_OFF lists has its bit
 //   off.
 // - A backend with bit 1048576 can write R16G16B16A16 unorm storage images,
-//   and one whose extended formats are off by PRISMARINE_VK_FEATURES_OFF
-//   reports that it cannot.
+//   and one with extendedFormatStorage in PRISMARINE_VK_FEATURES_OFF reports
+//   that it cannot.
 //
 // Each check prints a SMOKE line. The result is false when one fails.
 import 'dart:io' as io;
@@ -47,20 +47,21 @@ bool optionalFeatureChecks(void Function(String) log) {
   } else {
     final firstOff = off.contains('drawIndirectFirstInstance');
     final extendedOff = off.contains('shaderStorageImageExtendedFormats');
+    final storageOff = off.contains('extendedFormatStorage');
     check(
       'kept off',
       (firstOff && first) || (extendedOff && extended)
           ? 'a feature listed as off has its bit'
           : null,
     );
-    if (extendedOff) {
+    if (storageOff) {
       check(
         'storage format without the extended formats',
         storage ? 'R16G16B16A16 unorm reported as storage' : null,
       );
     }
   }
-  if (extended) {
+  if (extended && !off.contains('extendedFormatStorage')) {
     check(
       'storage format with the extended formats',
       storage ? null : 'R16G16B16A16 unorm reported without storage',

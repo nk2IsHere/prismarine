@@ -1,8 +1,8 @@
-From 62f8f772b0d205567afae36684c8b35ee2700c73 Mon Sep 17 00:00:00 2001
+From 1d3caca8de7957a682d0a5674a2bea0e7b971c80 Mon Sep 17 00:00:00 2001
 From: prismarine <prismarine@localhost>
 Date: Fri, 11 Dec 2026 18:04:26 +0100
 Subject: [PATCH 46/46] impeller, flutter_gpu (prismarine): optional Vulkan
- features as feature bits, two synchronization fixes
+ features as feature bits, synchronization fixes
 
 The desktop embedders enable drawIndirectFirstInstance and
 shaderStorageImageExtendedFormats where the device has them (patch
@@ -12,45 +12,99 @@ other than 0 and bit 1048576 where every storage image extended format
 can be a storage image. Metal sets both. On Vulkan they follow the two
 features. Bit 2097152 marks an engine that reports them, on every
 backend, and a caller treats both as present without it, as the engines
-before did. The renderer line of the embedder names a missing one, such as
-"without drawIndirectFirstInstance". PRISMARINE_VK_FEATURES_OFF, a
-comma-separated list of the two names, keeps a feature off for checks of
-the paths of devices that lack it.
+before did. The renderer line of the embedder names a missing one, such
+as "without drawIndirectFirstInstance".
 
 Vulkan's SPIR-V capability StorageImageExtendedFormats needs no feature.
 A storage image of such a format needs the storage feature of its format,
 which shaderStorageImageExtendedFormats guarantees for all of them at
 once. Context_SupportsTextureFormat with shader_write now reads that
-feature of the format on Vulkan, where it returned true before. With
-shaderStorageImageExtendedFormats off by PRISMARINE_VK_FEATURES_OFF it
-reports no storage for the extended formats.
+feature of the format on Vulkan, where it returned true before.
 
-Mip generation moved every level to TRANSFER_DST_OPTIMAL with a barrier
-that made the levels visible to transfer reads only, and the blits then
-wrote the levels past the first. The synchronization validation of the
-Khronos layer reported a write-after-write in vkCmdBlitImage. The barrier
-now makes them visible to transfer writes too.
+PRISMARINE_VK_FEATURES_OFF, a comma-separated list, keeps
+drawIndirectFirstInstance or shaderStorageImageExtendedFormats off when it
+lists them, for checks of the paths of devices that lack them. With
+extendedFormatStorage in the list the extended formats report no storage
+support.
 
-The incoming dependency of a render pass made its attachments visible to
-colour attachment writes and depth reads and writes. A colour attachment
-loaded with LOAD_OP_LOAD is read at the start of the subpass, after the
-layout transition of the render pass. The layer reported a
-read-after-write at vkCmdBeginRenderPass. The dependency now covers
-colour attachment reads.
+The synchronization validation of the Khronos layer reported these
+hazards, each fixed where the barrier is made.
+- Mip generation moved every level to TRANSFER_DST_OPTIMAL with a barrier
+  for transfer reads only, and the blits then wrote the levels past the
+  first: a write-after-write in vkCmdBlitImage. The barrier covers
+  transfer writes.
+- A colour attachment loaded with LOAD_OP_LOAD is read after the layout
+  transition of the render pass, which the incoming dependency did not
+  cover: a read-after-write at vkCmdBeginRenderPass. The dependency
+  covers colour attachment reads, and copies before the pass as well: a
+  write-after-read at the begin of a pass whose attachment a copy read.
+- A copy of a texture into a buffer moved the texture to
+  TRANSFER_SRC_OPTIMAL for shader reads: a read-after-write in
+  vkCmdCopyImageToBuffer. The barrier is for the transfer read.
+- A copy of a texture into another or a resize moved the destination to
+  SHADER_READ_ONLY_OPTIMAL from the top of the pipe: a write-after-write
+  of that transition after vkCmdCopyImage. It follows the transfer write.
+- A copy of a texture level into a buffer (patch 0021) left the buffer
+  without a barrier, and a copy from it into a texture read it: a
+  read-after-write in vkCmdCopyBufferToImage. The buffer's write is made
+  visible to every later read.
 ---
- .../renderer/backend/vulkan/blit_pass_vk.cc   |   7 +-
+ .../renderer/backend/vulkan/blit_pass_vk.cc   |  42 ++++--
  .../backend/vulkan/blit_pass_vk_unittests.cc  |   2 +
- .../backend/vulkan/render_pass_builder_vk.cc  |   5 +-
- engine/src/flutter/lib/gpu/context.cc         | 122 +++++++++++++++++-
+ .../backend/vulkan/render_pass_builder_vk.cc  |  13 +-
+ engine/src/flutter/lib/gpu/context.cc         | 121 +++++++++++++++++-
  .../platform/common/mcsm_vulkan_device.cc     |  46 ++++++-
  .../platform/common/mcsm_vulkan_device.h      |   2 +
- 6 files changed, 171 insertions(+), 13 deletions(-)
+ 6 files changed, 204 insertions(+), 22 deletions(-)
 
 diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc
-index 7d967f73c4c..bfe12b033ab 100644
+index 7d967f73c4c..7b4894bdecf 100644
 --- a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc
 +++ b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk.cc
-@@ -424,13 +424,16 @@ bool BlitPassVK::OnGenerateMipmapCommand(std::shared_ptr<Texture> texture,
+@@ -135,11 +135,12 @@ bool BlitPassVK::OnCopyTextureToTextureCommand(
+     return true;
+   }
+ 
++  // prismarine: the transition follows the write of the copy.
+   BarrierVK barrier;
+   barrier.cmd_buffer = cmd_buffer;
+   barrier.new_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+-  barrier.src_access = {};
+-  barrier.src_stage = vk::PipelineStageFlagBits::eTopOfPipe;
++  barrier.src_access = vk::AccessFlagBits::eTransferWrite;
++  barrier.src_stage = vk::PipelineStageFlagBits::eTransfer;
+   barrier.dst_access = vk::AccessFlagBits::eShaderRead;
+   barrier.dst_stage = vk::PipelineStageFlagBits::eFragmentShader;
+ 
+@@ -171,9 +172,9 @@ bool BlitPassVK::OnCopyTextureToBufferCommand(
+   barrier.src_stage = vk::PipelineStageFlagBits::eFragmentShader |
+                       vk::PipelineStageFlagBits::eTransfer |
+                       vk::PipelineStageFlagBits::eColorAttachmentOutput;
+-  barrier.dst_access = vk::AccessFlagBits::eShaderRead;
+-  barrier.dst_stage = vk::PipelineStageFlagBits::eVertexShader |
+-                      vk::PipelineStageFlagBits::eFragmentShader;
++  // prismarine: the copy below reads the image after this transition.
++  barrier.dst_access = vk::AccessFlagBits::eTransferRead;
++  barrier.dst_stage = vk::PipelineStageFlagBits::eTransfer;
+ 
+   const auto& dst = DeviceBufferVK::Cast(*destination);
+ 
+@@ -388,11 +389,12 @@ bool BlitPassVK::ResizeTexture(const std::shared_ptr<Texture>& source,
+ 
+   // Convert back to shader read
+ 
++  // prismarine: the transition follows the write of the copy.
+   BarrierVK barrier;
+   barrier.cmd_buffer = cmd_buffer;
+   barrier.new_layout = vk::ImageLayout::eShaderReadOnlyOptimal;
+-  barrier.src_access = {};
+-  barrier.src_stage = vk::PipelineStageFlagBits::eTopOfPipe;
++  barrier.src_access = vk::AccessFlagBits::eTransferWrite;
++  barrier.src_stage = vk::PipelineStageFlagBits::eTransfer;
+   barrier.dst_access = vk::AccessFlagBits::eShaderRead;
+   barrier.dst_stage = vk::PipelineStageFlagBits::eFragmentShader;
+ 
+@@ -424,13 +426,16 @@ bool BlitPassVK::OnGenerateMipmapCommand(std::shared_ptr<Texture> texture,
    // after writing to that mip level, we'll first switch its layout to
    // TransferSrc to prepare the mip level after it, use the image as the source
    // of the blit, before finally switching it to ShaderReadOnly so its available
@@ -69,6 +123,32 @@ index 7d967f73c4c..bfe12b033ab 100644
        /*old_layout=*/src.GetLayout(),
        /*new_layout=*/vk::ImageLayout::eTransferDstOptimal,
        /*src_stage=*/vk::PipelineStageFlagBits::eTransfer |
+@@ -670,6 +675,25 @@ bool BlitPassVK::McsmCopyTextureToBuffer(
+   cmd.copyImageToBuffer(src.GetImage(), vk::ImageLayout::eTransferSrcOptimal,
+                         DeviceBufferVK::Cast(*destination).GetBuffer(), copy);
+   McsmRestoreLayout(cmd, src, before);
++  // prismarine: later commands of the queue may read the buffer, such as a
++  // copy into another texture.
++  vk::MemoryBarrier written;
++  written.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
++  written.dstAccessMask =
++      vk::AccessFlagBits::eIndirectCommandRead |
++      vk::AccessFlagBits::eIndexRead |
++      vk::AccessFlagBits::eVertexAttributeRead |
++      vk::AccessFlagBits::eUniformRead | vk::AccessFlagBits::eShaderRead |
++      vk::AccessFlagBits::eShaderWrite | vk::AccessFlagBits::eTransferRead |
++      vk::AccessFlagBits::eTransferWrite;
++  cmd.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer,
++                      vk::PipelineStageFlagBits::eDrawIndirect |
++                          vk::PipelineStageFlagBits::eVertexInput |
++                          vk::PipelineStageFlagBits::eVertexShader |
++                          vk::PipelineStageFlagBits::eFragmentShader |
++                          vk::PipelineStageFlagBits::eComputeShader |
++                          vk::PipelineStageFlagBits::eTransfer,
++                      {}, 1, &written, 0, {}, 0, {});
+   if (destination->GetDeviceBufferDescriptor().readback) {
+     vk::MemoryBarrier barrier;
+     barrier.srcAccessMask = vk::AccessFlagBits::eTransferWrite;
 diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc
 index aba82444d5a..aa0545b640c 100644
 --- a/engine/src/flutter/impeller/renderer/backend/vulkan/blit_pass_vk_unittests.cc
@@ -83,10 +163,25 @@ index aba82444d5a..aa0545b640c 100644
    for (uint32_t i = 1; i < 7; ++i) {
      EXPECT_EQ(barriers[i].oldLayout, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL) << i;
 diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_builder_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_builder_vk.cc
-index b8babe22746..3b7b691c7b3 100644
+index b8babe22746..106a0cc0f1d 100644
 --- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_builder_vk.cc
 +++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_builder_vk.cc
-@@ -220,7 +220,10 @@ vk::UniqueRenderPass RenderPassBuilderVK::Build(
+@@ -211,16 +211,23 @@ vk::UniqueRenderPass RenderPassBuilderVK::Build(
+   deps[0].dstSubpass = 0u;
+   // mcsm: depth too (a depth target sampled earlier, or written by an
+   // earlier pass).
++  // prismarine: copies too, which read or write an attachment before the
++  // pass.
+   deps[0].srcStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput |
+                          vk::PipelineStageFlagBits::eFragmentShader |
+-                         vk::PipelineStageFlagBits::eLateFragmentTests;
++                         vk::PipelineStageFlagBits::eLateFragmentTests |
++                         vk::PipelineStageFlagBits::eTransfer;
+   deps[0].srcAccessMask = vk::AccessFlagBits::eShaderRead |
+                           vk::AccessFlagBits::eColorAttachmentWrite |
+-                          vk::AccessFlagBits::eDepthStencilAttachmentWrite;
++                          vk::AccessFlagBits::eDepthStencilAttachmentWrite |
++                          vk::AccessFlagBits::eTransferWrite;
    deps[0].dstStageMask = vk::PipelineStageFlagBits::eColorAttachmentOutput |
                           vk::PipelineStageFlagBits::eEarlyFragmentTests |
                           vk::PipelineStageFlagBits::eLateFragmentTests;
@@ -99,7 +194,7 @@ index b8babe22746..3b7b691c7b3 100644
                            vk::AccessFlagBits::eDepthStencilAttachmentWrite;
    deps[0].dependencyFlags = kSelfDependencyFlags;
 diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
-index c7046cb6bb7..4c89b03a91e 100644
+index c7046cb6bb7..46b88102d13 100644
 --- a/engine/src/flutter/lib/gpu/context.cc
 +++ b/engine/src/flutter/lib/gpu/context.cc
 @@ -6,6 +6,8 @@
@@ -130,8 +225,8 @@ index c7046cb6bb7..4c89b03a91e 100644
 +
 +#if IMPELLER_ENABLE_VULKAN
 +// prismarine: whether PRISMARINE_VK_FEATURES_OFF, a comma-separated list of
-+// VkPhysicalDeviceFeatures names, lists [name]. The desktop embedders do not
-+// enable a listed feature (mcsm_vulkan_device.cc).
++// VkPhysicalDeviceFeatures names and extendedFormatStorage, lists [name]. The
++// desktop embedders do not enable a listed feature (mcsm_vulkan_device.cc).
 +static bool PrismarineFeatureOff(const char* name) {
 +  const char* off = std::getenv("PRISMARINE_VK_FEATURES_OFF");
 +  if (off == nullptr) {
@@ -174,9 +269,9 @@ index c7046cb6bb7..4c89b03a91e 100644
  
 +#if IMPELLER_ENABLE_VULKAN
 +// prismarine: whether [format] is one of the storage image extended formats
-+// of Vulkan's shaderStorageImageExtendedFormats. A device that keeps the
-+// feature off by PRISMARINE_VK_FEATURES_OFF reports no storage for them,
-+// as a device without the feature may.
++// of Vulkan's shaderStorageImageExtendedFormats. With extendedFormatStorage
++// in PRISMARINE_VK_FEATURES_OFF the device reports no storage for them, as a
++// device without the feature may.
 +static bool PrismarineExtendedStorageFormat(impeller::vk::Format format) {
 +  using F = impeller::vk::Format;
 +  switch (format) {
@@ -213,7 +308,7 @@ index c7046cb6bb7..4c89b03a91e 100644
  extern bool InternalFlutterGpu_Context_SupportsTextureFormat(
      flutter::gpu::Context* wrapper,
      int format,
-@@ -250,9 +326,30 @@ extern bool InternalFlutterGpu_Context_SupportsTextureFormat(
+@@ -250,9 +326,29 @@ extern bool InternalFlutterGpu_Context_SupportsTextureFormat(
      return wrapper->GetContext().GetCapabilities()->SupportsTextureCompression(
          impeller::CompressedTextureFamilyForFormat(impeller_format));
    }
@@ -230,8 +325,7 @@ index c7046cb6bb7..4c89b03a91e 100644
 +    if (vk_format == impeller::vk::Format::eUndefined) {
 +      return false;
 +    }
-+    if (!g_prismarine_vk_extended_formats &&
-+        PrismarineFeatureOff("shaderStorageImageExtendedFormats") &&
++    if (PrismarineFeatureOff("extendedFormatStorage") &&
 +        PrismarineExtendedStorageFormat(vk_format)) {
 +      return false;
 +    }
@@ -247,7 +341,7 @@ index c7046cb6bb7..4c89b03a91e 100644
    return true;
  }
  
-@@ -299,18 +396,29 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+@@ -299,18 +395,29 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
    //
    // prismarine: 262144 = kept draws of every kind with frame tables
    // (RenderPass_PrismarineReplayRange, Metal and Vulkan).
