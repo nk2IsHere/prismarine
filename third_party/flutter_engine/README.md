@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine9`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine10`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,10 +51,10 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine9 on the tree of
-prismarine8 the patch was 0042, which changes the blit passes of Impeller and Flutter GPU. Each macOS out dir then took
-about 70 s at 6 jobs and each Linux out dir 2 to 2¾ minutes at 6 jobs. The Windows out dirs took 10 minutes for x64
-and 5½ for arm64 in release and 5 minutes each in debug, at 10 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine10 on the tree of
+prismarine9 the patches were 0043 and 0044. Each macOS out dir then took 33 to 37 s at 6 jobs and each Linux out dir
+55 to 66 s at 10 jobs. The Windows out dirs took 7½ minutes for x64 and 6¼ for arm64 in release and 13 and 6 minutes
+in debug, at 10 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -458,21 +458,21 @@ first release with the patch.
   of a macOS out dir made with `cp -c`, `FlutterMacOS.xcframework` kept the old library after the build and
   `flutter/sky/tools/create_xcframework.py` had to run again. The builds in place of prismarine9 made it with the
   export.
-- `0043-gpu-kept-draws.patch` keeps draws of every kind in `lib/gpu` (`kept_draw.h`, `kept_draws.cc`). A `DrawList`
-  holds `KeptDraw`s, which lists share and which do not change once made. A record holds everything that the draw sent:
-  the Impeller pipeline, uniform blocks, textures with samplers, storage buffers, texel buffers, separate textures and
-  samplers, vertex and index buffers, the counts, the indirect argument buffer, the stencil reference and the viewport,
-  scissor or viewport array. `RenderPass_PrismarineSetFrameTable` gives a pass the buffers of the frame that take
-  turns, sorted by address for the lookup of each recorded binding. A recorded binding of such a buffer keeps its place
-  in the table. A replay binds the buffer at that place in the table of the replaying pass.
+- `0043-gpu-kept-draws.patch` (prismarine10) keeps draws of every kind in `lib/gpu` (`kept_draw.h`, `kept_draws.cc`). A
+  `DrawList` holds `KeptDraw`s, which lists share and which do not change once made. A record holds everything that the
+  draw sent: the Impeller pipeline, uniform blocks, textures with samplers, storage buffers, texel buffers, separate
+  textures and samplers, vertex and index buffers, the counts, the indirect argument buffer, the stencil reference and
+  the viewport, scissor or viewport array. `RenderPass_PrismarineSetFrameTable` gives a pass the buffers of the frame
+  that take turns, sorted by address for the lookup of each recorded binding. A recorded binding of such a buffer keeps
+  its place in the table. A replay binds the buffer at that place in the table of the replaying pass.
   `RenderPass_PrismarineReplayRange` sends a range of records again and appends them to the list that the pass records
   into. A replay whose table lacks a place fails before it sends anything. A draw recorded without a viewport or scissor
   gets the whole target. `DrawList_PrismarineSame` compares two records by part. A recording pass sends copies of its
   vertex buffer views to the backend, which takes the buffers out of the views it gets. The records then own their
   buffers. On Metal a replay leaves out a binding that the draw replayed before it sent to the same index. With
-  `PRISMARINE_KEPT_LOG` set, a compare that finds a binding different logs both. The replays that failed are logged
-  by cause. Feature bit 262144 on Metal and Vulkan, flutter_gpu G21. gpu_smoke's `lib/kept_draws.dart` checks it.
-- `0044-vulkan-draw-records.patch` gives a kept draw of patch 0043 on Vulkan records of the backend
+  `PRISMARINE_KEPT_LOG` set, a compare that finds a binding different logs both. The replays that failed are logged by
+  cause. Feature bit 262144 on Metal and Vulkan, flutter_gpu G21. gpu_smoke's `lib/kept_draws.dart` checks it.
+- `0044-vulkan-draw-records.patch` (prismarine10) gives a kept draw of patch 0043 on Vulkan records of the backend
   (`draw_record_vk.h`, `draw_record_vk.cc`): the pipeline, a descriptor set of its own with the dynamic offsets, the
   vertex and index buffers and the counts or the indirect arguments, with the buffers, texture sources and texel views
   that its bindings hold. From its second replay on, a replay of a kept draw that finds no record for the buffers that
@@ -488,33 +488,30 @@ first release with the patch.
 
 ## Checks of the current release
 
-These checks ran on release prismarine9. It is prismarine8 with patch 0042, which writes into device-private buffers
-through a staging buffer.
+These checks ran on release prismarine10. It is prismarine9 with patches 0043 and 0044, which keep draws across frames
+and give a kept draw records of the backend on Vulkan.
 
-- gpu_smoke passes every check on Metal from the fetched macOS arm64 archive, with and without Metal's API validation,
-  and on Vulkan on an RTX 4060 Ti with NVIDIA's driver 610 under a headless GNOME Shell from the fetched Linux x64
-  archive, with and without the Khronos validation layer. The layer came from Ubuntu's `vulkan-validationlayers`,
-  unpacked without an install, and the loader's log showed it loaded. It reported no error. The checks of 0042 draw
-  from a vertex buffer, a uniform block and a storage buffer that are device-private, write at an offset, write over
-  bytes that a submitted draw reads, write the last bytes of a 64 MB buffer and refuse writes that are not a multiple
-  of 4 or past the end. The checks of prismarine7, prismarine5 and prismarine1 pass as before.
-- `impeller_unittests` of a debug test build with SwiftShader, run under Xvfb with the validation layers of the build,
-  passes `BlitPassVKTest.PrismarineCopyBufferToBufferCopiesBetweenBarriers` 100 times in 100. Every Vulkan test of the
-  target, `*VK*:*Vk*:*Vulkan*` without the playgrounds, gave the same 3 failures with 0042 and without it,
-  `RendererTest.CachesRenderPassAndFramebuffer`, `…Mixed` and `…NonMSAA`.
-- A game on prismarine built on the fetched Linux x64 archive ran a forest scene on the RTX at 63 and 71 frames a
-  second in two rounds, with 2.8 ms of GPU time a frame at the median and 11 to 12 ms at p90 and 167 MB in the BAR.
-  The same build on the engine of prismarine8 ran it at 20 and 28 frames a second with 32 and 43 ms at the median and
-  239 to 245 MB in the BAR. Built on the fetched macOS arm64 archive, the game gave the frames of its D1 reference byte
-  for byte and played the first scene of a route.
+- gpu_smoke passes every check on Metal from the fetched macOS arm64 archive without validation, with Metal's API
+  validation and with its API and shader validation. On Vulkan it passes every check on an RTX 4060 Ti with NVIDIA's
+  driver 610 under a headless GNOME Shell from the fetched Linux x64 archive, with and without the Khronos validation
+  layer. The layer came from Ubuntu's `vulkan-validationlayers`, unpacked without an install. The loader's log showed
+  it loaded and it reported no error. The checks of 0043 and 0044 replay a draw with a uniform block, with a uniform
+  block and a storage buffer of the frame table and from the records of the backend. They compare two records, refuse
+  a replay whose table lacks a place and append a replay to the list that the pass records. The checks of
+  prismarine9, prismarine7, prismarine5 and prismarine1 pass as before.
+- A game on prismarine built on the fetched macOS arm64 archive gave the frames, events and audio of its D1 reference
+  byte for byte. It played the first scene of a route with 69 draws a frame sent again at the median. Built on the
+  fetched Linux x64 archive, its D1 frames on the RTX were byte for byte the same with kept draws on, with kept draws
+  off, under the validation layer and on the engine library of prismarine9. The layer reported no error there. In the
+  first scene of the route the logs counted about 16,500 draws sent again in 240 frames and no record that differed.
 - The impellerc of prismarine7 and the one of prismarine6 built the same bundles from the programs of a game on
   prismarine, 4,044 shaders for Metal and Vulkan in 414 bundles. Every bundle without an unread block is
   byte-identical. The two bundles with an unread block differ only in the mark of that block, and their code and
   reflection are identical.
-- The Windows archives are built in a VM, fetched there and gpu_smoke builds on them. The VM has no Vulkan device and no
-  arm64 CPU. gpu_smoke ran on no Windows machine for this release. The `flutter_windows.dll` of each of the four
-  Windows archives has the export of 0042. On release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE
-  on an Intel UHD 620.
+- The Windows archives are built in a VM and fetched there. gpu_smoke did not build in the VM, where its Dart packages
+  did not resolve, as for prismarine9. The VM has no Vulkan device and no arm64 CPU. gpu_smoke ran on no Windows
+  machine for this release. The `flutter_windows.dll` of each of the four Windows archives has the export of 0043. On
+  release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD 620.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
   under Rosetta passed the checks of prismarine5 and every check but the gaps of the worker group, whose worst gap is
