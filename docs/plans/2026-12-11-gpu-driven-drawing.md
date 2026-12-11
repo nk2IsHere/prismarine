@@ -44,4 +44,5 @@ its checks and lands alone. No step needs an engine release.
 2. A clone of the game folder with one episode's programs cooked again (`mcsm game copy`, `mcsm cook --programs`,
    `mcsm game take` into the clone): the probe's buckets a run, captures of the cliffs and Fred Town against the live
    slices, the check mode, the validation layer and A/B on both machines.
-3. The live reslice of S2's programs, made by the owner's coordinator.
+3. Not taken: record ms level or longer and a longer GPU time at the 90th percentile at Fred Town on the RTX. No
+   reslice is needed.

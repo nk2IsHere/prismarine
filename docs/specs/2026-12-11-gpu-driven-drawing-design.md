@@ -97,11 +97,12 @@ rows of their own that the layout lists, with their offsets in the instance row.
 
 ### Tables for S2
 
-S2's pulled programs read their material inputs from the table as S1's do: mesh_clustered's standard surface,
+S2's pulled programs can read their material inputs from the table as S1's do: mesh_clustered's standard surface,
 `depth/gbuffer`'s alpha test and the library forms that the cook writes for custom surfaces. A slice's library forms
-change only when its programs are cooked again. A slice whose forms were cooked before binds its arrays as before. The
-runner picks the table by the program's own textures. The lightmaps and Enlighten maps of S2's draws also split its
-buckets. They are textures of the draw and not material inputs. They are not in the table.
+change only when its programs are cooked again. It was measured on a clone of the game folder with one episode's
+programs cooked again. It cut the buckets of S2's main pass by a third, left the record ms where they were and made the
+GPU's time at the 90th percentile longer in some rounds. It is not taken. The lightmaps and Enlighten maps of S2's draws
+also split its buckets. They are textures of the draw and not material inputs.
 
 ## Not in scope
 
@@ -165,21 +166,22 @@ validation layer reported nothing over the fair and the montage with kept draws 
 over the montage and `VUID-vkCmdBindVertexBuffers-bindingCount-arraylength` 10 times as the fair starts, as it does for
 main. The evidence is in mcsm's `data/evidence/gpud/`.
 
-Steps 3 and 4 against the step before, with kept draws on. The M2 Pro ran on the engine of the prismarine10
-release built in the engine tree, the RTX on a build of patches 0043 and 0044.
+Steps 3 and 4 against the step before, with kept draws on, on release prismarine10. The M2 Pro ran its engine
+binary, byte for byte the release's, the RTX the release's Linux archive.
 
 | Window | Buckets a run | M2 Pro before | M2 Pro after | RTX before | RTX after |
 |---|---|---|---|---|---|
-| Step 3, S1's fair | 121 to 102 | 2.1/3.0, 2.4/5.3 | 2.0/4.1, 2.3/4.0 | 4.0/6.8, 3.1/6.8, 3.0/7.0 | 3.2/6.0, 3.8/7.0, 3.8/6.9 |
-| Step 3, S1's chasm | 209 to 146 | 1.9/4.0, 1.8/3.9 | 1.9/3.8, 2.0/4.2 | 3.4/5.3, 3.8/6.0, 3.6/5.9 | 3.3/5.1, 3.3/4.9, 3.5/5.3 |
-| Step 4, S2's cliffs, main pass | 85 to 95, to 60 | 4.5/6.2, 4.4/5.7 | 4.4/5.9, 4.5/6.1 | 7.0/10.3, 6.7/9.9 | 7.0/10.6, 6.8/10.5 |
-| Step 4, S2's Fred Town, main pass | 73 to 123, to 55 | 3.2/8.0, 2.9/5.1 | 2.8/5.1, 3.8/4.9 | 4.7/7.7, 5.5/7.6 | 5.2/7.7, 4.7/7.1 |
+| Step 3, S1's fair | 121 to 102 | 2.1/3.0, 2.4/5.3, 2.8/6.6 | 2.0/4.1, 2.3/4.0, 2.0/3.0 | 4.0/7.8, 4.0/7.0 | 4.0/7.4, 3.7/6.9 |
+| Step 3, S1's chasm | 209 to 146 | 1.9/4.0, 1.8/3.9, 2.4/4.6 | 1.9/3.8, 2.0/4.2, 2.6/4.1 | 3.6/6.0, 3.6/5.6 | 3.3/5.0, 3.3/5.2 |
+| Step 4, S2's cliffs | main pass 85 to 95, to 60 | 4.5/6.2, 4.4/5.7, 5.1/7.8 | 4.4/5.9, 4.5/6.1, 5.8/9.0 | 7.0/9.9 | 7.1/10.4 |
+| Step 4, S2's Fred Town | main pass 73 to 123, to 55 | 3.2/8.0, 2.9/5.1, 3.9/6.9 | 2.8/5.1, 3.8/4.9, 4.6/7.1 | 5.4/8.4, 5.5/8.2 | 5.4/8.7, 5.9/9.4 |
 
-Step 3 made 120 records a run at the fair against 135 and 139 at the chasm against 186. Its record ms are lower at the
-chasm on the RTX in all three rounds and within the noise elsewhere. Step 4 is within the noise on both machines. S2
-records 1,000 to 2,200 draws a run outside its pulled passes. Its 30 to 60 fewer buckets do not show in its record ms.
-The check mode found no record that differs with either step. The captures are those of the step before byte for byte on
-both machines and D1 is the reference. The validation layer reports over the cliffs and Fred Town the same
+Step 3 made 120 records a run at the fair against 135 and 139 at the chasm against 186. Its record ms fall at the
+fair on the M2 Pro and at the chasm on the RTX and stay level elsewhere. Step 4's record ms are level or longer, and
+the GPU's own time of Fred Town at the 90th percentile went from 7.0 and 8.4 ms to 9.5 and 10.3 ms on the RTX. S2
+records 1,000 to 2,200 draws a run outside its pulled passes. Its 30 to 60 fewer buckets do not show in its record
+ms. The check mode found no record that differs with either step. The captures are those of the step before byte for
+byte on both machines and D1 is the reference. The validation layer reports over the cliffs and Fred Town the same
 `VUID-vkCmdDrawIndexed-format-07753` and `VUID-VkImageMemoryBarrier-oldLayout-01197` with step 4 as without it.
 
 ## Steps
@@ -191,4 +193,4 @@ Each step is a commit series that lands alone, with its checks and A/B figures.
    treehouse on the M2 Pro and the RTX, the validation layer over a window, A/B of record ms and frames a second at the
    fair and the chasm on both machines.
 3. S1's caster and occlusion programs read their depth members from the material rows, in mcsm.
-4. Tables for S2's programs in mcsm, with the library forms cooked again in a reslice of S2's slices.
+4. Tables for S2's programs: measured and not taken.
