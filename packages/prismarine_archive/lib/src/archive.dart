@@ -438,6 +438,11 @@ final class OwnedBytes {
   final Uint8List bytes;
   Pointer<Uint8> _p;
 
+  /// The address of the native memory of [bytes] for another isolate of the
+  /// process, which reads it only before [free]. 0 for bytes of the Dart heap
+  /// and after [free].
+  int get address => _p.address;
+
   /// Frees the native memory of [bytes]. A second call does nothing.
   void free() {
     final p = _p;

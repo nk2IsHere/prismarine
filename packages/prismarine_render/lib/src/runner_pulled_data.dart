@@ -387,36 +387,82 @@ class _CookedSceneGpu {
   _PoolGpu pool(int i) => _pools[i] ?? (_pools[i] = _makePool(i));
 
   /// Makes the pool [i] with its file read on the I/O thread
-  /// ([Pulled.readAhead]).
+  /// ([Pulled.readAhead]). A compressed pool is inflated by the archive
+  /// library on one of its threads into native memory, then compacted on a
+  /// worker from that memory. The native bytes are freed once the pool is on
+  /// the GPU.
   Future<void> poolAhead(int i) async {
     if (_pools.containsKey(i)) return;
     final path = scene.pools[i].file;
     final vertexCount = scene.pools[i].vertexCount;
     final batches = _batchesOf(i);
-    // A compressed pool is read, inflated and compacted on a worker, its
-    // parts handed back without a copy: a large pool takes most of a second.
-    final ({PoolParts parts, Map<int, int> bases}) c;
-    if (path.endsWith('.gz')) {
-      final read = files.reader(path);
-      c = await Isolate.run(
-        () => compactPoolParts(
-          cookedPoolParts(_inflated(read())),
-          vertexCount,
-          batches,
-        ),
-      );
-    } else {
+    if (!path.endsWith('.gz')) {
       final bytes = await files.readAsync(path);
-      c = compactPoolParts(cookedPoolParts(bytes), vertexCount, batches);
+      _pools[i] ??= _poolOf(
+        compactPoolParts(cookedPoolParts(bytes), vertexCount, batches),
+      );
+      return;
     }
-    _pools[i] ??= _poolOf(c);
+    final glb = await gunzipOwnedAsync(await files.readAsync(path));
+    try {
+      if (_pools.containsKey(i)) return;
+      final at = glb.address, n = glb.bytes.length;
+      // A large pool takes tens of milliseconds to compact.
+      final c = await Isolate.run(
+        () => _compactAt(at, n, vertexCount, batches),
+      );
+      _pools[i] ??= _poolOf(_partsOver(glb.bytes, c));
+    } finally {
+      glb.free();
+    }
   }
 
-  /// The GLB of a pool file read whole: a `.glb.gz` inflated.
-  static Uint8List _inflated(Uint8List gz) => switch (gzip.decode(gz)) {
-    final Uint8List b => b,
-    final b => Uint8List.fromList(b),
-  };
+  /// Compacts the pool GLB of [length] bytes in native memory at [address],
+  /// which the caller holds until this returns. Gives the parts that stay in
+  /// the GLB as byte ranges of it and a compacted stream as a list of its
+  /// own.
+  static _CompactAt _compactAt(
+    int address,
+    int length,
+    int vertexCount,
+    Int64List batches,
+  ) {
+    final glb = Pointer<Uint8>.fromAddress(address).asTypedList(length);
+    final parts = cookedPoolParts(glb);
+    final c = compactPoolParts(parts, vertexCount, batches);
+    final compacted = !identical(c.parts, parts);
+    (int, int) range(Uint8List b) => (b.offsetInBytes, b.length);
+    return (
+      indices: range(c.parts.indices),
+      streams: {
+        for (final MapEntry(:key, :value) in c.parts.streams.entries)
+          key: compacted ? value : range(value),
+      },
+      bases: c.bases,
+    );
+  }
+
+  /// The parts of [c] over the pool GLB [glb] that it was compacted from.
+  static ({PoolParts parts, Map<int, int> bases}) _partsOver(
+    Uint8List glb,
+    _CompactAt c,
+  ) {
+    Uint8List part(Object p) => switch (p) {
+      (final int at, final int n) => Uint8List.sublistView(glb, at, at + n),
+      final Uint8List b => b,
+      _ => throw StateError('a pool part is a byte range or bytes'),
+    };
+    return (
+      parts: (
+        indices: part(c.indices),
+        streams: {
+          for (final MapEntry(:key, :value) in c.streams.entries)
+            key: part(value),
+        },
+      ),
+      bases: c.bases,
+    );
+  }
 
   // alloc-cold: a pool's first use.
   /// The first index, index count and base vertex of each batch of pool
@@ -436,16 +482,28 @@ class _CookedSceneGpu {
   // alloc-cold: a pool's first use.
   _PoolGpu _makePool(int i) {
     final path = scene.pools[i].file;
-    final bytes = path.endsWith('.gz')
-        ? _inflated(files.read(path))
-        : files.read(path);
-    return _poolOf(
-      compactPoolParts(
-        cookedPoolParts(bytes),
-        scene.pools[i].vertexCount,
-        _batchesOf(i),
-      ),
-    );
+    final vertexCount = scene.pools[i].vertexCount;
+    if (!path.endsWith('.gz')) {
+      return _poolOf(
+        compactPoolParts(
+          cookedPoolParts(files.read(path)),
+          vertexCount,
+          _batchesOf(i),
+        ),
+      );
+    }
+    final glb = gunzipOwned(files.read(path));
+    try {
+      return _poolOf(
+        compactPoolParts(
+          cookedPoolParts(glb.bytes),
+          vertexCount,
+          _batchesOf(i),
+        ),
+      );
+    } finally {
+      glb.free();
+    }
   }
 
   // alloc-cold: a pool's first use.
@@ -466,6 +524,14 @@ class _CookedSceneGpu {
     }, c.bases);
   }
 }
+
+/// A pool compacted on a worker: each part a byte range of the pool's GLB,
+/// `(offset, length)`, or a compacted stream's own bytes.
+typedef _CompactAt = ({
+  Object indices,
+  Map<String, Object> streams,
+  Map<int, int> bases,
+});
 
 class _PoolGpu {
   _PoolGpu(this.indices, this.streams, this._bases);
