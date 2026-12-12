@@ -58,7 +58,9 @@ ends. A list that goes to another isolate is copied first.
 
 `gunzipOwned` inflates a gzip file into native memory that you free with `OwnedBytes.free` once you are done with the
 bytes, such as a pool of a cooked scene after its upload to the GPU. `gunzipOwnedAsync` does the same on a thread of
-the library's pool while the isolate goes on. Its bytes stay on that isolate. Both inflate through the `flate2`
+the library's pool while the isolate goes on. Its bytes stay on that isolate. `OwnedBytes.address` gives their native
+address to a worker isolate of the process, which reads them through a pointer of its own before the owner frees
+them. The runner compacts a cooked pool on a worker in this way. Both inflate through the `flate2`
 and `zlib-rs` crates that the `zip` crate builds with. The decoder checks each member's CRC and size. A one-member file
 inflates straight into a buffer of the size that its last four bytes give. A file of several members or of 4 GB or
 more inflates through a growing buffer and is copied once. The bytes are those of Dart's `gzip.decode`.
