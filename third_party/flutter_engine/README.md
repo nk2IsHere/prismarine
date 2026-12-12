@@ -539,6 +539,16 @@ first release with the patch.
   and draws at 2664 x 1638 and 2560 x 1440 before 3840 x 2160, and the three earlier sizes held 113 MB of device memory.
   A free image that no frame took in the next eight releases now goes. The patch touches only `mcsm_vulkan_device.cc`
   and its header.
+- `0049-embedder-root-sample-count.patch` (not in a release yet) makes the MSAA sample count of the root layer an
+  app's choice. The Metal and Vulkan backing stores of the embedder rendered the layer at 4x. On a GPU without
+  lazily allocated memory, such as an NVIDIA GPU, its colour and depth-stencil take about 255 MB at 3840 x 2160.
+  `InternalFlutterGpu_PrismarineRootSampleCount` takes 1, 2, 4 or 8 and returns the count in effect, the highest count
+  of the device up to the requested one. `InternalFlutterGpu_PrismarineRootSampleCounts` gives the counts of the
+  device as a mask, from `supportsTextureSampleCount` on Metal and from the sample counts that colour, depth and
+  stencil attachments all have on Vulkan. At 1 the layer renders into the embedder's texture or image without a
+  resolve. A cached backing store of another count is not taken again and the next frame draws at the new count.
+  `SampleCount` gains `kCount8`. The depth-stencil that `RenderTarget` makes for an MSAA target takes the count of
+  its colour.
 
 ## Checks of the current release
 

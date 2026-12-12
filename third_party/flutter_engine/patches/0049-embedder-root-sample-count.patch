@@ -1,0 +1,472 @@
+From 14a383b52dcd06e49f9372aa3c92fd28a59d08f5 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Sat, 12 Dec 2026 19:49:27 +0100
+Subject: [PATCH] impeller, embedder, flutter_gpu (prismarine): the root
+ layer's sample count
+
+The Metal and Vulkan backing stores of the embedder rendered the root layer
+at 4x MSAA. On a device without lazily allocated memory, such as an NVIDIA
+GPU, the 4x colour and depth-stencil of a 3840 x 2160 view take about 255 MB
+of device memory.
+
+InternalFlutterGpu_PrismarineRootSampleCount sets the count of the root
+layer's backing stores to 1, 2, 4 or 8, 4 by default. At 1 the layer renders
+into the embedder's texture or image itself, without a resolve. The count in
+effect is the highest count of the device up to the requested one.
+InternalFlutterGpu_PrismarineRootSampleCounts gives the counts of the device
+as a mask: the Metal context takes the counts of supportsTextureSampleCount
+and the Vulkan context the counts that colour, depth and stencil attachments
+all have. A cached render target of another count is not taken again. It
+goes after the next frame is presented and the new count applies from that
+frame.
+
+SampleCount gains kCount8. A depth-stencil that RenderTarget makes for an
+MSAA target takes the count of the target's colour, which was 4 always.
+---
+ engine/src/flutter/impeller/core/formats.cc   | 30 ++++++
+ engine/src/flutter/impeller/core/formats.h    | 20 ++++
+ .../renderer/backend/metal/context_mtl.mm     |  9 ++
+ .../renderer/backend/vulkan/context_vk.cc     | 10 ++
+ .../renderer/backend/vulkan/formats_vk.h      |  4 +
+ .../impeller/renderer/render_target.cc        |  6 +-
+ engine/src/flutter/lib/gpu/context.cc         | 20 ++++
+ engine/src/flutter/lib/gpu/context.h          | 13 +++
+ .../shell/platform/embedder/embedder.cc       | 98 +++++++++++--------
+ .../embedder/embedder_render_target.h         |  5 +
+ .../embedder/embedder_render_target_cache.cc  | 13 +++
+ .../embedder_render_target_impeller.h         |  5 +
+ 12 files changed, 192 insertions(+), 41 deletions(-)
+
+diff --git a/engine/src/flutter/impeller/core/formats.cc b/engine/src/flutter/impeller/core/formats.cc
+index 409fbe7be81..175c8d24e2e 100644
+--- a/engine/src/flutter/impeller/core/formats.cc
++++ b/engine/src/flutter/impeller/core/formats.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "impeller/core/formats.h"
+ 
++#include <atomic>
+ #include <format>
+ #include <sstream>
+ 
+@@ -12,6 +13,35 @@
+ 
+ namespace impeller {
+ 
++namespace {
++std::atomic<uint32_t> g_prismarine_root_samples{4};
++std::atomic<uint32_t> g_prismarine_device_samples{1 | 4};
++}  // namespace
++
++SampleCount PrismarineRootSampleCount() {
++  const uint32_t device = g_prismarine_device_samples.load();
++  for (uint32_t count = g_prismarine_root_samples.load(); count > 1;
++       count >>= 1) {
++    if (device & count) {
++      return static_cast<SampleCount>(count);
++    }
++  }
++  return SampleCount::kCount1;
++}
++
++SampleCount PrismarineSetRootSampleCount(SampleCount count) {
++  g_prismarine_root_samples.store(static_cast<uint32_t>(count));
++  return PrismarineRootSampleCount();
++}
++
++void PrismarineSetDeviceSampleCounts(uint32_t counts) {
++  g_prismarine_device_samples.store(counts | 1);
++}
++
++uint32_t PrismarineDeviceSampleCounts() {
++  return g_prismarine_device_samples.load();
++}
++
+ constexpr bool StoreActionNeedsResolveTexture(StoreAction action) {
+   switch (action) {
+     case StoreAction::kDontCare:
+diff --git a/engine/src/flutter/impeller/core/formats.h b/engine/src/flutter/impeller/core/formats.h
+index 9fad0f6bbbc..fe23c606c13 100644
+--- a/engine/src/flutter/impeller/core/formats.h
++++ b/engine/src/flutter/impeller/core/formats.h
+@@ -682,8 +682,28 @@ enum class SampleCount : uint8_t {
+   // mcsm: S2's shadow depth targets are 2x MSAA, read per sample later.
+   kCount2 = 2,
+   kCount4 = 4,
++  // prismarine: the root layer's backing stores at 8x where the device has it.
++  kCount8 = 8,
+ };
+ 
++/// prismarine: the sample count of the embedder's backing stores of the root
++/// layer on Metal and Vulkan. Returns the highest count of the device up to
++/// the count that the app requested, which is 4 by default.
++SampleCount PrismarineRootSampleCount();
++
++/// prismarine: requests [count] for the root layer's backing stores. A
++/// backing store of another count is made again for the next frame. Returns
++/// the count in effect.
++SampleCount PrismarineSetRootSampleCount(SampleCount count);
++
++/// prismarine: the sample counts of the device's render targets as a mask of
++/// the counts. The backend's context sets it once. Before that the mask has
++/// 1 and 4.
++void PrismarineSetDeviceSampleCounts(uint32_t counts);
++
++/// prismarine: the mask of PrismarineSetDeviceSampleCounts.
++uint32_t PrismarineDeviceSampleCounts();
++
+ enum class TextureUsage {
+   kUnknown = 0,
+   kShaderRead = 1 << 0,
+diff --git a/engine/src/flutter/impeller/renderer/backend/metal/context_mtl.mm b/engine/src/flutter/impeller/renderer/backend/metal/context_mtl.mm
+index ee6fbb625e3..856ab595d77 100644
+--- a/engine/src/flutter/impeller/renderer/backend/metal/context_mtl.mm
++++ b/engine/src/flutter/impeller/renderer/backend/metal/context_mtl.mm
+@@ -177,6 +177,15 @@ static bool DeviceSupportsTextureCompressionAstcHdr(id<MTLDevice> device) {
+       InferMetalCapabilities(device_, pixel_format_override.has_value()
+                                           ? pixel_format_override.value()
+                                           : PixelFormat::kB8G8R8A8UNormInt);
++  // prismarine: the counts of the device's render targets, for the root
++  // layer's backing stores (PrismarineRootSampleCount).
++  uint32_t sample_counts = 0;
++  for (uint32_t count : {1u, 2u, 4u, 8u}) {
++    if ([device_ supportsTextureSampleCount:count]) {
++      sample_counts |= count;
++    }
++  }
++  PrismarineSetDeviceSampleCounts(sample_counts);
+   command_queue_ip_ = std::make_shared<CommandQueue>();
+ #ifdef IMPELLER_DEBUG
+   gpu_tracer_ = std::make_shared<GPUTracerMTL>();
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc
+index a8b7ede4380..1553dd9f123 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/context_vk.cc
+@@ -367,6 +367,16 @@ void ContextVK::Setup(Settings settings) {
+     return;
+   }
+ 
++  // prismarine: the counts that a colour, depth and stencil attachment all
++  // have, for the root layer's backing stores (PrismarineRootSampleCount).
++  {
++    const auto limits = device_holder->physical_device.getProperties().limits;
++    PrismarineSetDeviceSampleCounts(
++        static_cast<uint32_t>(limits.framebufferColorSampleCounts &
++                              limits.framebufferDepthSampleCounts &
++                              limits.framebufferStencilSampleCounts));
++  }
++
+   //----------------------------------------------------------------------------
+   /// Create the allocator.
+   ///
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/formats_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/formats_vk.h
+index c5da3a357ee..0f7580977f8 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/formats_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/formats_vk.h
+@@ -40,6 +40,8 @@ constexpr vk::SampleCountFlagBits ToVKSampleCountFlagBits(SampleCount count) {
+       return vk::SampleCountFlagBits::e1;
+     case SampleCount::kCount4:
+       return vk::SampleCountFlagBits::e4;
++    case SampleCount::kCount8:
++      return vk::SampleCountFlagBits::e8;
+   }
+   FML_UNREACHABLE();
+ }
+@@ -426,6 +428,8 @@ constexpr vk::SampleCountFlagBits ToVKSampleCount(SampleCount sample_count) {
+       return vk::SampleCountFlagBits::e1;
+     case SampleCount::kCount4:
+       return vk::SampleCountFlagBits::e4;
++    case SampleCount::kCount8:
++      return vk::SampleCountFlagBits::e8;
+   }
+ 
+   FML_UNREACHABLE();
+diff --git a/engine/src/flutter/impeller/renderer/render_target.cc b/engine/src/flutter/impeller/renderer/render_target.cc
+index 20fafc30ab9..fce0466c460 100644
+--- a/engine/src/flutter/impeller/renderer/render_target.cc
++++ b/engine/src/flutter/impeller/renderer/render_target.cc
+@@ -531,7 +531,11 @@ void RenderTarget::SetupDepthStencilAttachments(
+         stencil_attachment_config.storage_mode;
+     if (msaa) {
+       depth_stencil_texture_desc.type = TextureType::kTexture2DMultisample;
+-      depth_stencil_texture_desc.sample_count = SampleCount::kCount4;
++      // prismarine: the colour's count, which the root layer's backing
++      // stores set (PrismarineRootSampleCount).
++      depth_stencil_texture_desc.sample_count =
++          GetSampleCount() == SampleCount::kCount1 ? SampleCount::kCount4
++                                                   : GetSampleCount();
+     }
+     depth_stencil_texture_desc.format =
+         context.GetCapabilities()->GetDefaultDepthStencilFormat();
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index 46b88102d13..168c8ecc65e 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -464,3 +464,23 @@ int64_t InternalFlutterGpu_PrismarineEvacuate(int64_t max_bytes,
+                                               int64_t max_live_percent) {
+   return Dart_PrismarineEvacuate(max_bytes, max_live_percent, nullptr);
+ }
++
++int64_t InternalFlutterGpu_PrismarineRootSampleCount(int64_t count) {
++  switch (count) {
++    case 0:
++      return static_cast<int64_t>(impeller::PrismarineRootSampleCount());
++    case 1:
++    case 2:
++    case 4:
++    case 8:
++      return static_cast<int64_t>(impeller::PrismarineSetRootSampleCount(
++          static_cast<impeller::SampleCount>(count)));
++    default:
++      return -1;
++  }
++}
++
++int64_t InternalFlutterGpu_PrismarineRootSampleCounts() {
++  return static_cast<int64_t>(impeller::PrismarineDeviceSampleCounts() &
++                              (1 | 2 | 4 | 8));
++}
+diff --git a/engine/src/flutter/lib/gpu/context.h b/engine/src/flutter/lib/gpu/context.h
+index ccc1b750c55..04925e6ce65 100644
+--- a/engine/src/flutter/lib/gpu/context.h
++++ b/engine/src/flutter/lib/gpu/context.h
+@@ -181,6 +181,19 @@ FLUTTER_GPU_EXPORT
+ extern int64_t InternalFlutterGpu_PrismarineEvacuate(int64_t max_bytes,
+                                                      int64_t max_live_percent);
+ 
++/// prismarine: requests [count] samples, 1, 2, 4 or 8, for the root layer's
++/// backing stores of the embedder on Metal and Vulkan. The next frame makes
++/// its backing store again at that count. A count of 0 changes nothing.
++/// Returns the count in effect, the highest count of the device up to the
++/// requested one, or -1 for a count that is not 0, 1, 2, 4 or 8. Leaf.
++FLUTTER_GPU_EXPORT
++extern int64_t InternalFlutterGpu_PrismarineRootSampleCount(int64_t count);
++
++/// prismarine: the sample counts that the device has for the root layer, a
++/// mask of the counts 1, 2, 4 and 8. Leaf.
++FLUTTER_GPU_EXPORT
++extern int64_t InternalFlutterGpu_PrismarineRootSampleCounts();
++
+ }  // extern "C"
+ 
+ #endif  // FLUTTER_LIB_GPU_CONTEXT_H_
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder.cc b/engine/src/flutter/shell/platform/embedder/embedder.cc
+index fab137f8809..2102641c97d 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder.cc
++++ b/engine/src/flutter/shell/platform/embedder/embedder.cc
+@@ -1286,37 +1286,46 @@ MakeRenderTargetFromBackingStoreImpeller(
+ 
+   resolve_tex->SetLabel("ImpellerBackingStoreResolve");
+ 
+-  impeller::TextureDescriptor msaa_tex_desc;
+-  msaa_tex_desc.storage_mode = impeller::StorageMode::kDeviceTransient;
+-  msaa_tex_desc.type = impeller::TextureType::kTexture2DMultisample;
+-  msaa_tex_desc.sample_count = impeller::SampleCount::kCount4;
+-  msaa_tex_desc.format = resolve_tex->GetTextureDescriptor().format;
+-  msaa_tex_desc.size = size;
+-  msaa_tex_desc.usage = impeller::TextureUsage::kRenderTarget;
+-
+-  auto msaa_tex =
+-      aiks_context->GetContext()->GetResourceAllocator()->CreateTexture(
+-          msaa_tex_desc);
+-  if (!msaa_tex) {
+-    FML_LOG(ERROR) << "Could not allocate MSAA color texture.";
+-    return nullptr;
+-  }
+-  msaa_tex->SetLabel("ImpellerBackingStoreColorMSAA");
+-
++  // prismarine: the layer renders at the app's root sample count, into the
++  // embedder's texture itself at 1.
++  const auto samples = impeller::PrismarineRootSampleCount();
+   impeller::ColorAttachment color0;
+-  color0.texture = msaa_tex;
+   color0.clear_color = impeller::Color::DarkSlateGray();
+   color0.load_action = impeller::LoadAction::kClear;
+-  color0.store_action = impeller::StoreAction::kMultisampleResolve;
+-  color0.resolve_texture = resolve_tex;
++  if (samples == impeller::SampleCount::kCount1) {
++    color0.texture = resolve_tex;
++    color0.store_action = impeller::StoreAction::kStore;
++  } else {
++    impeller::TextureDescriptor msaa_tex_desc;
++    msaa_tex_desc.storage_mode = impeller::StorageMode::kDeviceTransient;
++    msaa_tex_desc.type = impeller::TextureType::kTexture2DMultisample;
++    msaa_tex_desc.sample_count = samples;
++    msaa_tex_desc.format = resolve_tex->GetTextureDescriptor().format;
++    msaa_tex_desc.size = size;
++    msaa_tex_desc.usage = impeller::TextureUsage::kRenderTarget;
++
++    auto msaa_tex =
++        aiks_context->GetContext()->GetResourceAllocator()->CreateTexture(
++            msaa_tex_desc);
++    if (!msaa_tex) {
++      FML_LOG(ERROR) << "Could not allocate MSAA color texture.";
++      return nullptr;
++    }
++    msaa_tex->SetLabel("ImpellerBackingStoreColorMSAA");
++    color0.texture = msaa_tex;
++    color0.store_action = impeller::StoreAction::kMultisampleResolve;
++    color0.resolve_texture = resolve_tex;
++  }
+ 
+   impeller::RenderTarget render_target_desc;
+   render_target_desc.SetColorAttachment(color0, 0u);
+ 
+-  return std::make_unique<flutter::EmbedderRenderTargetImpeller>(
++  auto target = std::make_unique<flutter::EmbedderRenderTargetImpeller>(
+       backing_store, aiks_context,
+       std::make_unique<impeller::RenderTarget>(std::move(render_target_desc)),
+       on_release, fml::closure());
++  target->SetPrismarineRootSamples(static_cast<int>(samples));
++  return target;
+ #else
+   return nullptr;
+ #endif
+@@ -1361,7 +1370,7 @@ class EmbedderTextureSourceVK final : public impeller::TextureSourceVK {
+ #endif  // SHELL_ENABLE_VULKAN && IMPELLER_SUPPORTS_RENDERING
+ 
+ // mcsm8: a Vulkan backing store for Impeller (upstream: "Unimplemented").
+-// The layer renders into a 4x MSAA transient resolved into the embedder's
++// The layer renders into an MSAA transient resolved into the embedder's
+ // image, as the Metal backing store does. After the layer is rendered the
+ // image is moved to VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL on the engine's
+ // queue. Unlike Skia's path there is no host sync: the embedder's own work
+@@ -1430,26 +1439,33 @@ MakeRenderTargetFromBackingStoreImpeller(
+   resolve_tex->SetLabel("ImpellerBackingStoreResolve");
+   context->UpdateOffscreenLayerPixelFormat(format.value());
+ 
+-  impeller::TextureDescriptor msaa_desc;
+-  msaa_desc.storage_mode = impeller::StorageMode::kDeviceTransient;
+-  msaa_desc.type = impeller::TextureType::kTexture2DMultisample;
+-  msaa_desc.sample_count = impeller::SampleCount::kCount4;
+-  msaa_desc.format = format.value();
+-  msaa_desc.size = size;
+-  msaa_desc.usage = impeller::TextureUsage::kRenderTarget;
+-  auto msaa_tex = context->GetResourceAllocator()->CreateTexture(msaa_desc);
+-  if (!msaa_tex) {
+-    FML_LOG(ERROR) << "Could not allocate MSAA color texture.";
+-    return nullptr;
+-  }
+-  msaa_tex->SetLabel("ImpellerBackingStoreColorMSAA");
+-
++  // prismarine: the layer renders at the app's root sample count, into the
++  // embedder's image itself at 1.
++  const auto samples = impeller::PrismarineRootSampleCount();
+   impeller::ColorAttachment color0;
+-  color0.texture = msaa_tex;
+   color0.clear_color = impeller::Color::DarkSlateGray();
+   color0.load_action = impeller::LoadAction::kClear;
+-  color0.store_action = impeller::StoreAction::kMultisampleResolve;
+-  color0.resolve_texture = resolve_tex;
++  if (samples == impeller::SampleCount::kCount1) {
++    color0.texture = resolve_tex;
++    color0.store_action = impeller::StoreAction::kStore;
++  } else {
++    impeller::TextureDescriptor msaa_desc;
++    msaa_desc.storage_mode = impeller::StorageMode::kDeviceTransient;
++    msaa_desc.type = impeller::TextureType::kTexture2DMultisample;
++    msaa_desc.sample_count = samples;
++    msaa_desc.format = format.value();
++    msaa_desc.size = size;
++    msaa_desc.usage = impeller::TextureUsage::kRenderTarget;
++    auto msaa_tex = context->GetResourceAllocator()->CreateTexture(msaa_desc);
++    if (!msaa_tex) {
++      FML_LOG(ERROR) << "Could not allocate MSAA color texture.";
++      return nullptr;
++    }
++    msaa_tex->SetLabel("ImpellerBackingStoreColorMSAA");
++    color0.texture = msaa_tex;
++    color0.store_action = impeller::StoreAction::kMultisampleResolve;
++    color0.resolve_texture = resolve_tex;
++  }
+ 
+   impeller::RenderTarget render_target_desc;
+   render_target_desc.SetColorAttachment(color0, 0u);
+@@ -1459,13 +1475,15 @@ MakeRenderTargetFromBackingStoreImpeller(
+   // would allocate per frame leaves the cached framebuffer pointing at a
+   // destroyed view.
+   render_target_desc.SetupDepthStencilAttachments(
+-      *context, *context->GetResourceAllocator(), size, /*msaa=*/true,
++      *context, *context->GetResourceAllocator(), size,
++      /*msaa=*/samples != impeller::SampleCount::kCount1,
+       "ImpellerBackingStore");
+ 
+   auto target = std::make_unique<flutter::EmbedderRenderTargetImpeller>(
+       backing_store, aiks_context,
+       std::make_unique<impeller::RenderTarget>(std::move(render_target_desc)),
+       on_release, fml::closure());
++  target->SetPrismarineRootSamples(static_cast<int>(samples));
+   std::weak_ptr<impeller::Context> weak_context = context;
+   target->SetDidRenderCallback([weak_context, resolve_tex]() {
+     auto strong = weak_context.lock();
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder_render_target.h b/engine/src/flutter/shell/platform/embedder/embedder_render_target.h
+index 7461eb66a9e..250e3fea752 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder_render_target.h
++++ b/engine/src/flutter/shell/platform/embedder/embedder_render_target.h
+@@ -83,6 +83,11 @@ class EmbedderRenderTarget {
+   /// mcsm8: called after Impeller rendered a layer into this target.
+   virtual void DidRenderImpeller() const {}
+ 
++  //----------------------------------------------------------------------------
++  /// prismarine: the root sample count that this target was made with, or 0
++  /// for a target that does not follow it.
++  virtual int GetPrismarineRootSamples() const { return 0; }
++
+   //----------------------------------------------------------------------------
+   /// @brief      The embedder backing store descriptor. This is the descriptor
+   ///             that was given to the engine by the embedder. This descriptor
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.cc b/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.cc
+index ac0da63959c..68d192ab015 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.cc
++++ b/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.cc
+@@ -4,6 +4,10 @@
+ 
+ #include "flutter/shell/platform/embedder/embedder_render_target_cache.h"
+ 
++#if defined(IMPELLER_SUPPORTS_RENDERING)
++#include "impeller/core/formats.h"  // nogncheck
++#endif
++
+ namespace flutter {
+ 
+ EmbedderRenderTargetCache::EmbedderRenderTargetCache() = default;
+@@ -17,6 +21,15 @@ EmbedderRenderTargetCache::GetRenderTarget(
+   if (compatible_target == cached_render_targets_.end()) {
+     return nullptr;
+   }
++#if defined(IMPELLER_SUPPORTS_RENDERING)
++  // prismarine: a target of another root sample count stays in the cache,
++  // which lets it go after the frame is presented.
++  const int samples = compatible_target->second->GetPrismarineRootSamples();
++  if (samples != 0 &&
++      samples != static_cast<int>(impeller::PrismarineRootSampleCount())) {
++    return nullptr;
++  }
++#endif
+   auto target = std::move(compatible_target->second);
+   cached_render_targets_.erase(compatible_target);
+   return target;
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder_render_target_impeller.h b/engine/src/flutter/shell/platform/embedder/embedder_render_target_impeller.h
+index 49c59e2c8b3..03ec0aa4f83 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder_render_target_impeller.h
++++ b/engine/src/flutter/shell/platform/embedder/embedder_render_target_impeller.h
+@@ -42,11 +42,16 @@ class EmbedderRenderTargetImpeller final : public EmbedderRenderTarget {
+     did_render_ = std::move(callback);
+   }
+ 
++  int GetPrismarineRootSamples() const override { return root_samples_; }
++
++  void SetPrismarineRootSamples(int samples) { root_samples_ = samples; }
++
+  private:
+   std::shared_ptr<impeller::AiksContext> aiks_context_;
+   std::unique_ptr<impeller::RenderTarget> impeller_target_;
+   fml::closure framebuffer_destruction_callback_;
+   fml::closure did_render_;
++  int root_samples_ = 0;
+ 
+   FML_DISALLOW_COPY_AND_ASSIGN(EmbedderRenderTargetImpeller);
+ };
+-- 
+2.54.0 (Apple Git-157)
+
