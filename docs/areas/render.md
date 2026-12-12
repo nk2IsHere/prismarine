@@ -57,6 +57,9 @@ that only dispatches bind gets none. A block that goes into the ring for one fra
 buffer of a role's bytes make a record that is not sent again. A new target, a change of the plan's buffers, a
 start-over of the block store, new role places and a released scene make every record stale. The runner lets go of an
 inline buffer that no run bound or sent again from a record for 8 runs. A record that binds such a buffer is made again.
+A target that a plan gives with another size or format, or that a release drops, lets go of its texture and its views
+at once (`Texture.prismarineRelease`): a texture's GPU memory has no external size, and a replaced target waited for a
+mark-sweep of the old space.
 The records of a pass that the plan retains for longer, such as a shadow map's mips that change only when its casters
 move, are then made again. On Vulkan the engine keeps a record of its own for each set of buffers that the places of a
 kept draw held, three for buffers that take turns over three frames. A replay with the same buffers binds the record's
