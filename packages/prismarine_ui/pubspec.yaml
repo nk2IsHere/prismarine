@@ -5,6 +5,8 @@ environment:
   sdk: ^3.10.0
 resolution: workspace
 dependencies:
+  prismarine_kept:
+    path: ../prismarine_kept
   prismarine_snap:
     path: ../prismarine_snap
 dev_dependencies:

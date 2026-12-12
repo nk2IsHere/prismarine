@@ -4,7 +4,6 @@
 /// with a route's frames.
 library;
 
-export 'src/ui_codec.dart' show decodeUiDelta, encodeUiDelta;
 export 'src/ui_event.dart';
 export 'src/ui_model.dart';
 export 'src/ui_snap.dart';

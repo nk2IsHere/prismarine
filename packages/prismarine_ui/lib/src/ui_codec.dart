@@ -1,59 +1,56 @@
-import 'dart:convert';
-import 'dart:typed_data';
-
-import 'ui_model.dart';
+part of 'ui_model.dart';
 
 // A delta has the form of a byte with the reset flag, the count of screens,
-// then per screen its name, open byte, time and items, each item with its
-// name, time and values. A last byte says whether the replaced views follow
-// with their count and names. Counts and lengths are unsigned LEB128.
+// then per screen its name, open byte, time, the names of the items removed
+// and the items changed. An item has its name, a byte that is 1 when it
+// comes whole, its time and its values: all of them when it comes whole,
+// else the keys that changed. A last byte says whether the replaced views
+// follow with their count and names. Counts and lengths are unsigned LEB128.
+// After a reset every screen comes with all of its items whole.
 
 const _null = 0, _false = 1, _true = 2, _double = 3, _string = 4;
 
-/// Encodes [screens] whole, after a reset of the replica with [reset], and
-/// the [replaced] views when they changed.
+/// Encodes the changes of [m] since its last delta, or the whole model
+/// after a reset of the replica with [reset], and the [replaced] views when
+/// they changed.
 // alloc: a delta is made only on a frame that changed the UI.
-Uint8List encodeUiDelta({
+Uint8List _encodeUiDelta(
+  UiModel m, {
   required bool reset,
-  required List<UiScreen> screens,
   Set<String>? replaced,
 }) {
   final w = _writer
     ..start()
     ..byte(reset ? 1 : 0)
-    ..uint(screens.length);
-  for (final s in screens) {
+    ..uint(m._dirty.length);
+  for (var i = 0; i < m._dirty.length; i++) {
+    final s = m._dirty[i];
     w
       ..str(s.name)
       ..byte(s.open ? 1 : 0)
       ..f64(s.at)
-      ..uint(s.items.length);
-    for (final MapEntry(key: name, value: item) in s.items.entries) {
-      w
-        ..str(name)
-        ..f64(item.at)
-        ..uint(item.values.length);
-      for (final MapEntry(:key, :value) in item.values.entries) {
-        w.str(key);
-        switch (value) {
-          case null:
-            w.byte(_null);
-          case false:
-            w.byte(_false);
-          case true:
-            w.byte(_true);
-          case final double d:
-            w
-              ..byte(_double)
-              ..f64(d);
-          case final String t:
-            w
-              ..byte(_string)
-              ..str(t);
-          default:
-            throw ArgumentError('a UI value is null, bool, double or String');
-        }
+      ..uint(s._removed.length);
+    for (var k = 0; k < s._removed.length; k++) {
+      w.str(s._removed[k]);
+    }
+    if (reset) {
+      w.uint(s.items.length);
+      for (final MapEntry(key: name, value: item) in s.items.entries) {
+        w._item(name, item, true);
       }
+      continue;
+    }
+    // An item removed after it changed is no longer the screen's.
+    var live = 0;
+    for (var k = 0; k < s._changed.length; k++) {
+      final item = s._changed[k];
+      if (identical(s.items[item._name], item)) live++;
+    }
+    w.uint(live);
+    for (var k = 0; k < s._changed.length; k++) {
+      final item = s._changed[k];
+      if (!identical(s.items[item._name], item)) continue;
+      w._item(item._name, item, item._whole);
     }
   }
   if (replaced == null) {
@@ -67,42 +64,63 @@ Uint8List encodeUiDelta({
   return w.take();
 }
 
-/// Decodes [delta] with [onReset] and the reset flag first, then [onScreen]
-/// with each screen, new objects the caller keeps, then [onReplaced] with
-/// the replaced views when they changed.
-// alloc: the replica's new screens, only on a frame that changed the UI.
-void decodeUiDelta(
-  Uint8List delta,
-  void Function(bool reset) onReset,
-  void Function(UiScreen screen) onScreen,
-  void Function(List<String> views) onReplaced,
-) {
-  final r = _Reader(delta);
-  onReset(r.byte() != 0);
-  for (var n = r.uint(); n > 0; n--) {
-    final s = UiScreen(r.str())
-      ..open = r.byte() != 0
-      ..at = r.f64();
-    for (var k = r.uint(); k > 0; k--) {
-      final name = r.str();
-      final item = UiItem()..at = r.f64();
-      for (var v = r.uint(); v > 0; v--) {
-        final key = r.str();
-        item.values[key] = switch (r.byte()) {
-          _null => null,
-          _false => false,
-          _true => true,
-          _double => r.f64(),
-          _string => r.str(),
-          final t => throw FormatException('UI delta: value tag $t'),
-        };
-      }
-      s.items[name] = item;
+/// Applies [delta] to [r] in place. A screen or item that the replica does
+/// not hold yet is made.
+// alloc: the replica's new screens, items and boxed values, only on a frame
+// that changed the UI.
+void _decodeUiDelta(Uint8List delta, UiReplica r) {
+  final d = _Reader(delta);
+  if (d.byte() != 0) r.screens.clear();
+  for (var n = d.uint(); n > 0; n--) {
+    final name = d.str();
+    final s = r.screens[name] ??= UiScreen(name);
+    s
+      ..open = d.byte() != 0
+      ..at = d.f64()
+      ..version += 1;
+    final version = s.version;
+    for (var k = d.uint(); k > 0; k--) {
+      if (s.items.remove(d.str()) != null) s.itemsVersion = version;
     }
-    onScreen(s);
+    for (var k = d.uint(); k > 0; k--) {
+      final itemName = d.str();
+      final whole = d.byte() != 0;
+      var item = s.items[itemName];
+      if (item == null) {
+        item = s.items[itemName] = UiItem();
+        s.itemsVersion = version;
+      } else if (whole) {
+        item.values.clear();
+      }
+      item
+        ..at = d.f64()
+        ..version = version;
+      final values = item.values;
+      for (var v = d.uint(); v > 0; v--) {
+        final key = d.str();
+        switch (d.byte()) {
+          case _null:
+            values.remove(key);
+          case _false:
+            values[key] = false;
+          case _true:
+            values[key] = true;
+          case _double:
+            values[key] = d.f64();
+          case _string:
+            values[key] = d.str();
+          case final t:
+            throw FormatException('UI delta: value tag $t');
+        }
+      }
+    }
+    r.changed.add(name);
   }
-  if (r.byte() != 0) {
-    onReplaced([for (var n = r.uint(); n > 0; n--) r.str()]);
+  if (d.byte() != 0) {
+    r.replaced.clear();
+    for (var n = d.uint(); n > 0; n--) {
+      r.replaced.add(d.str());
+    }
   }
 }
 
@@ -168,6 +186,48 @@ final class _Writer {
     _room(n);
     for (var i = 0; i < n; i++) {
       _b[_n++] = s.codeUnitAt(i);
+    }
+  }
+
+  void value(Object? value) {
+    switch (value) {
+      case null:
+        byte(_null);
+      case false:
+        byte(_false);
+      case true:
+        byte(_true);
+      case final double d:
+        byte(_double);
+        f64(d);
+      case final String t:
+        byte(_string);
+        str(t);
+      default:
+        throw ArgumentError('a UI value is null, bool, double or String');
+    }
+  }
+
+  /// Writes [item] named [name], all of its values when [whole], else the
+  /// keys that changed since the last delta, a removed key as null.
+  void _item(String name, UiItem item, bool whole) {
+    str(name);
+    byte(whole ? 1 : 0);
+    f64(item.at);
+    if (whole) {
+      uint(item.values.length);
+      for (final MapEntry(:key, value: v) in item.values.entries) {
+        str(key);
+        value(v);
+      }
+      return;
+    }
+    final keys = item._keys;
+    uint(keys.length);
+    for (var i = 0; i < keys.length; i++) {
+      final key = keys[i];
+      str(key);
+      value(item.values[key]);
     }
   }
 

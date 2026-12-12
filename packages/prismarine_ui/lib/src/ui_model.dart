@@ -1,6 +1,9 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
-import 'ui_codec.dart';
+import 'package:prismarine_kept/prismarine_kept.dart';
+
+part 'ui_codec.dart';
 
 /// One item of a screen with its values by key, in the order they were
 /// first set. A value is null, a bool, a double or a String.
@@ -10,6 +13,23 @@ final class UiItem {
 
   /// The game clock when a value last changed.
   double at = 0;
+
+  /// The [UiScreen.version] of the replica's screen when the item last
+  /// changed. A model's items keep 0.
+  int version = 0;
+
+  /// The keys set or removed since the model's last delta, in the order of
+  /// their first change.
+  final _keys = KeptList<String>();
+
+  /// True while the next delta sends the item whole: an item made or a key
+  /// removed since the last delta.
+  bool _whole = true;
+
+  /// True while the item is in its screen's [UiScreen._changed], under
+  /// [_name].
+  bool _queued = false;
+  String _name = '';
 }
 
 /// One screen of the UI with its open flag and its items by name.
@@ -23,6 +43,22 @@ final class UiScreen {
   double at = 0;
 
   final items = <String, UiItem>{};
+
+  /// The count of the deltas that changed the replica's screen. A widget
+  /// built from a version has nothing new to read while it holds. A model's
+  /// screens keep 0.
+  int version = 0;
+
+  /// The [version] that last added or removed one of the replica's items.
+  int itemsVersion = 0;
+
+  /// The items changed and the names of the items removed since the
+  /// model's last delta.
+  final _changed = KeptList<UiItem>();
+  final _removed = KeptList<String>();
+
+  /// True while the screen is in the model's list of changed screens.
+  bool _queued = false;
 }
 
 /// The UI that the simulation shows as plain data, screens with items and
@@ -40,7 +76,9 @@ final class UiModel {
   /// renderer leaves them out of its frames while they keep running.
   final replaced = <String>{};
 
-  final _dirty = <String>{};
+  /// The screens changed since the last take, in the order of their first
+  /// change.
+  final _dirty = KeptList<UiScreen>();
   bool _reset = false, _replacedChanged = false;
 
   /// Adds [view] to [replaced].
@@ -56,6 +94,12 @@ final class UiModel {
   UiScreen _screen(String name) =>
       screens[name] ??= UiScreen(name); // alloc: a screen's first use
 
+  void _touch(UiScreen s) {
+    if (s._queued) return;
+    s._queued = true;
+    _dirty.add(s);
+  }
+
   /// Opens [screen]. Its items stay as they were set.
   void open(String screen) {
     final s = _screen(screen);
@@ -63,7 +107,7 @@ final class UiModel {
     s
       ..open = true
       ..at = clock;
-    _dirty.add(screen);
+    _touch(s);
   }
 
   /// Closes [screen]. Its items stay as they were set.
@@ -73,7 +117,7 @@ final class UiModel {
     s
       ..open = false
       ..at = clock;
-    _dirty.add(screen);
+    _touch(s);
   }
 
   bool isOpen(String screen) => screens[screen]?.open ?? false;
@@ -92,12 +136,28 @@ final class UiModel {
     if (value == null) {
       if (!it.values.containsKey(key)) return;
       it.values.remove(key);
+      // The replica would keep the key's place if it were set again.
+      it._whole = true;
     } else {
       if (it.values[key] == value && it.values.containsKey(key)) return;
       it.values[key] = value;
+      if (!it._whole && !_holds(it._keys, key)) it._keys.add(key);
     }
     it.at = clock;
-    _dirty.add(screen);
+    if (!it._queued) {
+      it
+        .._queued = true
+        .._name = item;
+      s._changed.add(it);
+    }
+    _touch(s);
+  }
+
+  static bool _holds(KeptList<String> keys, String key) {
+    for (var i = 0; i < keys.length; i++) {
+      if (keys[i] == key) return true;
+    }
+    return false;
   }
 
   /// The value of [key] of [item] in [screen], or null.
@@ -106,22 +166,36 @@ final class UiModel {
 
   /// Removes [item] and its values from [screen].
   void removeItem(String screen, String item) {
-    if (screens[screen]?.items.remove(item) == null) return;
-    _dirty.add(screen);
+    final s = screens[screen];
+    if (s?.items.remove(item) == null) return;
+    s!._removed.add(item);
+    _touch(s);
   }
 
   /// Whether the model changed since the last [takeDelta].
   bool get changed => _reset || _replacedChanged || _dirty.isNotEmpty;
 
   /// The changes since the last take as bytes for [UiReplica.apply], or
-  /// null when nothing changed. Each changed screen is sent whole.
+  /// null when nothing changed. A delta after [sendAll] holds every screen
+  /// whole, and otherwise the changed items of each changed screen.
   Uint8List? takeDelta() {
     if (!changed) return null;
-    final bytes = encodeUiDelta(
+    final bytes = _encodeUiDelta(
+      this,
       reset: _reset,
-      screens: [for (final n in _dirty) screens[n]!], // alloc: only on a change
       replaced: _reset || _replacedChanged ? replaced : null,
     );
+    for (var i = 0; i < _dirty.length; i++) {
+      final s = _dirty[i].._queued = false;
+      for (var k = 0; k < s._changed.length; k++) {
+        s._changed[k]
+          .._queued = false
+          .._whole = false
+          .._keys.clear();
+      }
+      s._changed.clear();
+      s._removed.clear();
+    }
     _dirty.clear();
     _reset = false;
     _replacedChanged = false;
@@ -132,9 +206,23 @@ final class UiModel {
   /// starts empty, as after a restored snapshot or for a new UI isolate.
   void sendAll() {
     _reset = true;
-    _dirty
-      ..clear()
-      ..addAll(screens.keys);
+    for (var i = 0; i < _dirty.length; i++) {
+      _dirty[i]._queued = false;
+    }
+    _dirty.clear();
+    for (final s in screens.values) {
+      for (final it in s.items.values) {
+        it
+          .._queued = false
+          .._whole = false
+          .._keys.clear();
+      }
+      s
+        .._changed.clear()
+        .._removed.clear()
+        .._queued = true;
+      _dirty.add(s);
+    }
   }
 
   /// Clears every screen (a new state that starts empty).
@@ -145,7 +233,9 @@ final class UiModel {
   }
 }
 
-/// The UI model as the UI isolate keeps it, made current by each delta.
+/// The UI model as the UI isolate keeps it, made current by each delta. A
+/// delta changes the screens and items in place and raises the
+/// [UiScreen.version] of each screen that it changed.
 final class UiReplica {
   final screens = <String, UiScreen>{};
 
@@ -162,24 +252,9 @@ final class UiReplica {
   /// Applies [delta] from [UiModel.takeDelta].
   void apply(Uint8List delta) {
     changed.clear();
-    decodeUiDelta(delta, _onReset, _onScreen, _onReplaced);
+    _decodeUiDelta(delta, this);
     version++;
   }
-
-  // Tear-offs made once: closures passed per delta were made per delta.
-  late final _onReset = _reset;
-  late final _onScreen = _screen;
-  late final _onReplaced = _replaced;
-
-  void _reset(bool reset) {
-    if (reset) screens.clear();
-  }
-
-  void _screen(UiScreen s) => changed.add((screens[s.name] = s).name);
-
-  void _replaced(List<String> views) => replaced
-    ..clear()
-    ..addAll(views);
 
   bool isOpen(String screen) => screens[screen]?.open ?? false;
 
