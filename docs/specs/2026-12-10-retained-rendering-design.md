@@ -130,10 +130,20 @@ in an order that the runner keeps the same from frame to frame. While a pass rec
 is looked for in the table. A found buffer is kept as its place. A replay resolves each place in the replaying pass's
 table. A place past the end of that table fails the replay of that draw, which the runner then records.
 
-The runner's table has one place for the buffer of the role places of this frame, 5 for the pulled buffers of the
-pass (instances, objects, materials, arguments and clusters) and one for each of the plan's buffers in the order of
-their first use, at most 256 in all. The table is set once a pass. The engine sorts it by address for the lookup of
-each binding that a pass records.
+The runner's table has one place for the buffer of the role places of this frame, 5 for the pulled buffers of the pass
+(instances, objects, materials, arguments and clusters) and one for each plan buffer that a recorded draw binds, at most
+512 in all. A draw that binds a plan buffer without a place makes a record that is not sent again, and the buffer gets a
+place in the next run's table. A buffer that only dispatches bind gets no place. A plan buffer that the runner lets go
+of keeps its place for a later run whose plan names it again. When the table is full, a new buffer takes the place of
+one that the plan has not named since, and the frame stamp moves, since the records made before bind the old buffer at
+that place. The table is set once a pass. The engine sorts it by address for the lookup of each binding that a pass
+records.
+
+A first form gave every plan buffer a place at its first use and kept it for good. In a town with a crowd, the other
+plan buffers of the first 7 runs took 250 places, and the skinning output that the characters' draws bind had none. Its
+views are kept per frame slot, and the rule that makes a record unsteady for a buffer without a place ran only when a
+view was made. The records of the skinned draws were then steady while they bound the output of the frame that recorded
+them, and a draw sent again showed the pose of an earlier frame.
 
 ### Roles at fixed places
 
