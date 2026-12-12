@@ -220,3 +220,11 @@ holds the list and throws otherwise.
 - `Texture.prismarineRelease` of `texture.dart` lets go of the native texture through `InternalFlutterGpu_PrismarineDetach`
   of engine patch 0028, as `DeviceBuffer.prismarineRelease` (G17) does for a buffer, and takes it off `GpuMemory`.
   A view keeps the memory of its texture until the view goes too. Without the export the collector lets it go.
+
+## G24: the sample count of the root layer
+
+`prismarineRootSampleCount` of `root_layer.dart` sets the MSAA sample count of the root layer that the widgets of the
+app draw into, through `InternalFlutterGpu_PrismarineRootSampleCount` of engine patch 0049. It takes 1, 2, 4 or 8 and
+the next frame draws at that count. It returns the count in effect, which is the highest count of the device up to the
+requested one. `prismarineRootSampleCounts` gives the counts of the device as a mask: an Apple M2 Pro has 1, 2 and 4
+and an RTX 4060 Ti has all four. The count is 4 until an app sets another and on an engine without the exports.
