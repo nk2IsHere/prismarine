@@ -3,6 +3,25 @@ import 'package:prismarine_ui/prismarine_ui.dart';
 import 'package:test/test.dart';
 
 void main() {
+  test('a delta carries text beyond ASCII and long deltas', () {
+    final m = UiModel();
+    final r = UiReplica();
+    final long = 'x' * 5000;
+    m
+      ..set('note', 'text', 'text', 'Größe ✓ 字')
+      ..set('note', 'text', 'long', long)
+      ..set('note', 'text', 'n', -0.0);
+    final delta = m.takeDelta()!;
+    expect(delta.length, greaterThan(5000));
+    r.apply(delta);
+    expect(r.get('note', 'text', 'text'), 'Größe ✓ 字');
+    expect(r.get('note', 'text', 'long'), long);
+    expect((r.get('note', 'text', 'n')! as double).isNegative, isTrue);
+    m.set('note', 'text', 'text', 'Größe ✓ 字!');
+    r.apply(m.takeDelta()!);
+    expect(r.get('note', 'text', 'text'), 'Größe ✓ 字!');
+  });
+
   test('a delta carries the changed screens to the replica', () {
     final m = UiModel()..clock = 2;
     final r = UiReplica();

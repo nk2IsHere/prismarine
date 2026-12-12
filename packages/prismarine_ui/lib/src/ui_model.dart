@@ -162,18 +162,24 @@ final class UiReplica {
   /// Applies [delta] from [UiModel.takeDelta].
   void apply(Uint8List delta) {
     changed.clear();
-    decodeUiDelta(
-      delta,
-      (reset) {
-        if (reset) screens.clear();
-      },
-      (s) => changed.add((screens[s.name] = s).name),
-      (views) => replaced
-        ..clear()
-        ..addAll(views),
-    );
+    decodeUiDelta(delta, _onReset, _onScreen, _onReplaced);
     version++;
   }
+
+  // Tear-offs made once: closures passed per delta were made per delta.
+  late final _onReset = _reset;
+  late final _onScreen = _screen;
+  late final _onReplaced = _replaced;
+
+  void _reset(bool reset) {
+    if (reset) screens.clear();
+  }
+
+  void _screen(UiScreen s) => changed.add((screens[s.name] = s).name);
+
+  void _replaced(List<String> views) => replaced
+    ..clear()
+    ..addAll(views);
 
   bool isOpen(String screen) => screens[screen]?.open ?? false;
 
