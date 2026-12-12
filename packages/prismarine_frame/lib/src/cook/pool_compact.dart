@@ -60,7 +60,7 @@ typedef PoolParts = ({Uint8List indices, Map<String, Uint8List> streams});
   final bases = <int, int>{};
   for (final MapEntry(key: base, value: lo) in low.entries) {
     final at = base + lo;
-    var r = _rangeOf(starts, at);
+    final r = _rangeOf(starts, at);
     final moved = newStarts[r] + at - starts[r];
     bases[base] = (moved - lo) & 0xffffffff;
   }
