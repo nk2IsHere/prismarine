@@ -108,6 +108,26 @@ base class Texture extends NativeFieldWrapperClass1 {
     }
     // prismarine G4: live GPU memory by kind.
     GpuMemory._track(this, GpuMemory._textureKind(this), _bytes());
+    _prismarineTracked = true;
+  }
+
+  /// True for a texture that [GpuMemory] counts, one of its own memory.
+  bool _prismarineTracked = false;
+
+  /// prismarine G23: lets go of the native texture now, not when a collection
+  /// finalizes this object. A texture's GPU memory has no external size, so
+  /// the VM's old space never feels it, and a render target that its owner
+  /// replaced waited for the next mark-sweep. The frames already submitted
+  /// keep what they bound. A view keeps the memory of its texture until the
+  /// view goes too. This object must not be used again. Without
+  /// PrismarineDetach the collector still lets it go.
+  void prismarineRelease() {
+    if (!_prismarineEngineDetach || !_valid) return;
+    _valid = false;
+    _prismarineDetach(this);
+    if (_prismarineTracked) {
+      GpuMemory._released(this, GpuMemory._textureKind(this), _bytes());
+    }
   }
 
   /// The bytes this texture's levels occupy (prismarine G4; an estimate: the

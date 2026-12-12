@@ -37,8 +37,9 @@ extension RunnerRelease on FrameRunner {
       if (named != null && named.containsKey(name)) continue;
       if ((_namedAt[name] ?? 0) >= since) continue;
       final s = _specs.remove(name);
-      targets.remove(name);
+      final old = targets.remove(name);
       _namedAt.remove(name);
+      if (old != null) _releaseTarget(name, old);
       _views.removeWhere((k, _) => k.startsWith('$name|'));
       _srgbViews.remove(name);
       _stencilCopies.remove(name);

@@ -214,3 +214,9 @@ holds the list and throws otherwise.
   them, and both are true on an engine without it.
 - `GpuContext.supportsTextureFormat` with `shaderWrite` gives the storage support of an uncompressed format on Vulkan,
   from the format's features on the device.
+
+## G23: textures let go of at once
+
+- `Texture.prismarineRelease` of `texture.dart` lets go of the native texture through `InternalFlutterGpu_PrismarineDetach`
+  of engine patch 0028, as `DeviceBuffer.prismarineRelease` (G17) does for a buffer, and takes it off `GpuMemory`.
+  A view keeps the memory of its texture until the view goes too. Without the export the collector lets it go.

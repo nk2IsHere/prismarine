@@ -30,6 +30,7 @@ extension _RunnerTargets on FrameRunner {
         continue;
       }
       final f = pixelFormat(s.format);
+      final old = targets[name];
       try {
         targets[name] = _create(s, f);
       } catch (e) {
@@ -46,9 +47,28 @@ extension _RunnerTargets on FrameRunner {
           '${s.format} ${s.layers} layers ${s.mips} mips ${s.samples} samples',
         );
       }
-      _views.removeWhere((k, _) => k.startsWith('$name|'));
+      if (old != null) _releaseTarget(name, old);
       _texGen++;
     }
+  }
+
+  // alloc-cold: a target made again or dropped.
+  /// Lets go at once of the texture [old] of target [name] and of its views.
+  /// A texture's GPU memory has no external size, and a replaced target
+  /// waited for a mark-sweep of the old space: on the RTX at 3840 x 2160 the
+  /// targets of the view's sizes before its resize held 360 MB.
+  void _releaseTarget(String name, gpu.Texture old) {
+    _views.removeWhere((k, v) {
+      if (!k.startsWith('$name|')) return false;
+      if (!identical(v, old)) v.prismarineRelease();
+      return true;
+    });
+    final twin = _srgbViews[name];
+    if (twin != null && identical(twin.$1, old)) {
+      _srgbViews.remove(name);
+      twin.$2.prismarineRelease();
+    }
+    old.prismarineRelease();
   }
 
   gpu.Texture _create(TargetSpec s, gpu.PixelFormat f) =>
