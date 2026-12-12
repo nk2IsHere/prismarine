@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, OnceLock};
 
 use zip::read::ZipArchiveMetadata;
-use zip::result::ZipError;
 use zip::{CompressionMethod, ZipArchive};
 
 use crate::decode;
@@ -35,12 +34,16 @@ pub struct EntryInfo {
     pub reserved: u16,
 }
 
-/// The numbers of an entry that a read needs.
+/// The numbers of an entry, as the central directory holds them. The archive
+/// keeps these alone and not the crate's central directory, which takes about
+/// three times as much memory.
 #[derive(Clone, Copy)]
 struct Ent {
     head: u64,
+    central: u64,
     packed: u64,
     size: u64,
+    time: i64,
     crc: u32,
     method: u16,
 }
@@ -52,7 +55,9 @@ pub struct Archive {
     pub path: String,
     file: Arc<File>,
     len: u64,
-    meta: Arc<ZipArchiveMetadata>,
+    /// The crate's central directory, read again for the first raw copy of
+    /// an entry ([Archive::view]).
+    meta: OnceLock<Arc<ZipArchiveMetadata>>,
     ents: Vec<Ent>,
     /// The start of each entry's data once a read found it, else 0.
     data_at: Vec<AtomicU64>,
@@ -128,8 +133,10 @@ impl Archive {
             starts.push(e.header_start());
             ents.push(Ent {
                 head: e.header_start(),
+                central: e.central_header_start(),
                 packed: e.compressed_size(),
                 size: e.size(),
+                time: e.last_modified().map_or(0, crate::times::to_unix),
                 crc: e.crc32(),
                 method: method_number(e.compression()),
             });
@@ -145,7 +152,7 @@ impl Archive {
             path: path.to_string(),
             file,
             len,
-            meta,
+            meta: OnceLock::new(),
             data_at: (0..n).map(|_| AtomicU64::new(0)).collect(),
             ents,
             by_name,
@@ -173,7 +180,7 @@ impl Archive {
     }
 
     pub fn count(&self) -> usize {
-        self.meta.len()
+        self.ents.len()
     }
 
     pub fn name(&self, i: usize) -> &[u8] {
@@ -223,36 +230,40 @@ impl Archive {
     }
 
     pub fn info(&self, i: usize) -> Result<EntryInfo, String> {
-        let e = self.meta.entry(i).map_err(|e| err(&self.path, e))?;
+        let e = self.ent(i)?;
         Ok(EntryInfo {
-            size: e.size(),
-            packed: e.compressed_size(),
-            time: e.last_modified().map_or(0, crate::times::to_unix),
-            crc: e.crc32(),
-            method: method_number(e.compression()),
+            size: e.size,
+            packed: e.packed,
+            time: e.time,
+            crc: e.crc,
+            method: e.method,
             reserved: 0,
         })
     }
 
-    /// A view of the archive for one read. Views share the central directory.
-    pub fn view(&self) -> ZipArchive<At> {
-        // SAFETY: the metadata is the central directory that `open` read from
-        // this file, which the archive keeps open.
-        unsafe {
-            ZipArchive::unsafe_new_with_metadata(
-                At::new(self.file.clone(), self.len),
-                self.meta.clone(),
-            )
-        }
+    /// A view of the archive with the crate's central directory, which the
+    /// first call reads. Views share it.
+    pub fn view(&self) -> Result<ZipArchive<At>, String> {
+        let meta = match self.meta.get() {
+            Some(m) => m.clone(),
+            None => {
+                let z = ZipArchive::new(At::new(self.file.clone(), self.len))
+                    .map_err(|e| err(&self.path, e))?;
+                self.meta.get_or_init(|| z.metadata()).clone()
+            }
+        };
+        // SAFETY: the metadata is the central directory of this file, which
+        // the archive keeps open.
+        Ok(unsafe {
+            ZipArchive::unsafe_new_with_metadata(At::new(self.file.clone(), self.len), meta)
+        })
     }
 
     /// The offset of a stored entry's data in the archive file. Reads its
     /// local header the first time.
     pub fn data_offset(&self, i: usize) -> Result<u64, String> {
-        let mut z = self.view();
-        let f = z.by_index_raw(i).map_err(|e| self.entry_err(i, e))?;
-        f.data_start()
-            .ok_or_else(|| self.entry_err(i, "no data offset"))
+        let e = self.ent(i)?;
+        self.data_start(i, e).map_err(|x| self.entry_err(i, x))
     }
 
     pub(crate) fn entry_err(&self, i: usize, e: impl std::fmt::Display) -> String {
@@ -267,9 +278,11 @@ impl Archive {
         &self.file
     }
 
-    /// The central directory's entry `i`.
-    pub(crate) fn meta_entry(&self, i: usize) -> Result<zip::read::ZipFileEntry<'_>, String> {
-        self.meta.entry(i).map_err(|e| err(&self.path, e))
+    /// The start of entry `i`'s local header and of its central record, its
+    /// packed bytes and the bytes of its file.
+    pub(crate) fn place(&self, i: usize) -> Result<(u64, u64, u64, u64), String> {
+        let e = self.ent(i)?;
+        Ok((e.head, e.central, e.packed, e.size))
     }
 
     fn ent(&self, i: usize) -> Result<Ent, String> {
@@ -327,10 +340,16 @@ impl Archive {
                     };
                     decode::zstd_part(more, start, out)
                 }),
-            _ => {
-                return read_entry(&mut self.view(), i, start, out)
-                    .map_err(|x| self.entry_err(i, x))
-            }
+            8 => self
+                .data_start(i, e)
+                .map_err(|x| x.to_string())
+                .and_then(|d| {
+                    decode::with_packed(e.packed as usize, |src| {
+                        read_at(&self.file, src, d).map_err(|x| x.to_string())?;
+                        inflate(src, start, out)
+                    })
+                }),
+            m => Err(format!("the compression method {m} is not read")),
         };
         r.and_then(|()| if whole { check(e, out) } else { Ok(()) })
             .map_err(|x| self.entry_err(i, x))
@@ -380,21 +399,8 @@ impl Archive {
         match e.method {
             0 => out.copy_from_slice(src),
             93 => decode::zstd_whole(src, out)?,
-            _ => {
-                // SAFETY: the metadata is the central directory of this
-                // archive. The window holds the entry's bytes.
-                let mut z = unsafe {
-                    ZipArchive::unsafe_new_with_metadata(
-                        Window {
-                            base: e.head,
-                            buf: span.to_vec(),
-                            pos: e.head,
-                        },
-                        self.meta.clone(),
-                    )
-                };
-                return read_entry(&mut z, i, 0, out).map_err(|x| x.to_string());
-            }
+            8 => inflate(src, 0, out)?,
+            m => return Err(format!("the compression method {m} is not read")),
         }
         check(e, out)
     }
@@ -429,37 +435,12 @@ pub fn method_number(m: CompressionMethod) -> u16 {
     }
 }
 
-fn read_entry<R: Read + Seek>(
-    z: &mut ZipArchive<R>,
-    i: usize,
-    start: u64,
-    out: &mut [u8],
-) -> Result<(), ZipError> {
-    let size = z.by_index_data(i)?.size();
-    if start + out.len() as u64 > size {
-        return Err(ZipError::InvalidArchive(
-            "read past the end of the entry".into(),
-        ));
-    }
-    if z.by_index_data(i)?.compression() == CompressionMethod::Stored && start > 0 {
-        let mut f = z.by_index_seek(i)?;
-        f.seek(SeekFrom::Start(start))?;
-        f.read_exact(out)?;
-        return Ok(());
-    }
-    let mut f = z.by_index(i)?;
-    io::copy(&mut (&mut f).take(start), &mut io::sink())?;
-    f.read_exact(out)?;
-    if start == 0 && out.len() as u64 == size {
-        // The reader checks the CRC once it reads to the entry's end.
-        let mut end = [0u8; 1];
-        if f.read(&mut end)? != 0 {
-            return Err(ZipError::InvalidArchive(
-                "entry longer than its size".into(),
-            ));
-        }
-    }
-    Ok(())
+/// Decodes `out.len()` bytes from byte `start` of the file of the deflate
+/// data `src`.
+fn inflate(src: &[u8], start: u64, out: &mut [u8]) -> Result<(), String> {
+    let mut d = flate2::read::DeflateDecoder::new(src);
+    io::copy(&mut (&mut d).take(start), &mut io::sink()).map_err(|x| x.to_string())?;
+    d.read_exact(out).map_err(|x| x.to_string())
 }
 
 #[cfg(unix)]
@@ -519,34 +500,4 @@ pub(crate) fn seek(pos: u64, len: u64, to: SeekFrom) -> io::Result<u64> {
         SeekFrom::End(d) => len.checked_add_signed(d),
     };
     p.ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "seek before the start"))
-}
-
-/// A reader of the bytes of an archive from `base` on, held in a buffer.
-struct Window {
-    base: u64,
-    buf: Vec<u8>,
-    pos: u64,
-}
-
-impl Read for Window {
-    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        let Some(at) = self.pos.checked_sub(self.base) else {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "read before the run",
-            ));
-        };
-        let at = at as usize;
-        let n = out.len().min(self.buf.len().saturating_sub(at));
-        out[..n].copy_from_slice(&self.buf[at..at + n]);
-        self.pos += n as u64;
-        Ok(n)
-    }
-}
-
-impl Seek for Window {
-    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
-        self.pos = seek(self.pos, self.base + self.buf.len() as u64, to)?;
-        Ok(self.pos)
-    }
 }

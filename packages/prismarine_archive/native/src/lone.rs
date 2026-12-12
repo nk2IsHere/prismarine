@@ -24,12 +24,7 @@ const ZIP64: u16 = 0x0001;
 /// The archive that holds entry `i` of `from` alone. Fails on an entry of
 /// 4 GB or more, which needs a ZIP64 field for its sizes.
 pub fn lone(from: &Archive, i: usize) -> Result<ZipArchive<Lone>, String> {
-    let e = from.meta_entry(i)?;
-    let (head, central, packed) = (
-        e.header_start(),
-        e.central_header_start(),
-        e.compressed_size(),
-    );
+    let (head, central, packed, size) = from.place(i)?;
     let fail = |m: &str| from.entry_err(i, m);
     let file = from.file();
     let mut h = [0u8; LOCAL];
@@ -41,7 +36,7 @@ pub fn lone(from: &Archive, i: usize) -> Result<ZipArchive<Lone>, String> {
     let (n, m, c) = (u16_at(28), u16_at(30), u16_at(32));
     let mut rest = vec![0u8; n + m + c];
     read_at(file, &mut rest, central + CENTRAL as u64).map_err(|x| fail(&x.to_string()))?;
-    let (size, packed32) = match (u32::try_from(e.size()), u32::try_from(packed)) {
+    let (size, packed32) = match (u32::try_from(size), u32::try_from(packed)) {
         (Ok(s), Ok(p)) if s != u32::MAX && p != u32::MAX && body < u32::MAX as u64 => (s, p),
         _ => return Err(fail("an entry of 4 GB or more is not copied")),
     };

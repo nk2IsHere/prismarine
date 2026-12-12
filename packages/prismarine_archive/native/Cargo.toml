@@ -25,6 +25,9 @@ zip = { version = "=9.7.3", default-features = false, features = ["zstd", "defla
 # features of their own.
 zstd = { version = "0.14.5", default-features = false }
 crc32fast = "1.5.6"
+# The deflate data of entries decoded without the crate's central directory.
+# The version and backend that the zip crate builds with.
+flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
 # The entries' times in UTC from and to seconds since 1970. MIT or Apache-2.0.
 time = { version = "0.3.47", default-features = false, features = ["std"] }
 

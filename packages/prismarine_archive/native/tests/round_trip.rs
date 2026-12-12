@@ -305,3 +305,36 @@ fn queued_writes_the_bytes_of_streamed_in_the_order_of_adding() {
     let queued = write(&format!("{d}/queued.zip"), Mode::Queued);
     assert_eq!(queued, streamed);
 }
+
+#[test]
+fn reads_deflated_entries_whole_and_in_part() {
+    use std::io::Write;
+    let d = scratch("deflate");
+    let out = format!("{d}/d.zip");
+    let mut z = zip::ZipWriter::new(std::fs::File::create(&out).unwrap());
+    let o = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
+    let (a_bytes, b_bytes) = (text(200_000), noise(9_000));
+    z.start_file("a.txt", o).unwrap();
+    z.write_all(&a_bytes).unwrap();
+    z.start_file("b.bin", o).unwrap();
+    z.write_all(&b_bytes).unwrap();
+    z.finish().unwrap();
+
+    let h = open(&out).unwrap();
+    let a = archive(h).unwrap();
+    let i = a.find("a.txt").unwrap();
+    assert_eq!(a.info(i).unwrap().method, 8);
+    let mut whole = vec![0u8; a_bytes.len()];
+    a.read(i, 0, &mut whole).unwrap();
+    assert_eq!(whole, a_bytes);
+    let mut part = vec![0u8; 1_000];
+    a.read(i, 150_000, &mut part).unwrap();
+    assert_eq!(part, a_bytes[150_000..151_000]);
+    let j = a.find("b.bin").unwrap();
+    let (mut x, mut y) = (vec![0u8; a_bytes.len()], vec![0u8; b_bytes.len()]);
+    a.read_many(&[j as u32, i as u32], &mut [&mut y, &mut x])
+        .unwrap();
+    assert_eq!((x, y), (a_bytes, b_bytes));
+    close(h);
+}

@@ -210,6 +210,7 @@ name = "prismarine_archive"
 version = "0.1.0"
 dependencies = [
  "crc32fast",
+ "flate2",
  "time",
  "zip",
  "zstd",

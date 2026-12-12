@@ -411,7 +411,7 @@ fn append<W: Write + std::io::Seek>(zip: &mut ZipWriter<W>, p: Prepared) -> Resu
     match p {
         Prepared::Zip(p) => zip.add_prepared_file(p).map_err(|e| e.to_string()),
         Prepared::Copy(from, index) => {
-            let mut view = from.view();
+            let mut view = from.view()?;
             let f = view
                 .by_index_raw(index)
                 .map_err(|e| format!("{}: {e}", from.path))?;
