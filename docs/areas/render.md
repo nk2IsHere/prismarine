@@ -122,11 +122,13 @@ makes the prepare again.
 
 `Pulled` reads the cooked directory through a `FileSource` of `prismarine_frame`: the scenes' `cooked.json`, their
 pools and, through `RenderAssets.atSource`, their texture arrays. `ArchiveSource` gives the files of a folder of an
-open `prismarine_archive` archive, a compressed pool read and inflated on a worker isolate. A pool goes to the GPU
-without the vertices that no batch reads: for each base vertex it keeps the range from the least to the greatest index
-of its batches (`compactPoolParts`). The indices stay as they are and a draw's instance row takes the new base vertex,
-which the vertex stage's `uint` addition wraps to the moved vertex. A pool whose vertices are all read stays as it
-is.
+open `prismarine_archive` archive. A compressed pool is inflated by the archive library on one of its threads into
+native memory, which the runner frees once the pool's buffers are on the GPU. A pool that a frame needs before it was
+read ahead is inflated on the frame's thread the same way. A pool goes to the GPU without the vertices that no batch
+reads: for each base vertex it keeps the range from the least to the greatest index of its batches
+(`compactPoolParts`), which a worker isolate works out from the native memory of a pool read ahead. The indices stay
+as they are and a draw's instance row takes the new base vertex, which the vertex stage's `uint` addition wraps to the
+moved vertex. A pool whose vertices are all read stays as it is.
 
 `Pulled.merged` gives draws' programs a merged form (`MergedForm`, by the draw's pixel program): programs that hold the code of many, so that draws of different materials share a bucket. Such a draw is keyed and drawn with the merged programs; its layer block starts with a header of four words, the surface index and the flag bits the merged code reads, and its layers follow; a material input of the merged program that the draw lacks binds the zero stand-in, unread; the merged program's sampler slots take the samplers of the draw's own slots (`vertexSamplers`, `pixelSamplers`), and the bucket key holds them by the merged slots.
 

@@ -54,6 +54,15 @@ holds a lock for reading and each stop holds it for writing. No post is in fligh
 The bytes of a read are native memory that a finalizer frees with the list. The finalizer also runs when the isolate
 ends. A list that goes to another isolate is copied first.
 
+## Gzip files
+
+`gunzipOwned` inflates a gzip file into native memory that you free with `OwnedBytes.free` once you are done with the
+bytes, such as a pool of a cooked scene after its upload to the GPU. `gunzipOwnedAsync` does the same on a thread of
+the library's pool while the isolate goes on. Its bytes stay on that isolate. Both inflate through the `flate2`
+and `zlib-rs` crates that the `zip` crate builds with. The decoder checks each member's CRC and size. A one-member file
+inflates straight into a buffer of the size that its last four bytes give. A file of several members or of 4 GB or
+more inflates through a growing buffer and is copied once. The bytes are those of Dart's `gzip.decode`.
+
 ## Writing
 
 `ArchiveWriter` writes `<path>.new` and renames it over `<path>` in `finish`. `abort` deletes it.
