@@ -11,8 +11,10 @@ process can use: `Archive.open` of the same unchanged file in another isolate re
 again since it opened opens anew, while the holders of the old handle keep reading the old file. Each `open` needs a
 `close`. The archive closes after the last one.
 
-Opening keeps the crate's central directory, about 250 bytes an entry with its name, with a table of the lower-cased
-names' 64-bit hashes for lookups without case and a table of each entry's place, sizes, CRC and method. An archive of
+Opening reads the crate's central directory and keeps a table of each entry's places, sizes, time, CRC and method,
+its name and a table of the lower-cased names' 64-bit hashes for lookups without case, about 150 bytes an entry. The
+crate's central directory takes about 370 bytes an entry and is read again only for the first raw copy of an entry
+into a new archive. An archive of
 196,004 entries opened in 0.3 s on the Mac and 0.5 s on the workstation. An archive that holds two names that differ
 only in case does not open. A lookup folds an ASCII name byte by byte and allocates nothing. The first `list` or
 `hasFolder` makes the archive's folders, each with its subfolders and files, once for the process. A listing then
@@ -22,8 +24,8 @@ closing it again. It keeps the answer until the file changes.
 Each read is a read at a position of the archive's one file handle, `pread` on macOS and Linux and a read with an
 offset on Windows. Isolates that read side by side share no cursor. A stored entry is read straight into its buffer.
 The packed bytes of a zstd entry are read in one call and decoded with a zstd context that each thread keeps. A part of
-a zstd entry from its start, such as the head of a glTF binary, decodes only as far as the part. A read of a whole
-entry checks its CRC. Entries of other methods go through the crate's reader.
+a zstd entry from its start, such as the head of a glTF binary, decodes only as far as the part. Deflate data decodes through `flate2` with `zlib-rs`. A read of a whole entry
+checks its CRC. Entries of other methods are not read.
 
 `readMany` sorts the entries by their place in the file and reads neighbours less than 256 KB apart in one read of at
 most 64 MB. Each entry is then decoded from that buffer.
