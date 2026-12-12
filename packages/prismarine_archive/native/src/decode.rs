@@ -1,5 +1,7 @@
-//! Decodes the zstd data of entries with one context per thread. Each
-//! thread also keeps a buffer for the packed bytes of an entry.
+//! Decodes the zstd data of entries. A whole entry decodes with one context
+//! per thread, which keeps no window buffer, and a part of one with a context
+//! of its own. Each thread also keeps a buffer for the packed bytes of an
+//! entry.
 
 use std::cell::RefCell;
 use std::io;
@@ -75,7 +77,12 @@ pub fn zstd_part(
     if out.is_empty() {
         return Ok(());
     }
-    with_dctx(|d| {
+    // A context of its own, dropped after the read: a streamed decode keeps
+    // a buffer of the frame's window, several MB, that a whole decode does
+    // not need.
+    let mut own = DCtx::try_create().ok_or("zstd: no memory for a context")?;
+    let d = &mut own;
+    {
         let mut chunk = vec![0u8; CHUNK];
         let mut discard = vec![0u8; if skip > 0 { CHUNK } else { 0 }];
         let (mut filled, want) = (0, out.len());
@@ -107,5 +114,5 @@ pub fn zstd_part(
                 }
             }
         }
-    })
+    }
 }
