@@ -459,7 +459,11 @@ extension _RunnerPulled on FrameRunner {
     row
       ..setUint32(instanceRow['firstIndex'], batch.firstIndex, Endian.little)
       ..setUint32(instanceRow['indexCount'], batch.indexCount, Endian.little)
-      ..setUint32(instanceRow['baseVertex'], batch.baseVertex, Endian.little);
+      ..setUint32(
+        instanceRow['baseVertex'],
+        scene.pool(batch.pool).baseVertexOf(batch.baseVertex),
+        Endian.little,
+      );
     final key = (
       _pulledVertexOf(p, d),
       pixelId,

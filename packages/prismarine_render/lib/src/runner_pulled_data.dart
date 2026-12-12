@@ -391,18 +391,25 @@ class _CookedSceneGpu {
   Future<void> poolAhead(int i) async {
     if (_pools.containsKey(i)) return;
     final path = scene.pools[i].file;
-    // A compressed pool is read and inflated on a worker, its bytes handed
-    // back without a copy: a large pool takes most of a second.
-    final Uint8List bytes;
+    final vertexCount = scene.pools[i].vertexCount;
+    final batches = _batchesOf(i);
+    // A compressed pool is read, inflated and compacted on a worker, its
+    // parts handed back without a copy: a large pool takes most of a second.
+    final ({PoolParts parts, Map<int, int> bases}) c;
     if (path.endsWith('.gz')) {
       final read = files.reader(path);
-      bytes = (await Isolate.run(
-        () => TransferableTypedData.fromList([_inflated(read())]),
-      )).materialize().asUint8List();
+      c = await Isolate.run(
+        () => compactPoolParts(
+          cookedPoolParts(_inflated(read())),
+          vertexCount,
+          batches,
+        ),
+      );
     } else {
-      bytes = await files.readAsync(path);
+      final bytes = await files.readAsync(path);
+      c = compactPoolParts(cookedPoolParts(bytes), vertexCount, batches);
     }
-    _pools[i] ??= _makePool(i, bytes);
+    _pools[i] ??= _poolOf(c);
   }
 
   /// The GLB of a pool file read whole: a `.glb.gz` inflated.
@@ -411,17 +418,40 @@ class _CookedSceneGpu {
     final b => Uint8List.fromList(b),
   };
 
+  // alloc-cold: a pool's first use.
+  /// The first index, index count and base vertex of each batch of pool
+  /// [i], for [compactPoolParts].
+  Int64List _batchesOf(int i) {
+    final out = <int>[];
+    for (final list in scene.meshes.values) {
+      for (final b in list) {
+        if (b.pool == i) out.addAll([b.firstIndex, b.indexCount, b.baseVertex]);
+      }
+    }
+    return Int64List.fromList(out);
+  }
+
   // The miss path is a method of its own. An inline closure that captures
   // the key would allocate a context on every call.
   // alloc-cold: a pool's first use.
-  _PoolGpu _makePool(int i, [Uint8List? read]) {
+  _PoolGpu _makePool(int i) {
     final path = scene.pools[i].file;
-    final parts = cookedPoolParts(
-      read ??
-          (path.endsWith('.gz')
-              ? _inflated(files.read(path))
-              : files.read(path)),
+    final bytes = path.endsWith('.gz')
+        ? _inflated(files.read(path))
+        : files.read(path);
+    return _poolOf(
+      compactPoolParts(
+        cookedPoolParts(bytes),
+        scene.pools[i].vertexCount,
+        _batchesOf(i),
+      ),
     );
+  }
+
+  // alloc-cold: a pool's first use.
+  /// The device buffers of a pool's parts [c] without the vertices that no
+  /// batch reads.
+  static _PoolGpu _poolOf(({PoolParts parts, Map<int, int> bases}) c) {
     gpu.BufferView view(Uint8List b) {
       final bytes = b.isEmpty ? Uint8List(16) : b;
       gpu.GpuMemory.tag = 'buffer.pulledPool';
@@ -430,16 +460,23 @@ class _CookedSceneGpu {
       return gpu.BufferView(buf, offsetInBytes: 0, lengthInBytes: bytes.length);
     }
 
-    return _PoolGpu(view(parts.indices), {
-      for (final MapEntry(:key, :value) in parts.streams.entries)
+    return _PoolGpu(view(c.parts.indices), {
+      for (final MapEntry(:key, :value) in c.parts.streams.entries)
         key: view(value),
-    });
+    }, c.bases);
   }
 }
 
 class _PoolGpu {
-  _PoolGpu(this.indices, this.streams);
+  _PoolGpu(this.indices, this.streams, this._bases);
   final gpu.BufferView indices;
+
+  /// The new base vertex of each cooked one whose vertices moved when the
+  /// vertices that no batch reads were left out ([compactPoolParts]).
+  final Map<int, int> _bases;
+
+  /// The base vertex that a batch of cooked base vertex [base] reads with.
+  int baseVertexOf(int base) => _bases[base] ?? base;
 
   /// The streams by name, such as `POSITION`, `UV5` and `_COLOR_1`.
   final Map<String, gpu.BufferView> streams;
