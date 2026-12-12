@@ -224,8 +224,9 @@ final class _Reads {
   }
 
   static void _idle() {
-    if (_one.isEmpty && _many.isEmpty && _owned.isEmpty)
+    if (_one.isEmpty && _many.isEmpty && _owned.isEmpty) {
       _receive?.keepIsolateAlive = false;
+    }
   }
 }
 
