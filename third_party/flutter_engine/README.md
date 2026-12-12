@@ -525,6 +525,14 @@ first release with the patch.
   texture into a buffer moves the texture for a transfer read, a copy of a texture into another or a resize moves the
   destination to shader-read after the transfer write, and a copy of a texture level into a buffer makes the buffer
   visible to later reads. flutter_gpu's G22 and gpu_smoke's `lib/optional_features.dart` use the bits.
+- `0047-vulkan-command-pool-trim.patch` (not in a release yet) keeps fewer command buffers in Vulkan's recycled command
+  pools. A recycled pool that holds more than 64 command buffers frees them and resets with `eReleaseResources`, and
+  the recycler keeps at most 8 idle pools and destroys a pool past that limit. Before the patch a pool kept every
+  command buffer of its busiest moment for reuse, and the driver kept its memory for each. One `Texture.overwrite`
+  takes a command buffer of its own, and a scene's load fills a pool with hundreds of them. On the RTX 4060 Ti with
+  driver 610 the driver's memory for command buffers grew by about 40 MB with each session of a game that loaded its
+  scenes again. The patch touches only `command_pool_vk.cc`. It built incrementally on the tree of prismarine12 in
+  56 s for Linux x64 at 8 jobs.
 
 ## Checks of the current release
 

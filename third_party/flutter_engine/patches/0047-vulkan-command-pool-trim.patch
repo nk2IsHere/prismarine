@@ -1,0 +1,68 @@
+From 85237f4917243c35defdd743c816bf3bad0abb8e Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Sat, 12 Dec 2026 01:35:54 +0100
+Subject: [PATCH] impeller (prismarine): command pools that keep fewer command
+ buffers
+
+The recycler of Vulkan command pools reset a pool without
+eReleaseResources unless it held more than 16 unused command buffers, and
+kept the pool's command buffers for reuse. A pool that a burst of texture
+uploads filled, one command buffer for each Texture.overwrite of a scene's
+load, kept hundreds of command buffers and the memory that the driver holds
+for each. On an NVIDIA driver that memory grew by about 40 MB with each
+session of a game that loaded its scenes again.
+
+A recycled pool now frees its command buffers and the driver's memory when
+it holds more than 64, and the recycler keeps at most 8 idle pools. A pool
+past that limit is destroyed with its command buffers.
+---
+ .../backend/vulkan/command_pool_vk.cc         | 26 +++++++++++++++++++
+ 1 file changed, 26 insertions(+)
+
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/command_pool_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/command_pool_vk.cc
+index 97e31bedef..21198f1fb0 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/command_pool_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/command_pool_vk.cc
+@@ -18,6 +18,13 @@
+ 
+ namespace impeller {
+ 
++namespace {
++// prismarine: the command buffers that a recycled pool keeps for reuse.
++constexpr size_t kKeptCommandBufferLimit = 64u;
++// prismarine: the idle pools that the recycler keeps.
++constexpr size_t kRecycledPoolLimit = 8u;
++}  // namespace
++
+ // Holds the command pool in a background thread, recyling it when not in use.
+ class BackgroundCommandPoolVK final {
+  public:
+@@ -286,6 +293,25 @@ void CommandPoolRecyclerVK::Reclaim(
+     return;
+   }
+   auto device = strong_context->GetDevice();
++  // prismarine: a pool past the limit of idle pools is destroyed with its
++  // command buffers, which are freed before it.
++  bool keep = false;
++  {
++    Lock recycled_lock(recycled_mutex_);
++    keep = recycled_.size() < kRecycledPoolLimit;
++  }
++  if (!keep) {
++    buffers.clear();
++    pool.reset();
++    return;
++  }
++  // prismarine: a pool that holds more command buffers than a frame uses,
++  // such as after a burst of texture uploads, frees them with the memory that
++  // the driver keeps for them. A reset without eReleaseResources keeps that
++  // memory for as long as the pool is recycled.
++  if (buffers.size() > kKeptCommandBufferLimit) {
++    should_trim = true;
++  }
+   vk::CommandPoolResetFlags flags;
+   if (should_trim) {
+     buffers.clear();
+-- 
+2.53.0
+
