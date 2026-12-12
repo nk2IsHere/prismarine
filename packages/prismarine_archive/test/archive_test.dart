@@ -46,6 +46,11 @@ void main() {
     expect((e.size, e.method, e.time), (200000, 93, 1764676800));
     expect(a.read(i), _text(200000));
     expect(a.read(i, 1000, 10), _text(200000).sublist(1000, 1010));
+    final owned = a.readOwned(i);
+    expect(owned.bytes, _text(200000));
+    owned
+      ..free()
+      ..free();
     final s = a.find('audio/x.ogg')!;
     expect(a.entry(s).stored, isTrue);
     final raw = File(out).openSync()..setPositionSync(a.dataOffset(s));

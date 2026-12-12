@@ -380,6 +380,16 @@ final class Archive {
     return _view(p, n);
   }
 
+  /// Reads entry [i] whole into native memory that the caller frees with
+  /// [OwnedBytes.free] once it is done with the bytes. The read checks the
+  /// CRC.
+  OwnedBytes readOwned(int i) {
+    final n = size(i);
+    final p = archiveRead(handle, i, 0, n);
+    if (p == nullptr) _throw();
+    return OwnedBytes._(p.asTypedList(n), p);
+  }
+
   /// Reads entry [i], or [length] bytes of it from [start], on a thread of
   /// the library while this isolate goes on. The bytes are native memory as
   /// [read] gives them.
@@ -405,6 +415,26 @@ final class Archive {
       malloc.free(idx);
       malloc.free(outs);
     }
+  }
+}
+
+/// Bytes that their reader frees, in native memory or in the Dart heap.
+final class OwnedBytes {
+  OwnedBytes._(this.bytes, this._p);
+
+  /// Wraps [bytes] of the Dart heap. [free] leaves them to the collector.
+  OwnedBytes.heap(this.bytes) : _p = nullptr;
+
+  /// The bytes. They are not read after [free].
+  final Uint8List bytes;
+  Pointer<Uint8> _p;
+
+  /// Frees the native memory of [bytes]. A second call does nothing.
+  void free() {
+    final p = _p;
+    if (p == nullptr) return;
+    _p = nullptr;
+    archiveFree(p.cast());
   }
 }
 
