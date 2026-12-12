@@ -532,6 +532,13 @@ first release with the patch.
   takes a command buffer of its own, and a scene's load fills a pool with hundreds of them. On the RTX 4060 Ti with
   driver 610 the driver's memory for command buffers grew by about 40 MB with each session of a game that loaded its
   scenes again. The patch touches only `command_pool_vk.cc`.
+- `0048-vulkan-backing-store-free-images.patch` (not in a release yet) lets go of the free backing-store images of the
+  Linux and Windows embedders that no frame takes again. `McsmVulkanDevice` kept up to four released images for reuse,
+  whatever their size, and took one only for a backing store of the same size. A view that changed its size kept its
+  old images until the end: on the workstation's 3840 x 2160 monitor at a scale of 1.25 the view starts at 6144 x 3456
+  and draws at 2664 x 1638 and 2560 x 1440 before 3840 x 2160, and the three earlier sizes held 113 MB of device memory.
+  A free image that no frame took in the next eight releases now goes. The patch touches only `mcsm_vulkan_device.cc`
+  and its header.
 
 ## Checks of the current release
 

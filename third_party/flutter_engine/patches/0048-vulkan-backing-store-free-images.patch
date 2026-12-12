@@ -1,0 +1,84 @@
+From 5b8cee19c3f4b2095bc0fa9fe4c58a89b530f2c7 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Sat, 12 Dec 2026 13:47:50 +0100
+Subject: [PATCH] linux, windows (prismarine): free backing-store images that
+ no frame takes again go
+
+McsmVulkanDevice kept up to four released backing-store images for reuse, whatever their size, and took one only for
+a backing store of the same size. A view that changed its size left its old images in the list for good: the player
+on a 3840 x 2160 monitor at a scale of 1.25 starts at 6144 x 3456, then draws at 2664 x 1638, 2560 x 1440 and
+3840 x 2160, and the first three sizes held 113 MB of device memory until the end. A free image that no frame took in
+the next eight releases now goes.
+---
+ .../platform/common/mcsm_vulkan_device.cc     | 24 +++++++++++++++++--
+ .../platform/common/mcsm_vulkan_device.h      |  4 ++++
+ 2 files changed, 26 insertions(+), 2 deletions(-)
+
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
+index bbe7174060..079774cc3e 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
+@@ -912,16 +912,36 @@ void McsmVulkanDevice::ReleaseImage(Image* image) {
+   if (image->refs.fetch_sub(1) != 1) {
+     return;
+   }
++  // A free image that no frame took in the next eight releases has a size
++  // that no view draws at any more, such as the size of a view before its
++  // resize. It goes, and the free list holds the sizes in use.
++  constexpr uint64_t kUnusedReleases = 8;
++  std::vector<Image*> stale;
+   {
+     // The queue orders the next frame's use of a kept image after this
+     // one's.
+     std::scoped_lock lock(free_mutex_);
++    const uint64_t now = ++released_;
++    for (auto it = free_images_.begin(); it != free_images_.end();) {
++      if (now - (*it)->freed_at > kUnusedReleases) {
++        stale.push_back(*it);
++        it = free_images_.erase(it);
++      } else {
++        ++it;
++      }
++    }
+     if (image->format == backing_format_ && free_images_.size() < 4) {
++      image->freed_at = now;
+       free_images_.push_back(image);
+-      return;
++      image = nullptr;
+     }
+   }
+-  DestroyImage(image);
++  for (Image* s : stale) {
++    DestroyImage(s);
++  }
++  if (image != nullptr) {
++    DestroyImage(image);
++  }
+ }
+ 
+ void McsmVulkanDevice::SetBackingFormat(VkFormat format) {
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
+index 0e59c32cb7..7f199d6848 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
+@@ -51,6 +51,8 @@ class McsmVulkanDevice {
+     uint32_t height = 0;
+     VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+     std::atomic<int> refs{2};
++    // The count of released images when this one went into the free list.
++    uint64_t freed_at = 0;
+   };
+ 
+   // Null with [error] set when there is no usable Vulkan (no loader, no
+@@ -146,6 +148,8 @@ class McsmVulkanDevice {
+   std::atomic<VkFormat> backing_format_{VK_FORMAT_B8G8R8A8_UNORM};
+   std::mutex free_mutex_;
+   std::vector<Image*> free_images_;
++  // The images released into the free list so far.
++  uint64_t released_ = 0;
+   std::array<uint8_t, 16> device_uuid_ = {};
+   VkPhysicalDeviceProperties properties_ = {};
+   VkPhysicalDeviceMemoryProperties memory_properties_ = {};
+-- 
+2.53.0
+
