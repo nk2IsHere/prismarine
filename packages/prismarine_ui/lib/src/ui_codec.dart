@@ -3,8 +3,8 @@ part of 'ui_model.dart';
 // A delta has the form of a byte with the reset flag, the count of screens,
 // then per screen its name, open byte, time, the names of the items removed
 // and the items changed. An item has its name, a byte that is 1 when it
-// comes whole, its time and its values: all of them when it comes whole,
-// else the keys that changed. A last byte says whether the replaced views
+// comes whole, its time and its values. A whole item has all of its values,
+// another the keys that changed. A last byte is 1 when the replaced views
 // follow with their count and names. Counts and lengths are unsigned LEB128.
 // After a reset every screen comes with all of its items whole.
 

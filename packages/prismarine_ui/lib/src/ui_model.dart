@@ -22,8 +22,8 @@ final class UiItem {
   /// their first change.
   final _keys = KeptList<String>();
 
-  /// True while the next delta sends the item whole: an item made or a key
-  /// removed since the last delta.
+  /// True while the next delta sends the item whole, for an item made or a
+  /// key removed since the last delta.
   bool _whole = true;
 
   /// True while the item is in its screen's [UiScreen._changed], under

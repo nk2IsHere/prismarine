@@ -184,7 +184,7 @@ mod tests {
         let (a, b) = (vec![1u8; 5000], vec![2u8; 70]);
         let mut both = gz(&a);
         both.extend(gz(&b));
-        // The last member's size is not the file's, and the file inflates
+        // The last member's size is not the file's. The file inflates
         // through the growing buffer.
         let mut ab = a.clone();
         ab.extend(&b);
