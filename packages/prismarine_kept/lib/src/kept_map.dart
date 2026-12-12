@@ -99,10 +99,11 @@ final class KeptMap<K extends Object, V> extends MapBase<K, V> {
     return -1;
   }
 
-  /// Makes room for one more entry. Packs the live entries when removals
-  /// left half of the entries free, else doubles the capacity.
+  /// Makes room for one more entry. Packs the live entries in place when
+  /// removals left half of the entries free, else doubles the capacity.
   void _grow() {
-    final size = _length * 2 <= _keys.length ? _keys.length : _keys.length * 2;
+    if (_length * 2 <= _keys.length) return _pack();
+    final size = _keys.length * 2;
     final keys = List<Object?>.filled(size, null);
     final values = List<Object?>.filled(size, null);
     final hashes = Int32List(size);
@@ -125,6 +126,31 @@ final class KeptMap<K extends Object, V> extends MapBase<K, V> {
     _values = values;
     _hashes = hashes;
     _index = index;
+    _used = n;
+    _changes++;
+  }
+
+  /// Moves the live entries to the front in their order and indexes them
+  /// again, in the storage that the map has.
+  void _pack() {
+    final keys = _keys, values = _values, hashes = _hashes, index = _index;
+    final mask = index.length - 1;
+    index.fillRange(0, index.length, 0);
+    var n = 0;
+    for (var i = 0; i < _used; i++) {
+      final k = keys[i];
+      if (identical(k, _gone)) continue;
+      keys[n] = k;
+      values[n] = values[i];
+      final h = hashes[n] = hashes[i];
+      var s = _slot(h, mask);
+      while (index[s] != 0) {
+        s = (s + 1) & mask;
+      }
+      index[s] = ++n;
+    }
+    keys.fillRange(n, _used, null);
+    values.fillRange(n, _used, null);
     _used = n;
     _changes++;
   }

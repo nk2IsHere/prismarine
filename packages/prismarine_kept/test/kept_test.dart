@@ -67,6 +67,26 @@ void main() {
     expect(m.keys.toList(), [997, 998, 999]);
   });
 
+  test('entries moved to the end keep their order across packs', () {
+    final m = KeptMap<int, String>();
+    final ref = <int, String>{};
+    for (var i = 0; i < 20; i++) {
+      m[i] = ref[i] = 'v$i';
+    }
+    for (var round = 0; round < 50; round++) {
+      for (var i = 0; i < 20; i += 3) {
+        final k = (i * 7 + round) % 20;
+        m[k] = m.remove(k)!;
+        ref[k] = ref.remove(k)!;
+      }
+      expect(m.keys.toList(), ref.keys.toList());
+      expect(m.values.toList(), ref.values.toList());
+    }
+    for (final k in ref.keys) {
+      expect(m[k], ref[k]);
+    }
+  });
+
   test('identity maps tell equal keys apart', () {
     final a = [1], b = [1];
     final m = KeptMap<List<int>, String>.identity()

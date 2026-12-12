@@ -37,7 +37,7 @@ class PlanReader {
 
   /// The rows of each pass as the writer sent them, by pass and row id in
   /// the writer's order, with the set last made of them.
-  final _rowTables = <String, LinkedHashMap<int, DrawPlan>>{};
+  final _rowTables = <String, KeptMap<int, DrawPlan>>{};
   final _rowSets = <String, RowSet>{};
 
   /// Returns the rows of [pass] as PlanWriter._rows sent them. The table
@@ -46,7 +46,8 @@ class PlanReader {
   RowSet? _rows(String pass) {
     final mode = _int();
     if (mode == 0) return null;
-    final table = _rowTables[pass] ??= LinkedHashMap();
+    // A row that moves goes to the end in place, without a rehash.
+    final table = _rowTables[pass] ??= KeptMap();
     final bounds = _rowBounds[pass] ??= {};
     if (mode == 2) {
       table.clear();
@@ -77,7 +78,7 @@ class PlanReader {
     if (hasBounds) {
       // Filled directly, without a list of boxed doubles per row.
       for (var i = 0; i < ids.length; i++) {
-        final b = bounds[ids[i]] = Float32List(10);
+        final b = bounds[ids[i]] ??= Float32List(10);
         for (var k = 0; k < 10; k++) {
           b[k] = _double();
         }
