@@ -11,7 +11,7 @@ final _keptMode = envVar('KEPT_DRAWS');
 /// The places of a frame table: the buffer of the role places of the frame,
 /// the pulled buffers of a pass and the plan's buffers by the order of first
 /// use.
-const _tableRoles = 1, _tablePulled = 5, _tableMax = 256;
+const _tableRoles = 1, _tablePulled = 5, _tableMax = 512;
 
 /// The passes of a draw whose records it keeps.
 const _entriesPerDraw = 6;
@@ -32,10 +32,21 @@ final class _KeptState {
   bool keeping = false;
   final table = KeptList<gpu.DeviceBuffer?>();
   final tableScratch = Uint64List(_tableMax);
+
+  /// The places of the plan buffers that recorded draws bind, or -1 for such
+  /// a buffer that waits for a place. A buffer that only dispatches bind has
+  /// no entry and no place.
   final tablePlanBuffers = <String, int>{};
 
-  /// The plan buffers with a place in the table.
+  /// The places of the table made for plan buffers, used or free.
   int tablePlaced = 0;
+
+  /// The plan buffers that the runner let go of while they had a place. Such
+  /// a buffer keeps its place when the plan names it again. Another buffer
+  /// takes the place when the table is full. Each such reuse moves the frame
+  /// stamp and [placesReused] counts them.
+  final droppedPlaced = KeptList<String>();
+  int placesReused = 0;
 
   /// The records of each pass by its name, which a pass that the plan sends
   /// anew under the same name and with the same formats takes over.
@@ -85,8 +96,8 @@ final class _KeptState {
   final runCounts = Int32List(7);
   final counts = Int32List(7);
 
-  /// The moves of each part of the stamp: targets, none, block store, role
-  /// places, cooked scenes let go and cooked scenes closed.
+  /// The moves of each part of the stamp: targets, reused table places, block
+  /// store, role places, cooked scenes let go and cooked scenes closed.
   final moves = Int32List(6);
 }
 
@@ -206,22 +217,23 @@ extension _RunnerKeptDraws on FrameRunner {
     final epoch = _store?.epoch ?? -1;
     final places = _host?.placesGen ?? -1;
     final scenes = pulled?._scenes.epoch ?? -1;
+    final reused = _kept.placesReused;
     if (k[0] != _texGen ||
-        k[1] != 0 ||
+        k[1] != reused ||
         k[2] != epoch ||
         k[3] != places ||
         k[4] != _pulledScenesFreed ||
         k[5] != scenes) {
       final m = _kept.moves;
       if (k[0] != _texGen) m[0]++;
-      if (k[1] != 0) m[1]++;
+      if (k[1] != reused) m[1]++;
       if (k[2] != epoch) m[2]++;
       if (k[3] != places) m[3]++;
       if (k[4] != _pulledScenesFreed) m[4]++;
       if (k[5] != scenes) m[5]++;
       k
         ..[0] = _texGen
-        ..[1] = 0
+        ..[1] = reused
         ..[2] = epoch
         ..[3] = places
         ..[4] = _pulledScenesFreed
@@ -262,19 +274,57 @@ extension _RunnerKeptDraws on FrameRunner {
       t[i] = null;
     }
     for (final name in plan.buffers.keys) {
-      final at = _kept.tablePlanBuffers[name] ?? _newTablePlace(name, t);
+      var at = _kept.tablePlanBuffers[name];
+      if (at == null) continue;
+      if (at < 0) at = _placeFor(name, t);
       if (at >= 0) t[at] = _current[name];
     }
   }
 
-  // alloc-cold: a plan buffer's first run.
-  int _newTablePlace(String name, KeptList<gpu.DeviceBuffer?> t) {
-    final at = _tableRoles + _tablePulled + _kept.tablePlaced;
-    if (at >= _tableMax) return _kept.tablePlanBuffers[name] = -1;
-    _kept.tablePlanBuffers[name] = at;
-    _kept.tablePlaced++;
-    t.add(null);
-    return at;
+  /// Gives the plan buffer [name] a place in the table [t]: a new one while
+  /// the table has room, else the place of a buffer that the runner let go
+  /// of and the plan has not named since. The records made before then bind
+  /// another buffer at a reused place, and the frame stamp moves. Returns -1
+  /// when no place is free.
+  int _placeFor(String name, KeptList<gpu.DeviceBuffer?> t) {
+    final made = _tableRoles + _tablePulled + _kept.tablePlaced;
+    if (made < _tableMax) {
+      _kept.tablePlaced++;
+      // alloc: a plan buffer's first place in the table
+      t.add(null);
+      return _kept.tablePlanBuffers[name] = made;
+    }
+    final dropped = _kept.droppedPlaced;
+    while (dropped.isNotEmpty) {
+      final old = dropped.removeLast();
+      if (_bufferRun.containsKey(old)) continue;
+      final at = _kept.tablePlanBuffers.remove(old);
+      if (at == null || at < 0) continue;
+      _kept.placesReused++;
+      return _kept.tablePlanBuffers[name] = at;
+    }
+    return -1;
+  }
+
+  /// Notes that the draw being recorded binds the plan buffer [name] without
+  /// a place in the frame table. The record binds another buffer in the next
+  /// run. The buffer gets a place in the next run's table.
+  void _keptUnplaced(String name) {
+    _kept.unsteady = true;
+    // alloc: a plan buffer's first bind by a recorded draw
+    _kept.tablePlanBuffers[name] ??= -1;
+  }
+
+  /// Notes that the runner let go of the plan buffer [name]. Its place stays
+  /// its own until another buffer needs it.
+  void _freePlace(String name) {
+    final at = _kept.tablePlanBuffers[name];
+    if (at == null) return;
+    if (at < 0) {
+      _kept.tablePlanBuffers.remove(name);
+      return;
+    }
+    _kept.droppedPlaced.add(name);
   }
 
   /// Starts the records of [p], the pass named [name], in [pass] for this run,

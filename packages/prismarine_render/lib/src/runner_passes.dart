@@ -91,7 +91,7 @@ extension _RunnerPasses on FrameRunner {
     // A plan buffer without a place in the frame table is another one in the
     // next run.
     if (_kept.recordingDraw && (_kept.tablePlanBuffers[r.buffer] ?? -1) < 0) {
-      _kept.unsteady = true;
+      _keptUnplaced(r.buffer);
     }
     final views = _bufferViews[b] ?? _viewsOf(b);
     final key = r.offset * 0x100000000 + length;

@@ -854,6 +854,12 @@ class FrameRunner {
               had.offset == r.offset &&
               had.length == (r.size ?? buf.sizeInBytes - r.offset) &&
               had.format == format) {
+            // A plan buffer without a place in the frame table is another
+            // one in the next run.
+            if (_kept.recordingDraw &&
+                (_kept.tablePlanBuffers[r.buffer] ?? -1) < 0) {
+              _keptUnplaced(r.buffer);
+            }
             continue;
           }
           view = _bufferView(r);

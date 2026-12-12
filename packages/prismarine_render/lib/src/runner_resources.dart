@@ -565,6 +565,7 @@ extension RunnerResources on FrameRunner {
       _buffers.remove(name)?.forEach(_release);
       _bufferSizes.remove(name);
       _current.remove(name);
+      _freePlace(name);
       dropped = true;
       return true;
     });

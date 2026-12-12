@@ -68,6 +68,16 @@ final class _DrawFixed {
     return _streamViews[r._frame] ??= _makeStreamViews(r, g);
   }
 
+  /// Returns the buffers of the streams of [g].
+  List<String> streamBuffers(DrawMeshGeometry g) =>
+      _streamBuffers ??= _makeStreamBuffers(g);
+  List<String>? _streamBuffers;
+
+  // alloc-cold: once per draw with streams.
+  static List<String> _makeStreamBuffers(DrawMeshGeometry g) => [
+    for (final (ref, _, _) in g.streams.values) ref.buffer,
+  ];
+
   /// Returns the buffers of the streams of [g] that a view binds to their
   /// end.
   List<String> streamsToEnd(DrawMeshGeometry g) =>
@@ -252,6 +262,14 @@ extension _RunnerRecord on FrameRunner {
           final toEnd = fixed.streamsToEnd(g);
           for (var n = 0; n < toEnd.length; n++) {
             _keptSize(toEnd[n]);
+          }
+          // A stream of a plan buffer without a place in the frame table
+          // binds another buffer in the next run.
+          final names = fixed.streamBuffers(g);
+          for (var n = 0; n < names.length; n++) {
+            if ((_kept.tablePlanBuffers[names[n]] ?? -1) < 0) {
+              _keptUnplaced(names[n]);
+            }
           }
         }
         for (var n = 0; n < streams.length; n++) {
