@@ -6,12 +6,23 @@ part of 'frame_runner.dart';
 /// filled with the (0, 0, 0, 1) of Direct3D, since the engine fetches the
 /// declared width.
 final class _InlinePack {
-  _InlinePack(this.layout, this.stride, this.steps, this.droppedCount);
+  _InlinePack(
+    this.layout,
+    this.stride,
+    this.inputStride,
+    this.steps,
+    this.droppedCount,
+  );
 
   final gpu.VertexLayout layout;
 
   /// The bytes of a packed vertex.
   final int stride;
+
+  /// The bytes of a vertex of the inline geometry that this packing reads,
+  /// which differs from [stride] whenever the shader reads more floats than
+  /// the vertices have or the vertices have inputs it drops.
+  final int inputStride;
 
   /// Five numbers per input: 1 for unsigned normalized bytes and 0 for
   /// floats, the floats that the vertices have, the byte offset of the input
@@ -76,7 +87,7 @@ extension _RunnerInline on FrameRunner {
     if (list != null) {
       for (var i = 0; i < list.length; i++) {
         final p = list[i];
-        if (p.droppedCount == dropped.length && p.stride == g.stride) {
+        if (p.droppedCount == dropped.length && p.inputStride == g.stride) {
           return p;
         }
       }
@@ -134,6 +145,7 @@ extension _RunnerInline on FrameRunner {
         buffers: [gpu.VertexBuffer(strideInBytes: at, attributes: attrs)],
       ),
       at,
+      g.stride,
       Int32List.fromList(steps),
       dropped.length,
     );
