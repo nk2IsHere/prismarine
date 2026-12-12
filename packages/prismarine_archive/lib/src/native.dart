@@ -247,3 +247,33 @@ external int archiveHolds(
   NativeBytes name,
   int nameLen,
 );
+
+@ffi.Native<NativeBytes Function(ffi.Uint64)>(
+  symbol: 'prismarine_archive_alloc',
+  isLeaf: true,
+)
+external NativeBytes archiveAlloc(int len);
+
+@ffi.Native<
+  NativeBytes Function(NativeBytes, ffi.Uint64, ffi.Pointer<ffi.Uint64>)
+>(symbol: 'prismarine_archive_gunzip')
+external NativeBytes archiveGunzip(
+  NativeBytes gz,
+  int len,
+  ffi.Pointer<ffi.Uint64> outLen,
+);
+
+@ffi.Native<
+  ffi.Int32 Function(
+    NativeBytes,
+    ffi.Uint64,
+    ffi.Pointer<NativePort>,
+    ffi.Uint64,
+  )
+>(symbol: 'prismarine_archive_gunzip_async')
+external int archiveGunzipAsync(
+  NativeBytes gz,
+  int len,
+  ffi.Pointer<NativePort> port,
+  int token,
+);

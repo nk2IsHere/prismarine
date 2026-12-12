@@ -9,6 +9,8 @@ import 'package:ffi/ffi.dart';
 
 import 'native.dart';
 
+part 'gunzip.dart';
+
 /// A failed call of the archive library, with its message.
 final class ArchiveException implements Exception {
   ArchiveException(this.message);
@@ -144,6 +146,7 @@ final class _Holder implements Finalizable {}
 final class _Reads {
   static final _one = <int, Completer<Uint8List>>{};
   static final _many = <int, Completer<List<Uint8List>>>{};
+  static final _owned = <int, Completer<OwnedBytes>>{};
   static var _next = 0;
   static RawReceivePort? _receive;
   static Pointer<NativePort> _native = nullptr;
@@ -195,7 +198,8 @@ final class _Reads {
     }
   }
 
-  /// Receives `[token, bytes]`, `[token, [bytes, ...]]` or `[token, error]`.
+  /// Receives `[token, bytes]`, `[token, [bytes, ...]]`, `[token, [address,
+  /// length]]` of a gunzip or `[token, error]`.
   static void _land(Object? message) {
     final m = message as List<Object?>;
     final token = m[0] as int;
@@ -211,12 +215,17 @@ final class _Reads {
       } else {
         c.complete([for (final b in payload as List<Object?>) b as Uint8List]);
       }
+    } else if (_owned.remove(token) case final c?) {
+      failure == null
+          ? c.complete(_ownedOf(payload as List<Object?>))
+          : c.completeError(failure);
     }
     _idle();
   }
 
   static void _idle() {
-    if (_one.isEmpty && _many.isEmpty) _receive?.keepIsolateAlive = false;
+    if (_one.isEmpty && _many.isEmpty && _owned.isEmpty)
+      _receive?.keepIsolateAlive = false;
   }
 }
 

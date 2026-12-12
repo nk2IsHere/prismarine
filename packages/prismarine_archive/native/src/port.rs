@@ -111,7 +111,19 @@ impl Port {
         self.post(&mut array(&mut items))
     }
 
-    fn send_error(&self, token: u64, e: &str) {
+    /// Posts `[token, [address, length]]` of the buffer `p` of `n` bytes,
+    /// which the isolate then owns and frees. Returns whether the VM took it.
+    pub(crate) fn send_owned(&self, token: u64, p: *mut u8, n: usize) -> bool {
+        let int = |v: i64| CObject {
+            kind: K_INT64,
+            value: Value { int64: v },
+        };
+        let (mut a, mut l) = (int(p as i64), int(n as i64));
+        let mut parts = [&mut a as *mut CObject, &mut l as *mut CObject];
+        self.send(token, &mut array(&mut parts))
+    }
+
+    pub(crate) fn send_error(&self, token: u64, e: &str) {
         let text = CString::new(e.replace('\0', " ")).unwrap_or_default();
         let mut s = CObject {
             kind: K_STRING,
@@ -199,7 +211,7 @@ pub unsafe extern "C" fn prismarine_archive_port_close(port: *mut c_void) {
 ///
 /// # Safety
 /// `port` came from `prismarine_archive_port_new` and is not closed.
-unsafe fn hold(port: *const Port) -> Arc<Port> {
+pub(crate) unsafe fn hold(port: *const Port) -> Arc<Port> {
     // SAFETY: the caller's contract.
     unsafe {
         Arc::increment_strong_count(port);
