@@ -26,6 +26,7 @@ part 'runner_compute.dart';
 part 'runner_constants.dart';
 part 'runner_draw_cache.dart';
 part 'runner_first_uses.dart';
+part 'runner_inline.dart';
 part 'runner_kept.dart';
 part 'runner_kept_draws.dart';
 part 'runner_passes.dart';
@@ -123,9 +124,7 @@ class FrameRunner {
   /// The one-layer array views of file textures that no cooked array holds,
   /// for the pulled draws (runner_pulled.dart).
   final _fileArrays = Expando<gpu.Texture>('file arrays');
-  final _packed = Expando<Map<Object, (gpu.VertexLayout, Uint8List)>>(
-    'packed inline vertices',
-  );
+  final _inlineState = _InlineState();
   final _samplers = <String, gpu.PrismarineSampler>{};
   final _samplerObjects = Expando<gpu.PrismarineSampler>('samplers by state');
   final _constantObjects = Expando<Map<String, gpu.Texture>>(
@@ -700,6 +699,7 @@ class FrameRunner {
     List<gpu.DeviceBuffer> slots = const [];
     RenderMesh? mesh;
     Uint8List? inlineVertices;
+    var arena = false;
     // The key of the pipeline is the shaders and the feed of the vertex
     // stage, the mesh and the registers fed from frame buffers or the inline
     // layout.
@@ -722,19 +722,11 @@ class FrameRunner {
           .join(',');
       // The same vertices, such as the screen quad, repack once per shader.
       // Their device buffer is then made once too.
-      final Uint8List packed;
-      (layout, packed) =
-          (_packed[g.bytes] ??= {})[(
-            d.vertex,
-            dropped.length,
-            g.stride,
-            registers,
-          )] ??= _inlinePacked(
-            assets.shaderRecord(d.vertex)!,
-            g,
-            dropped,
-          );
-      inlineVertices = packed;
+      final pack = _inlinePackOf(d.vertex, dropped, g, registers);
+      layout = pack.layout;
+      inlineVertices = _inlineVertices(pack, g, recording: pass != null);
+      // Vertices packed into the arena are not kept with the draw.
+      arena = _inlineState.fromArena;
       key = (d.vertex, d.pixel, g.stride, registers);
     } else {
       layout = const gpu.VertexLayout(buffers: []);
@@ -783,7 +775,8 @@ class FrameRunner {
       inlineVertices: inlineVertices,
     );
     if (pass == null || state == null) return setup;
-    _record(pass, d, host, _cacheOf(d).setup = setup, state);
+    if (!arena) _cacheOf(d).setup = setup;
+    _record(pass, d, host, setup, state);
     return setup;
   }
 
