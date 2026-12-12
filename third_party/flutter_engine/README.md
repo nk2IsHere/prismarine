@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine12`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine13`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,10 +51,10 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine12 on the tree of
-prismarine11 the patch was 0046. Each macOS out dir then took 37 to 41 s at 6 jobs and each Linux out dir 59 to 74 s at
-10 jobs. The Windows out dirs took 9¾ minutes for x64 and 4¾ for arm64 in release and 4½ and 4¼ minutes in debug, at
-10 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine13 on the tree of
+prismarine12 the patch was 0047. Each macOS out dir then took 36 to 45 s at 6 jobs and each Linux out dir 68 to 82 s at
+8 jobs. The Windows out dirs took 4½ minutes for x64 and 4 for arm64 in release and 4¾ minutes each in debug, at 8
+jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -525,44 +525,42 @@ first release with the patch.
   texture into a buffer moves the texture for a transfer read, a copy of a texture into another or a resize moves the
   destination to shader-read after the transfer write, and a copy of a texture level into a buffer makes the buffer
   visible to later reads. flutter_gpu's G22 and gpu_smoke's `lib/optional_features.dart` use the bits.
-- `0047-vulkan-command-pool-trim.patch` (not in a release yet) keeps fewer command buffers in Vulkan's recycled command
+- `0047-vulkan-command-pool-trim.patch` (prismarine13) keeps fewer command buffers in Vulkan's recycled command
   pools. A recycled pool that holds more than 64 command buffers frees them and resets with `eReleaseResources`, and
   the recycler keeps at most 8 idle pools and destroys a pool past that limit. Before the patch a pool kept every
   command buffer of its busiest moment for reuse, and the driver kept its memory for each. One `Texture.overwrite`
   takes a command buffer of its own, and a scene's load fills a pool with hundreds of them. On the RTX 4060 Ti with
   driver 610 the driver's memory for command buffers grew by about 40 MB with each session of a game that loaded its
-  scenes again. The patch touches only `command_pool_vk.cc`. It built incrementally on the tree of prismarine12 in
-  56 s for Linux x64 at 8 jobs.
+  scenes again. The patch touches only `command_pool_vk.cc`.
 
 ## Checks of the current release
 
-These checks ran on release prismarine12. It is prismarine11 with patch 0046, which reports the optional features of a
-Vulkan device and fixes the hazards that the synchronization validation of the Khronos layer reported.
+These checks ran on release prismarine13. It is prismarine12 with patch 0047, which keeps fewer command buffers in
+Vulkan's recycled command pools.
 
 - gpu_smoke passes every check on Metal from the fetched macOS arm64 archive without validation, with Metal's API
-  validation and with its API and shader validation. Metal reports the feature bits 524288, 1048576 and 2097152. On
-  Vulkan gpu_smoke passes every check on an RTX 4060 Ti with NVIDIA's driver 610 under a headless GNOME Shell from the
-  fetched Linux x64 archive. It ran without validation and under the Khronos validation layer with its synchronization
-  validation and no message limit. The layer came from Ubuntu's `vulkan-validationlayers`, unpacked without an
-  install. The loader's log showed it loaded and it reported no error and no hazard. With `drawIndirectFirstInstance`
-  and `shaderStorageImageExtendedFormats` in `PRISMARINE_VK_FEATURES_OFF` the renderer line named both features as
-  missing and their bits were off. With `extendedFormatStorage` added, R16G16B16A16 unorm reported no storage support.
-  The layer reported no error and no hazard in these runs too. The checks of prismarine11 and the releases before it
-  pass as before. gpu_smoke has no check of two storage views of one texture array in one compute pass.
+  validation and with its API and shader validation. On Vulkan gpu_smoke passes every check on an RTX 4060 Ti with
+  NVIDIA's driver 610 under a headless GNOME Shell from the fetched Linux x64 archive. It ran without validation and
+  under the Khronos validation layer with its synchronization validation and no message limit. The layer came from
+  Ubuntu's `vulkan-validationlayers`, unpacked without an install. The loader's log showed it loaded and it reported no
+  error and no hazard. The checks of prismarine12 and the releases before it pass as before. gpu_smoke has no check of
+  two storage views of one texture array in one compute pass and none of the command pools of 0047.
 - A game on prismarine built on the fetched macOS arm64 archive gave the frames, events and audio of its D1 reference
   byte for byte. Built on the fetched Linux x64 archive, its D1 frames, events and audio on the RTX were byte for byte
-  the same as on the engine library of prismarine11 and under the validation layer. The renderer line named no missing
-  feature. Under the layer with its synchronization validation the game reported no error and no hazard at D1, at a
-  cliff scene of the second season and in its town with the shadow maps of two lights in one atlas.
-- The impellerc of each macOS out dir kept the bytes of prismarine11. The impellerc of prismarine7 and the one of
+  the same as on the engine library of prismarine12. Under the layer with its synchronization validation the game
+  reported no error and no hazard at D1 and at a cliff scene of the second season. The one warning at the cliffs,
+  a fragment output without a colour attachment, came on prismarine12 too. Five returns from the second season's first
+  episode to the main menu on the RTX kept the anonymous memory of the game at 2.5 to 3.2 GB and the GPU memory of
+  the driver at 2.5 to 3.5 GB. The driver's memory for command buffers grew by about 40 MB per session on prismarine12.
+- The impellerc of each macOS out dir kept the bytes of prismarine12. The impellerc of prismarine7 and the one of
   prismarine6 built the same bundles from the programs of a game on prismarine, 4,044 shaders for Metal and Vulkan in
   414 bundles. Every bundle without an unread block is byte-identical. The two bundles with an unread block differ only
   in the mark of that block, and their code and reflection are identical.
 - The Windows archives are built in a VM and fetched there. gpu_smoke did not build in the VM, where its build hooks
-  failed. It did not build there for prismarine9 to prismarine11 either. The VM has no Vulkan device and no arm64 CPU.
-  gpu_smoke ran on no Windows machine for this release. Each `flutter_windows.dll` of the four Windows out dirs has the
-  `extendedFormatStorage` of 0046 and its program database has `ComputePassVK::McsmMove` of 0045. Each Windows archive
-  holds that DLL byte for byte. On release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD
+  failed. It did not build there for prismarine9 to prismarine12 either. The VM has no Vulkan device and no arm64 CPU.
+  gpu_smoke ran on no Windows machine for this release. Each `flutter_windows.dll` of the four Windows out dirs was
+  built again with 0047, has the `extendedFormatStorage` of 0046 and its program database has
+  `ComputePassVK::McsmMove` of 0045. Each Windows archive holds that DLL byte for byte. On release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD
   620.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
