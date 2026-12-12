@@ -24,7 +24,8 @@ closing it again. It keeps the answer until the file changes.
 Each read is a read at a position of the archive's one file handle, `pread` on macOS and Linux and a read with an
 offset on Windows. Isolates that read side by side share no cursor. A stored entry is read straight into its buffer.
 The packed bytes of a zstd entry are read in one call and decoded with a zstd context that each thread keeps. A part of
-a zstd entry from its start, such as the head of a glTF binary, decodes only as far as the part. Deflate data decodes through `flate2` with `zlib-rs`. A read of a whole entry
+a zstd entry from its start, such as the head of a glTF binary, decodes only as far as the part, with a context of its
+own that goes after the read: a streamed decode's context holds a buffer of the frame's window, several MB. Deflate data decodes through `flate2` with `zlib-rs`. A read of a whole entry
 checks its CRC. Entries of other methods are not read.
 
 `readMany` sorts the entries by their place in the file and reads neighbours less than 256 KB apart in one read of at
