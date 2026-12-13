@@ -3,7 +3,8 @@ import 'package:prismarine_loop/prismarine_loop.dart';
 
 /// Runs [seconds] of display frames of [frame] µs, 120 Hz by default. A step
 /// takes [stepFrames] display frames when the pace allows fewer. Every
-/// [dropEvery]-th step gets no picture. The stages take [stageMs], and the GPU
+/// [dropEvery]-th step gets no picture, and every [lateEvery]-th step takes
+/// two display frames at least. The stages take [stageMs], and the GPU
 /// [slowGpuMs] on every [slowEvery]-th step. Steps that are not [presented]
 /// owe no picture and get none.
 ({int now, int shown}) _run(
@@ -13,6 +14,7 @@ import 'package:prismarine_loop/prismarine_loop.dart';
   required double seconds,
   int stepFrames = 1,
   int dropEvery = 0,
+  int lateEvery = 0,
   double stageMs = 4,
   bool presented = true,
   int frame = 8333,
@@ -25,8 +27,11 @@ import 'package:prismarine_loop/prismarine_loop.dart';
     now += frame;
     if (now < busyUntil) continue;
     if (p.begin(now) < 0) continue;
-    busyUntil = now + (stepFrames - 1) * frame + 1;
     steps++;
+    final frames = lateEvery > 0 && steps % lateEvery == 0 && stepFrames < 2
+        ? 2
+        : stepFrames;
+    busyUntil = now + (frames - 1) * frame + 1;
     if (presented && (dropEvery == 0 || steps % dropEvery != 0)) shown++;
     p.end(
       now + 1000,
@@ -51,10 +56,51 @@ void main() {
     expect(p.downs, 0);
   });
 
-  test('four pictures in five still count as the display rate', () {
+  test('nineteen pictures in twenty still count as the display rate', () {
     final p = pace();
-    _run(p, from: 0, shown: 0, seconds: 10, dropEvery: 5, stageMs: 9);
+    _run(p, from: 0, shown: 0, seconds: 10, dropEvery: 20, stageMs: 9);
     expect(p.divisor, 1);
+  });
+
+  test('four pictures in five take the pace down', () {
+    final p = pace();
+    _run(p, from: 0, shown: 0, seconds: 3, dropEvery: 5, stageMs: 4);
+    expect(p.divisor, 2);
+  });
+
+  test('one late step in ten at 120 Hz takes the pace down for good', () {
+    // A camera pan at 4K on an RTX 4060 Ti: the GPU fits 8.3 ms
+    // on most steps but not all, and every missed display frame jolts the
+    // camera's pan. At pace 2 the same GPU time is on time.
+    final p = pace();
+    var s = _run(p, from: 0, shown: 0, seconds: 3, lateEvery: 10, stageMs: 4);
+    expect(p.divisor, 2);
+    // The GPU's 8 ms fill the faster interval: no try for eight windows.
+    s = _run(
+      p,
+      from: s.now,
+      shown: s.shown,
+      seconds: 6,
+      slowEvery: 1,
+      slowGpuMs: 8,
+    );
+    expect(p.divisor, 2);
+    expect(p.ups, 0);
+  });
+
+  test('a GPU with headroom in the faster interval tries it soon', () {
+    final p = pace();
+    final s = _run(p, from: 0, shown: 0, seconds: 3, lateEvery: 10, stageMs: 4);
+    expect(p.divisor, 2);
+    _run(
+      p,
+      from: s.now,
+      shown: s.shown,
+      seconds: 3,
+      slowEvery: 1,
+      slowGpuMs: 6.5,
+    );
+    expect(p.ups, 1);
   });
 
   test('late steps take the pace down and the slower pace steps evenly', () {
@@ -92,7 +138,7 @@ void main() {
       from: 0,
       shown: 0,
       seconds: 1.5,
-      dropEvery: 3,
+      dropEvery: 6,
       stageMs: 4,
     );
     expect(p.divisor, 1, reason: 'one bad window is not enough');
@@ -101,7 +147,7 @@ void main() {
       from: a.now,
       shown: a.shown,
       seconds: 1.5,
-      dropEvery: 3,
+      dropEvery: 6,
       stageMs: 4,
     );
     expect(p.divisor, 2);
@@ -137,7 +183,7 @@ void main() {
           stageMs: stageMs,
         );
       }
-      for (var w = 1; w <= 100; w++) {
+      for (var w = 1; w <= 150; w++) {
         s = _run(
           p,
           from: s.now,
@@ -153,9 +199,9 @@ void main() {
     // The simulation, the build and the record take 6.5 ms each and 19.5 ms
     // in a row, over the chain's limit.
     final slow = upAfter(6.5), fit = upAfter(4);
-    // In tenths of a second: two windows, or four.
+    // In tenths of a second: two windows, or eight.
     expect(fit, inInclusiveRange(11, 30));
-    expect(slow, inInclusiveRange(fit + 10, 50));
+    expect(slow, inInclusiveRange(fit + 50, 100));
   });
 
   test('a rate that does not hold is tried again after longer waits', () {
@@ -296,13 +342,14 @@ void main() {
     // A window drag: two seconds of late steps.
     s = slow(p, s, 2);
     expect(p.divisor, 2);
-    s = holds(p, s, 6);
+    // The GPU's 22 ms leave no headroom: eight windows before the try.
+    s = holds(p, s, 10);
     expect(p.divisor, 1);
     expect(p.ups, 1);
     // Another burst soon after the try. The next try waits longer.
     s = slow(p, s, 2);
     expect(p.divisor, 2);
-    s = holds(p, s, 4);
+    s = holds(p, s, 10);
     expect(p.divisor, 2);
     holds(p, s, 10);
     expect(p.divisor, 1);

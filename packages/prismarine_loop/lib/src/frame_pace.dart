@@ -5,15 +5,19 @@
 /// only.
 ///
 /// The pace decides once per [window] from the steps in it. It goes down a rate
-/// when steps came late or too few of them got a picture. It tries the faster
-/// rate after some windows that held, two when the time of every stage fits
-/// the faster rate and twice as many when it does not. A try that does not
-/// hold goes back at its first bad window and doubles the wait, up to
-/// [maxWait] windows. The wait starts over once a rate held for 30 s or the
-/// stages got much lighter than before the last failed try. A slow stretch, a
-/// pause, a window drag or a suspend then does not keep the slower rate. A
-/// replay of recorded frames steps one recorded frame each tick and leaves
-/// pacing off.
+/// when more than one step in 30 came late or fewer than nine in ten got a
+/// picture: each late step of a smooth motion shows as a jolt. It tries the
+/// faster rate after two windows that held when nineteen in twenty steps of
+/// every stage took at most 0.85 of the faster interval. A rate that the stages
+/// fill does not hold its steps, and each try of it shakes. Without that
+/// headroom it tries after eight windows at the earliest, since stage times
+/// measured at a slower rate can read longer than the same work at the faster
+/// one. A try that does not hold goes back at its first bad window and doubles
+/// the wait, up to [maxWait] windows. The wait starts over once a rate held for
+/// 30 s or the stages got much lighter than before the last failed try. A slow
+/// stretch, a pause, a window drag or a suspend then does not keep the slower
+/// rate. A replay of recorded frames steps one recorded frame each tick and
+/// leaves pacing off.
 class FramePace {
   FramePace({this.enabled = true, int? fixed, this.maxDivisor = 4})
     : _fixed = fixed,
@@ -165,19 +169,23 @@ class FramePace {
     _frames += frames;
     _loadMs += simMs + uiMs + buildMs + gpuMs;
     if (frames > divisor) _late++;
-    // The limits of the next faster rate. The stages that a tick waits for
-    // must fit its interval. The build and the GPU only bound the pictures.
-    // A rate holds while about four in five steps get their picture. The plan
-    // of a step is built after its simulation tick and recorded on the UI
-    // isolate while the next tick waits for the simulation. That tick is late
-    // unless the three stages together fit two intervals.
+    // The limits of the next faster rate. Every stage, the GPU too, must
+    // leave headroom in its interval: a stage that fills it misses a display
+    // frame whenever it runs a little long. The plan of a step is built after
+    // its simulation tick and recorded on the UI isolate while the next tick
+    // waits for the simulation. That tick is late unless the three stages
+    // together fit well inside two intervals.
     final faster = (divisor > 1 ? divisor - 1 : 1) * intervalUs / 1000;
-    if (simMs > 0.95 * faster) _simOver++;
-    if (uiMs > 0.95 * faster) _uiOver++;
-    if (buildMs > 1.25 * faster) _buildOver++;
-    if (gpuMs > 1.25 * faster) _gpuOver++;
-    if (simMs + buildMs + uiMs > 1.8 * faster) _chainOver++;
+    final limit = _headroom * faster;
+    if (simMs > limit) _simOver++;
+    if (uiMs > limit) _uiOver++;
+    if (buildMs > limit) _buildOver++;
+    if (gpuMs > limit) _gpuOver++;
+    if (simMs + buildMs + uiMs > 1.6 * faster) _chainOver++;
   }
+
+  /// The share of the faster interval that a stage may take for a try.
+  static const _headroom = 0.85;
 
   void _open(int nowUs, int shown) {
     _windowStartUs = nowUs;
@@ -198,8 +206,11 @@ class FramePace {
     }
     final load = _loadMs / _steps;
     _sinceUp++;
-    final bad = 4 * _late > _steps || 100 * pictures < 72 * _steps;
-    final veryBad = 2 * _late > _steps || 100 * pictures < 55 * _steps;
+    // A late step in 30 is four a second at 120 Hz. A camera pan at 4K on an
+    // RTX 4060 Ti with one step in ten late shook, while a scene that holds
+    // 120 on an M2 Pro is late about once in 160 steps.
+    final bad = 30 * _late > _steps || 10 * pictures < 9 * _steps;
+    final veryBad = 8 * _late > _steps || 4 * pictures < 3 * _steps;
     if (bad) {
       _fitWindows = 0;
       _badWindows++;
@@ -229,7 +240,7 @@ class FramePace {
       _fitWindows = 0;
       return false;
     }
-    final most = _steps ~/ 10;
+    final most = _steps ~/ 20;
     final stagesFit =
         _simOver <= most &&
         _uiOver <= most &&
@@ -238,7 +249,7 @@ class FramePace {
         _chainOver <= most;
     final wait = stagesFit
         ? _upHold
-        : (_upHold * 2 > maxWait ? maxWait : _upHold * 2);
+        : (_upHold * 4 > maxWait ? maxWait : _upHold * 4);
     if (++_fitWindows < wait) return false;
     divisor--;
     ups++;
