@@ -63,7 +63,7 @@ extension _RunnerSlots on FrameRunner {
       final role = c.roles[i];
       final want = c.bytes[i];
       if (role != null && role.run == _runs && role.want == want) {
-        if (role.ring) _kept.unsteady = true;
+        if (role.ring) _kept.unsteadyBy(5);
         return role.view!;
       }
       final unsteady = _kept.unsteady;
@@ -86,7 +86,7 @@ extension _RunnerSlots on FrameRunner {
     if (e != null) {
       if (e.run == _runs) {
         // A view of the ring is another one in the next run.
-        if (e.epoch < 0) _kept.unsteady = true;
+        if (e.epoch < 0) _kept.unsteadyBy(6);
         return e.view;
       }
       final store = _store;
@@ -108,7 +108,7 @@ extension _RunnerSlots on FrameRunner {
     for (var u = had; u != null; u = u.next) {
       if (u.want != want) continue;
       if (u.run == _runs) {
-        if (u.epoch < 0) _kept.unsteady = true;
+        if (u.epoch < 0) _kept.unsteadyBy(7);
         return u;
       }
       at = u;
@@ -138,7 +138,7 @@ extension _RunnerSlots on FrameRunner {
       }
     }
     final view = host.emplace(data);
-    _kept.unsteady = true;
+    _kept.unsteadyBy(8);
     if (at != null) {
       // A block bound in an earlier run is written to the ring of this run
       // again and its entry is kept.
@@ -175,7 +175,7 @@ extension _RunnerSlots on FrameRunner {
     final p = host.place(block, want);
     if (p == null) {
       // A role outside the places binds another view in the next run.
-      _kept.unsteady = true;
+      _kept.unsteadyBy(9);
       _kept.roleMisses++;
       return _uniform(host, block, want);
     }

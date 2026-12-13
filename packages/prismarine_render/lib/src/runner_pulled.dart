@@ -464,7 +464,7 @@ extension _RunnerPulled on FrameRunner {
         scene.pool(batch.pool).baseVertexOf(batch.baseVertex),
         Endian.little,
       );
-    final key = (
+    final key = _BucketKey((
       _pulledVertexOf(p, d),
       pixelId,
       // Draws with other constants take other pipelines.
@@ -504,7 +504,7 @@ extension _RunnerPulled on FrameRunner {
             if (layout.bindsTexture(record, key)) ...[key, _textureKey(value)],
         ],
       ]),
-    );
+    ));
     final vb = d.vertexResources.blocks, pb = d.pixelResources.blocks;
     return _PulledDraw(
       _bucketKeys.length < _bucketKeyLimit ? _bucketKeys[key] ??= key : key,
@@ -523,6 +523,7 @@ extension _RunnerPulled on FrameRunner {
         pb[layout.materialBaseBlock] ?? vb[layout.materialBaseBlock],
         pb[layout.materialMainBlock] ?? vb[layout.materialMainBlock],
       ),
+      _blended(d.state),
     );
   }
 
@@ -595,13 +596,29 @@ extension _RunnerPulled on FrameRunner {
         identical(f.wholeRows, rows) &&
         f.wholeFreed == _pulledScenesFreed &&
         whole.rolesHold(_frameBlocks)) {
+      if (_PulledStats.on) _pulledStats.of(pass)[0]++;
       _restoreWhole(f, whole);
     } else {
+      if (_PulledStats.on && bounds == null) {
+        _pulledStats.of(pass)[5 +
+            (whole == null
+                ? 0
+                : !identical(f.wholePass, plan)
+                ? 1
+                : f.wholeVersion != plan.version
+                ? 2
+                : !identical(f.wholeRows, rows)
+                ? 3
+                : f.wholeFreed != _pulledScenesFreed
+                ? 4
+                : 5)]++;
+      }
       // The part of the rows as the last frame made it, while the rows of the
       // reader are the same draws. Only the bytes of the objects are read
       // again, since the block of a moving object is a role.
       final kept = f.kept;
       if (rows != null && kept != null && identical(kept.plans, rows.plans)) {
+        if (_PulledStats.on) _pulledStats.of(pass)[1]++;
         kept.restore(
           pulled!.layout.objectRow,
           f,
@@ -619,6 +636,11 @@ extension _RunnerPulled on FrameRunner {
               ? null
               : _frameBlocks[kept.camera!] ?? kept.camera;
       } else {
+        if (_PulledStats.on) {
+          _pulledStats.of(pass)
+            ..[2] += 1
+            ..[3] += rowCount;
+        }
         for (var i = 0; i < rowCount; i++) {
           _pulledAdd(f, draws, i, bounds, rowCount);
         }
@@ -635,6 +657,7 @@ extension _RunnerPulled on FrameRunner {
               )
             : null;
       }
+      if (_PulledStats.on) _pulledStats.of(pass)[4] += draws.length - rowCount;
       for (var i = rowCount; i < draws.length; i++) {
         _pulledAdd(f, draws, i, bounds, rowCount);
       }

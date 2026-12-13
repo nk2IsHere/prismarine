@@ -20,6 +20,18 @@ abstract final class GpuMemory {
 
   static int _total = 0;
 
+  /// The objects made of each kind since the last [takeMade], for a log of
+  /// what a frame makes.
+  static final _made = <String, int>{};
+
+  /// Returns the objects made of each kind since the last call, and starts
+  /// the counts over.
+  static Map<String, int> takeMade() {
+    final m = Map.of(_made);
+    _made.clear();
+    return m;
+  }
+
   /// The kind device buffers made now count under instead of `buffer`
   /// (`buffer.<owner>`, a constant string; null after): the caller names
   /// what its buffers are for, so the census splits them by owner.
@@ -33,6 +45,7 @@ abstract final class GpuMemory {
     _total += bytes;
     _bytes[kind] = (_bytes[kind] ?? 0) + bytes;
     _counts[kind] = (_counts[kind] ?? 0) + 1;
+    _made[kind] = (_made[kind] ?? 0) + 1;
     _finalizer.attach(o, (kind, bytes), detach: o);
   }
 

@@ -213,7 +213,7 @@ extension _RunnerPulledBinds on FrameRunner {
           if (ref is BufferTexture) {
             final bytes = ref.bytes;
             // The bytes of a role change buffer from run to run.
-            if (bytes.isEmpty) _kept.unsteady = true;
+            if (bytes.isEmpty) _kept.unsteadyBy(2);
             view = _inline(
               bytes.isEmpty ? _frameBlocks[bytes] ?? bytes : bytes,
             );

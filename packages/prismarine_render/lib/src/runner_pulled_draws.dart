@@ -122,6 +122,7 @@ class _PulledDraw {
       tableSize = 0,
       layers = Uint8List(0),
       row = Uint8List(0),
+      blended = false,
       blocks = const _PulledBlocks(null, null, null, null, null);
   _PulledDraw(
     this.key,
@@ -134,9 +135,17 @@ class _PulledDraw {
     this.layers,
     this.row,
     this.blocks,
+    this.blended,
   ) : keyHash = key.hashCode,
       reason = null;
   final String? reason;
+
+  /// Whether the draw blends into any attachment, read once from its state:
+  /// a prepare asks it for every draw of a pass that does not keep the
+  /// plan's order, and the walk to the blend list behind the draw's state
+  /// missed the caches (about 3 % of the UI thread in Beacon Town on the
+  /// RTX).
+  final bool blended;
 
   /// The bucket key, the same object for the forms with equal keys while
   /// [_bucketKeys] holds fewer than its limit, and its hash.
@@ -170,6 +179,23 @@ class _PulledDraw {
 /// Whether [a] and [b] have the same bucket key.
 bool _sameKey(_PulledDraw a, _PulledDraw b) =>
     identical(a.key, b.key) || (a.keyHash == b.keyHash && a.key == b.key);
+
+/// A bucket key with its hash taken once. The value is a record of a dozen
+/// fields with strings and lists, and the buckets of a frame look up their
+/// key once a draw: hashing the record each time took about a twentieth of
+/// the UI thread in Beacon Town's free walk.
+final class _BucketKey {
+  _BucketKey(this.value) : hashCode = value.hashCode;
+  final Record value;
+  @override
+  final int hashCode;
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is _BucketKey &&
+          other.hashCode == hashCode &&
+          other.value == value);
+}
 
 /// The bucket keys made so far, each the one object of its value, up to
 /// [_bucketKeyLimit] keys. A key past the limit stays an object of its own.

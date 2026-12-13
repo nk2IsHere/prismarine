@@ -271,7 +271,7 @@ extension RunnerResources on FrameRunner {
   /// has room. Otherwise a buffer with room for half as many bytes again
   /// takes all of them. The frames in flight read only the bytes of [from].
   gpu.BufferView _grownInline(Uint8List bytes, Uint8List from) {
-    _kept.unsteady = true;
+    _kept.unsteadyBy(3);
     final n = from.length, length = bytes.length;
     final had = _inlineBuffers[from];
     gpu.DeviceBuffer buffer;
@@ -304,7 +304,7 @@ extension RunnerResources on FrameRunner {
     String tag,
   ) {
     final view = _newBuffer(bytes.isEmpty ? Uint8List(16) : bytes, tag);
-    _kept.unsteady = true;
+    _kept.unsteadyBy(4);
     into[bytes] = _InlineBuffer(view, _runs);
     return view;
   }

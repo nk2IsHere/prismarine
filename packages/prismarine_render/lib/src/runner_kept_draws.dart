@@ -58,6 +58,19 @@ final class _KeptState {
   /// to run.
   bool unsteady = false;
 
+  /// The binds that made a record unsteady, by kind, for the log: a role's
+  /// texel bytes, a plan buffer without a place, a pulled role's texel bytes,
+  /// a grown inline block, a new inline block, a role in the ring, a block of
+  /// the ring bound again, a new block in the ring, a role outside the
+  /// places.
+  final unsteadyWhy = List<int>.filled(10, 0);
+
+  /// Marks the draw being recorded unsteady for the reason [why].
+  void unsteadyBy(int why) {
+    unsteady = true;
+    if (_keptMode == 'log') unsteadyWhy[why]++;
+  }
+
   /// True while a draw is recorded. A draw without a record skips the
   /// bookkeeping of its binds.
   bool recordingDraw = false;
@@ -135,6 +148,11 @@ final class _KeptPass {
   final sizeNames = KeptList<String>();
   final sizes = KeptList<int>();
 
+  /// The names of [sizeNames], looked up once a bind of a recorded draw:
+  /// a scan of the names with string compares took about a twentieth of the
+  /// UI thread in Beacon Town's free walk on the RTX.
+  final sizeNamed = KeptSet<String>();
+
   /// True once the check mode reported a difference in this pass.
   bool reported = false;
 
@@ -190,8 +208,13 @@ extension _RunnerKeptDraws on FrameRunner {
       'places, ${_kept.bucketMoves} buckets moved; a run: '
       '${_keptMs(_kept.replayTicks)} ms in replays, '
       '${_keptMs(_kept.recordTicks)} ms in records, '
-      '${_keptMs(_kept.placeTicks)} ms in role places',
+      '${_keptMs(_kept.placeTicks)} ms in role places; unsteady binds by '
+      'kind ${_kept.unsteadyWhy.join(' ')}; the table holds '
+      '${_kept.tablePlaced} plan buffers, unplaced '
+      '${_kept.tablePlanBuffers.entries.where((e) => e.value < 0).map((e) => e.key).take(12).join(' ')}; '
+      'GPU objects made: ${gpu.GpuMemory.takeMade()}',
     );
+    _kept.unsteadyWhy.fillRange(0, _kept.unsteadyWhy.length, 0);
     _kept
       ..sent = 0
       ..recorded = 0
@@ -310,7 +333,7 @@ extension _RunnerKeptDraws on FrameRunner {
   /// a place in the frame table. The record binds another buffer in the next
   /// run. The buffer gets a place in the next run's table.
   void _keptUnplaced(String name) {
-    _kept.unsteady = true;
+    _kept.unsteadyBy(1);
     // alloc: a plan buffer's first bind by a recorded draw
     _kept.tablePlanBuffers[name] ??= -1;
   }
@@ -369,6 +392,7 @@ extension _RunnerKeptDraws on FrameRunner {
       k.gen++;
       k.sizeNames.clear();
       k.sizes.clear();
+      k.sizeNamed.clear();
     }
     _kept.recording = k;
     return k;
@@ -401,11 +425,8 @@ extension _RunnerKeptDraws on FrameRunner {
   void _keptSize(String name) {
     final k = _kept.recording;
     if (k == null || !_kept.recordingDraw) return;
-    final names = k.sizeNames;
-    for (var i = 0; i < names.length; i++) {
-      if (identical(names[i], name) || names[i] == name) return;
-    }
-    names.add(name);
+    if (!k.sizeNamed.add(name)) return;
+    k.sizeNames.add(name);
     k.sizes.add(_bufferSizes[name] ?? -1);
   }
 

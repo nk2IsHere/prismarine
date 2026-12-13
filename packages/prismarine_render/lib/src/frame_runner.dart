@@ -849,7 +849,7 @@ class FrameRunner {
         if (ref is BufferTexture) {
           final b = ref.bytes;
           // The bytes of a role change buffer from run to run.
-          if (b.isEmpty) _kept.unsteady = true;
+          if (b.isEmpty) _kept.unsteadyBy(0);
           view = _inline(b.isEmpty ? _frameBlocks[b] ?? b : b);
           format = ref.format;
         } else if (ref is BufferTextureRef) {

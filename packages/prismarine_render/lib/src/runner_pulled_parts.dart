@@ -92,6 +92,13 @@ class _PulledStats {
   final _us = <int>[];
   int made = 0;
 
+  /// The prepares by pass and path (whole, kept rows, every row added) and
+  /// the draws that went through the add, rows and the rest apart.
+  final paths = <String, List<int>>{};
+
+  // alloc-cold: PRISMARINE_PULLED_STATS runs, a pass's first prepare.
+  List<int> of(String pass) => paths[pass] ??= List<int>.filled(11, 0);
+
   void add(int us, void Function(String)? warn) {
     if (!on) return;
     _us.add(us);
@@ -104,9 +111,12 @@ class _PulledStats {
     _us.sort();
     warn?.call(
       'renderer: pulled stats: prepare p50 ${_us[60] / 1000} ms p90 '
-      '${_us[108] / 1000} ms max ${_us.last / 1000} ms; $made forms made',
+      '${_us[108] / 1000} ms max ${_us.last / 1000} ms; $made forms made; '
+      'by pass whole/kept/added prepares, rows added, rest added, then whole missed for none/pass/version/rows/freed/roles: '
+      '${paths.entries.map((e) => '${e.key} ${e.value.join('/')}').join(', ')}',
     );
     _us.clear();
+    paths.clear();
     made = 0;
   }
 }
@@ -182,7 +192,7 @@ extension _RunnerPulledAdd on FrameRunner {
     // first, the pass keeps the plan's order. The draws left to their
     // records before it go after the buckets made so far, as a pass that
     // groups its draws draws them.
-    if (!layout.keepOrder && !f.ordered && _blended(d.state)) {
+    if (!layout.keepOrder && !f.ordered && c.blended) {
       f.ordered = true;
       final after = f.restAfter;
       for (var k = 0; k < after.length; k++) {
