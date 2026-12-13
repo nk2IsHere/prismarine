@@ -21,6 +21,7 @@ import 'gpu_submit.dart';
 import 'inline_blocks.dart';
 import 'load_tally.dart';
 import 'loose_map.dart';
+import 'present_order.dart';
 import 'render_assets.dart';
 import 'uniform_ring.dart';
 
@@ -384,8 +385,9 @@ class FrameRunner {
   final _presented = <gpu.Texture>[];
   int _presentTurn = 0;
 
-  /// The copy of the `present` target of the last finished frame.
-  gpu.Texture? presented;
+  /// The copy of the `present` target of the newest finished frame.
+  gpu.Texture? get presented => _presentOrder.latest;
+  final _presentOrder = PresentOrder<gpu.Texture>();
 
   /// The CPU time in ms of the last frame to record its commands and the
   /// time from its submission to the completion on the GPU.
@@ -555,6 +557,7 @@ class FrameRunner {
     timing.submit();
     final cuts = timing.cuts;
     gpuSubmitted();
+    final frame = _presentOrder.submit();
     cb.submit(
       completionCallback: (ok) {
         final now = _gpuClock.elapsedMicroseconds;
@@ -563,7 +566,7 @@ class FrameRunner {
         lastGpuOwnMs = (now - from) / 1000;
         _timing.read(lastPartGpuMs, cuts, from, now);
         _lastDoneUs = now;
-        if (ok && copy != null) presented = copy;
+        if (ok && copy != null) _presentOrder.finished(frame, copy);
         if (ok && reads != null) unawaited(_deliverReads(reads));
         done.complete(ok);
       },
