@@ -1,27 +1,26 @@
+import 'dart:typed_data';
+
 /// Frame pacing. The game steps on every [divisor]-th display frame. A scene
 /// that the machine cannot draw at the rate of the display then plays at an
-/// even half, third or quarter of it, not at an uneven rate in between. A
-/// display without variable refresh shows each picture for whole frames
-/// only.
+/// even half, third or quarter of it, not at an uneven rate in between.
 ///
-/// The pace decides once per [window] from the steps in it. It goes down a rate
-/// when more than one step in 30 came late or fewer than nine in ten got a
-/// picture: each late step of a smooth motion shows as a jolt. It tries the
-/// faster rate after two windows that held when nineteen in twenty steps of
-/// every stage took at most 0.85 of the faster interval. A rate that the stages
-/// fill does not hold its steps, and each try of it shakes. Without that
-/// headroom it tries after eight windows at the earliest, since stage times
-/// measured at a slower rate can read longer than the same work at the faster
-/// one. A try that does not hold goes back at its first bad window and doubles
-/// the wait, up to [maxWait] windows. The wait starts over once a rate held for
-/// 30 s or the stages got much lighter than before the last failed try. A slow
-/// stretch, a pause, a window drag or a suspend then does not keep the slower
-/// rate. A replay of recorded frames steps one recorded frame each tick and
-/// leaves pacing off.
+/// The pace decides once per [window]. It goes down a rate when the rate adds
+/// late steps or missing pictures over the next slower rate, and tries the
+/// faster rate after windows that held, sooner when the stages leave headroom
+/// in the faster interval. The slowest rate tries the faster one past single
+/// late steps. `docs/areas/loop.md` gives the limits. A replay of recorded
+/// frames steps one recorded frame each tick and leaves pacing off.
 class FramePace {
   FramePace({this.enabled = true, int? fixed, this.maxDivisor = 4})
     : _fixed = fixed,
-      divisor = fixed ?? 1;
+      divisor = fixed ?? 1,
+      _holds = Int32List(maxDivisor + 1),
+      _rolls = Int32List((maxDivisor + 1) * _rollWindows * 3),
+      _rollCount = Int32List(maxDivisor + 1),
+      _rollNext = Int32List(maxDivisor + 1),
+      _seenUs = List<int>.filled(maxDivisor + 1, -1) {
+    _holds.fillRange(0, maxDivisor + 1, _firstHold);
+  }
 
   /// False when every display frame steps.
   final bool enabled;
@@ -45,9 +44,10 @@ class FramePace {
     _fixed = f;
     if (f != null) divisor = f;
     _windowStartUs = _upAtUs = -1;
-    _badWindows = _fitWindows = 0;
-    _upHold = _firstHold;
+    _fitWindows = 0;
+    _holds.fillRange(0, maxDivisor + 1, _firstHold);
     _failLoadMs = 0;
+    _forget();
   }
 
   /// The frame interval of the display in microseconds.
@@ -71,6 +71,7 @@ class FramePace {
     final us = (seconds * 1e6).round();
     if (us != intervalUs && _fixed == null) {
       divisor = (divisor * intervalUs / us).round().clamp(1, maxDivisor);
+      _forget();
     }
     intervalUs = us;
     intervalSeconds = seconds;
@@ -88,13 +89,26 @@ class FramePace {
   int _windowStartUs = -1;
   int _steps = 0, _late = 0, _frames = 0, _shownAtStart = 0;
   int _simOver = 0, _uiOver = 0, _buildOver = 0, _gpuOver = 0, _chainOver = 0;
-  int _badWindows = 0, _fitWindows = 0;
+  int _fitWindows = 0;
 
-  /// The number of windows that held before a try of the faster rate when
-  /// the stages fit it. It doubles when the faster rate did not hold.
-  int _upHold = _firstHold;
+  /// The number of windows that held before a try of each divisor when the
+  /// stages fit it. It doubles when that rate did not hold.
+  final Int32List _holds;
   int _upAtUs = -1;
   static const _firstHold = 2;
+
+  /// The steps, late steps and missing pictures of the last [_rollWindows]
+  /// windows of each divisor since the pace came to it, in a ring, and the
+  /// time of the last one.
+  final Int32List _rolls, _rollCount, _rollNext;
+  final List<int> _seenUs;
+  static const _rollWindows = 4;
+
+  /// The windows of a slower rate older than this do not judge a faster one.
+  static const _slowerUs = 60000000;
+
+  /// The sums of [_sum].
+  int _sumSteps = 0, _sumLate = 0, _sumMissing = 0;
 
   /// The longest wait before a try, in windows.
   static const maxWait = 32;
@@ -105,7 +119,7 @@ class FramePace {
   static const _tryWindows = 3;
 
   /// A faster rate that held this long does not count as a failed try.
-  static const _heldUs = 30000000;
+  static const _heldUs = 10000000;
 
   /// The mean summed stage time of a step in the window, in ms, and that of
   /// the window before the last try and before the last failed one.
@@ -217,43 +231,68 @@ class FramePace {
     // steps that count must cover half of the window's display frames, which
     // a quarter rate of a 60 Hz display does with 15 steps.
     if (_steps < 8 || 2 * _frames * intervalUs < window) return false;
+    final d = divisor;
     if (_upAtUs >= 0 && nowUs - _upAtUs > _heldUs) {
       _upAtUs = -1;
-      _upHold = _firstHold;
+      _holds[d] = _firstHold;
     }
     final load = _loadMs / _steps;
     _sinceUp++;
+    final missing = _steps - pictures;
+    _record(d, missing, nowUs);
+    var slowerLate = 0.0, slowerMissing = 0.0;
+    if (d < maxDivisor &&
+        _rollCount[d + 1] >= 3 &&
+        nowUs - _seenUs[d + 1] <= _slowerUs) {
+      // A burst of the slower rate does not lower the bar for the faster one.
+      _sum(d + 1, withoutWorst: true);
+      slowerLate = _sumLate / _sumSteps;
+      slowerMissing = _sumMissing > 0 ? _sumMissing / _sumSteps : 0;
+    }
     // A late step in 30 is four a second at 120 Hz. A camera pan at 4K on an
     // RTX 4060 Ti with one step in ten late shook, while a scene that holds
     // 120 on an M2 Pro is late about once in 160 steps.
-    final bad = 30 * _late > _steps || 10 * pictures < 9 * _steps;
-    final veryBad = 8 * _late > _steps || 4 * pictures < 3 * _steps;
+    final trying = _upAtUs >= 0 && _sinceUp <= _tryWindows;
+    var bad =
+        _worse(_late, slowerLate, _steps, 8, 16) ||
+        _worse(missing, slowerMissing, _steps, 4, 8);
+    if (!bad &&
+        d < maxDivisor &&
+        (_worse(_late, slowerLate, _steps, 30, 60) ||
+            _worse(missing, slowerMissing, _steps, 10, 20))) {
+      // A try goes back at a bad window among its first ones. A rate that
+      // held is judged over its last windows, which one late step more or
+      // less does not swing.
+      _sum(d);
+      bad =
+          trying ||
+          _rollCount[d] >= 2 &&
+              (_worse(_sumLate, slowerLate, _sumSteps, 30, 60) ||
+                  _worse(_sumMissing, slowerMissing, _sumSteps, 10, 20));
+    }
     if (bad) {
       _fitWindows = 0;
-      _badWindows++;
-      // A try goes back at a bad window among its first ones.
-      final trying = _upAtUs >= 0 && _sinceUp <= _tryWindows;
-      if (divisor < maxDivisor && (veryBad || trying || _badWindows >= 2)) {
-        divisor++;
-        downs++;
-        _badWindows = 0;
-        if (_upAtUs >= 0) {
-          _upAtUs = -1;
-          _upHold = _upHold * 2 > maxWait ? maxWait : _upHold * 2;
-          _failLoadMs = _tryLoadMs;
-        }
-        return true;
+      if (d == maxDivisor) return false;
+      divisor++;
+      downs++;
+      _clear(divisor);
+      if (_upAtUs >= 0) {
+        _upAtUs = -1;
+        _holds[d] = _holds[d] * 2 > maxWait ? maxWait : _holds[d] * 2;
+        _failLoadMs = _tryLoadMs;
       }
-      return false;
+      return true;
     }
-    _badWindows = 0;
     // Stages much lighter than before the last failed try start the waits
     // over. The scene that did not hold the faster rate has passed.
     if (_failLoadMs > 0 && load < 0.6 * _failLoadMs) {
       _failLoadMs = 0;
-      _upHold = _firstHold;
+      _holds.fillRange(0, maxDivisor + 1, _firstHold);
     }
-    if (divisor == 1) {
+    // A window with more than one late step in 30 or fewer than nine pictures
+    // in ten does not count toward a try. At the slowest rate it does.
+    if (d == 1 ||
+        d < maxDivisor && (30 * _late > _steps || 10 * missing > _steps)) {
       _fitWindows = 0;
       return false;
     }
@@ -264,16 +303,70 @@ class FramePace {
         _buildOver <= most &&
         _gpuOver <= most &&
         _chainOver <= most;
-    final wait = stagesFit
-        ? _upHold
-        : (_upHold * 4 > maxWait ? maxWait : _upHold * 4);
+    final hold = _holds[d - 1];
+    final wait = stagesFit ? hold : (hold * 4 > maxWait ? maxWait : hold * 4);
     if (++_fitWindows < wait) return false;
     divisor--;
     ups++;
     _fitWindows = _sinceUp = 0;
     _tryLoadMs = load;
     _upAtUs = nowUs;
+    _clear(divisor);
     return true;
+  }
+
+  /// True when [n] of [count] is more than one in [whole] and more than the
+  /// share [slower] of the next slower rate by one in [beyond].
+  static bool _worse(int n, double slower, int count, int whole, int beyond) =>
+      whole * n > count && beyond * (n - slower * count) > count;
+
+  /// Adds the window that ends to the ring of divisor [d].
+  void _record(int d, int missing, int nowUs) {
+    final at = (d * _rollWindows + _rollNext[d]) * 3;
+    _rolls[at] = _steps;
+    _rolls[at + 1] = _late;
+    _rolls[at + 2] = missing;
+    _rollNext[d] = (_rollNext[d] + 1) % _rollWindows;
+    if (_rollCount[d] < _rollWindows) _rollCount[d]++;
+    _seenUs[d] = nowUs;
+  }
+
+  /// Sums the ring of divisor [d] into [_sumSteps], [_sumLate] and
+  /// [_sumMissing]. With [withoutWorst] the window with the largest share of
+  /// late steps and missing pictures is left out of a ring of two or more.
+  void _sum(int d, {bool withoutWorst = false}) {
+    final n = _rollCount[d];
+    var worst = -1;
+    if (withoutWorst && n >= 2) {
+      var most = -1.0;
+      for (var i = 0; i < n; i++) {
+        final at = (d * _rollWindows + i) * 3;
+        final share = (_rolls[at + 1] + _rolls[at + 2]) / _rolls[at];
+        if (share > most) {
+          most = share;
+          worst = i;
+        }
+      }
+    }
+    _sumSteps = _sumLate = _sumMissing = 0;
+    for (var i = 0; i < n; i++) {
+      if (i == worst) continue;
+      final at = (d * _rollWindows + i) * 3;
+      _sumSteps += _rolls[at];
+      _sumLate += _rolls[at + 1];
+      _sumMissing += _rolls[at + 2];
+    }
+  }
+
+  void _clear(int d) {
+    _rollCount[d] = _rollNext[d] = 0;
+    _seenUs[d] = -1;
+  }
+
+  void _forget() {
+    for (var d = 0; d <= maxDivisor; d++) {
+      _clear(d);
+    }
   }
 
   /// The summary line of the run.

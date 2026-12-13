@@ -11,19 +11,33 @@ each picture for whole frames. A scene that the machine cannot draw at the full 
 third or a quarter of it. Call `begin` at the start of each tick with the time in microseconds. It returns the step in
 microseconds, or -1 for a tick that steps nothing. Call `end` after the step with the times of its stages and whether
 the step owes a picture. A held frame, a frame of a hidden scene under a pause menu and a frame of a window off screen
-owe none. Such steps and steps after a gap of 100 ms or more measure nothing. Once a second the pace goes down a rate
-when more than one step in 30 came late or fewer than nine in ten got a picture: each late step of a smooth camera move
-shows as a jolt. A game's camera pan at 4K on an RTX 4060 Ti at 120 Hz with one step in ten late shook from start to
-end. A second decides nothing unless its counted steps cover half of its display frames, which a quarter rate
-of a 60 Hz display does with 15 steps. After two seconds that held, the pace tries the faster rate when 19 in 20 steps
-of every stage, the GPU too, took at most 0.85 of the faster interval, and the simulation, build and record together at
-most 1.6 intervals. Without that headroom it tries after eight seconds at the earliest. Stage times measured at a
-slower rate can read longer than the same work at the faster one. A try that does not hold goes back at its first bad
-second and doubles the wait, up to 32 seconds. The wait starts over once a rate held for 30 s, or once the stages are
-much lighter than before the last failed try, as after a heavy shot. In a scene that cannot hold the faster rate, a try
-costs about one second of late steps every 33 seconds. The `fixed` argument keeps one divisor, and setting `fixed` in play changes it from the next step, as a
-player's frame rate limit does. Setting it to null gives the pick back to the pace, with a fresh second and the shortest
-wait before a try.
+owe none. Such steps and steps after a gap of 100 ms or more measure nothing.
+
+Once a second the pace judges the rate in use. A second decides nothing unless its counted steps cover half of its
+display frames, which a quarter rate of a 60 Hz display does with 15 steps. Each late step of a smooth camera move shows
+as a jolt. The pace goes down a rate when more than one step in 30 came late or fewer than nine in ten got a picture, in
+the second and in the last four seconds of the rate together, and at once after a second with more than one late step in
+eight or fewer than three pictures in four. A game's camera pan at 4K on an RTX 4060 Ti at 120 Hz with one step in ten
+late shook from start to end. Late steps and missing pictures count only as far as they exceed those of the next slower
+rate by one step in 60 or one picture in 20. That share comes from the slower rate's last four seconds within the last
+minute, with at least three of them and the worst one left out. A slower rate that comes late as often steps no more
+evenly. In the same 4K scene on that RTX one step in 13 came late at a quarter rate against one in 110 at a third, at
+both rates more often after longer GPU frames. The slowest rate has no slower one, and only a second with more than one
+late step in eight or fewer than three pictures in four keeps it from a try.
+
+After two seconds that held, the pace tries the faster rate when 19 in 20 steps of every stage, the GPU too, took at
+most 0.85 of the faster interval, and the simulation, build and record together at most 1.6 intervals. Without that
+headroom it tries after eight seconds at the earliest. Stage times measured at a slower rate can read longer than the
+same work at the faster one. Below the slowest rate a second with more than one late step in 30 or fewer than nine
+pictures in ten does not count toward a try. A try goes back at a bad second among its first three. A try that goes
+back within 10 s doubles the wait before the next try of that rate, up to 32 seconds, and a try of another rate keeps
+its own wait. The wait starts over once the rate held for 10 s, or once the stages are much lighter than before the
+last failed try, as after a heavy shot. In a scene that cannot hold the faster rate, a try costs about one second of
+late steps every 33 seconds.
+
+The `fixed` argument keeps one divisor, and setting `fixed` in play changes it from the next step, as a player's frame
+rate limit does. Setting it to null gives the pick back to the pace, with a fresh second and the shortest wait before a
+try.
 
 The pace counts in the interval of the engine's frames. `VsyncInterval` measures it from the time stamps of the frames
 in windows of 120 gaps, on the grid of the shortest gap that at least four gaps match and on which three in four gaps of
