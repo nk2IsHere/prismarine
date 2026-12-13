@@ -1,0 +1,224 @@
+From 570ce929c7f126c158eb9f1295aa0f84bb545898 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Mon, 14 Dec 2026 00:23:06 +0100
+Subject: [PATCH] flutter_gpu (prismarine): passes share the frame table by
+ version
+
+RenderPass_PrismarineSetFrameTableVersion gives a pass the table of the
+last version made on the UI thread, or makes it for a new version. Each
+pass copied about 500 buffer references and sorted its index before,
+about 8 % of the UI thread of a heavy scene on Vulkan.
+---
+ engine/src/flutter/lib/gpu/kept_draws.cc | 78 +++++++++++++++++-------
+ engine/src/flutter/lib/gpu/render_pass.h | 43 +++++++++----
+ 2 files changed, 86 insertions(+), 35 deletions(-)
+
+diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
+index 33d6cbf7f93..0a1327b5283 100644
+--- a/engine/src/flutter/lib/gpu/kept_draws.cc
++++ b/engine/src/flutter/lib/gpu/kept_draws.cc
+@@ -170,12 +170,15 @@ KeptBuffer RenderPass::Keep(const impeller::BufferView& view,
+   if (!buffer) {
+     return kept;
+   }
++  static const std::vector<std::pair<const impeller::DeviceBuffer*, int32_t>>
++      kNoIndex;
++  const auto& index = frame_data_ ? frame_data_->index : kNoIndex;
+   const auto found =
+-      std::lower_bound(frame_index_.begin(), frame_index_.end(), buffer,
++      std::lower_bound(index.begin(), index.end(), buffer,
+                        [](const auto& entry, const impeller::DeviceBuffer* b) {
+                          return entry.first < b;
+                        });
+-  if (found != frame_index_.end() && found->first == buffer) {
++  if (found != index.end() && found->first == buffer) {
+     kept.place = found->second;
+     kept.range = view.GetRange();
+     if (keep_places_) {
+@@ -192,27 +195,42 @@ KeptBuffer RenderPass::Keep(const impeller::BufferView& view,
+   return kept;
+ }
+ 
+-void RenderPass::IndexFrameTable() {
+-  frame_index_.clear();
+-  for (size_t i = 0; i < frame_table_.size(); i++) {
+-    if (frame_table_[i]) {
+-      frame_index_.emplace_back(frame_table_[i].get(), static_cast<int32_t>(i));
++std::shared_ptr<const RenderPass::FrameTableData> RenderPass::MakeFrameTable(
++    const uint64_t* buffers,
++    int count) {
++  auto data = std::make_shared<FrameTableData>();
++  data->table.reserve(count);
++  for (int i = 0; i < count; i++) {
++    auto* buffer = reinterpret_cast<flutter::gpu::DeviceBuffer*>(buffers[i]);
++    data->table.push_back(buffer ? buffer->GetBuffer() : nullptr);
++    if (data->table.back()) {
++      data->index.emplace_back(data->table.back().get(),
++                               static_cast<int32_t>(i));
+     }
+   }
+   // A buffer at two places keeps its first.
+   std::stable_sort(
+-      frame_index_.begin(), frame_index_.end(),
++      data->index.begin(), data->index.end(),
+       [](const auto& a, const auto& b) { return a.first < b.first; });
++  return data;
++}
++
++const std::vector<std::shared_ptr<const impeller::DeviceBuffer>>&
++RenderPass::FrameBuffers() const {
++  static const std::vector<std::shared_ptr<const impeller::DeviceBuffer>>
++      kNoTable;
++  return frame_data_ ? frame_data_->table : kNoTable;
+ }
+ 
+ bool RenderPass::Placed(const KeptBuffer& kept) const {
+   if (kept.place < 0) {
+     return true;
+   }
+-  return static_cast<size_t>(kept.place) < frame_table_.size() &&
+-         frame_table_[kept.place] &&
++  const auto& table = FrameBuffers();
++  return static_cast<size_t>(kept.place) < table.size() &&
++         table[kept.place] &&
+          kept.range.offset + kept.range.length <=
+-             frame_table_[kept.place]->GetDeviceBufferDescriptor().size;
++             table[kept.place]->GetDeviceBufferDescriptor().size;
+ }
+ 
+ bool RenderPass::ReplaySame(int space,
+@@ -248,14 +266,14 @@ impeller::BufferView RenderPass::Resolve(const KeptBuffer& kept,
+   if (kept.place < 0) {
+     return kept.view;
+   }
+-  if (static_cast<size_t>(kept.place) >= frame_table_.size() ||
+-      !frame_table_[kept.place] ||
++  const auto& table = FrameBuffers();
++  if (static_cast<size_t>(kept.place) >= table.size() || !table[kept.place] ||
+       kept.range.offset + kept.range.length >
+-          frame_table_[kept.place]->GetDeviceBufferDescriptor().size) {
++          table[kept.place]->GetDeviceBufferDescriptor().size) {
+     ok = false;
+     return {};
+   }
+-  return impeller::BufferView(frame_table_[kept.place], kept.range);
++  return impeller::BufferView(table[kept.place], kept.range);
+ }
+ 
+ void RenderPass::Record(
+@@ -415,7 +433,7 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+   const bool recordable = vulkan && d.places.size() <= table.size();
+   if (recordable) {
+     for (size_t i = 0; i < d.places.size(); i++) {
+-      table[i] = frame_table_[d.places[i]].get();
++      table[i] = FrameBuffers()[d.places[i]].get();
+     }
+     // PRISMARINE_VK_RECORD_CHECK=1 draws through the bindings and compares
+     // the record that makes with the kept one.
+@@ -715,13 +733,27 @@ void InternalFlutterGpu_RenderPass_PrismarineSetFrameTable(
+     flutter::gpu::RenderPass* wrapper,
+     const uint64_t* buffers,
+     int count) {
+-  auto& table = wrapper->FrameTable();
+-  table.clear();
+-  for (int i = 0; i < count; i++) {
+-    auto* buffer = reinterpret_cast<flutter::gpu::DeviceBuffer*>(buffers[i]);
+-    table.push_back(buffer ? buffer->GetBuffer() : nullptr);
+-  }
+-  wrapper->IndexFrameTable();
++  wrapper->SetFrameTable(
++      flutter::gpu::RenderPass::MakeFrameTable(buffers, count));
++}
++
++void InternalFlutterGpu_RenderPass_PrismarineSetFrameTableVersion(
++    flutter::gpu::RenderPass* wrapper,
++    const uint64_t* buffers,
++    int count,
++    int64_t version) {
++  // The table of the last version, kept for the passes after it. Every pass
++  // made the table again before: a copy of about 500 buffer references and
++  // a sort for each of about 85 passes a frame, about 8 % of the UI thread
++  // of a heavy scene on Vulkan. Passes are recorded on the UI thread alone.
++  static thread_local int64_t made_version = -1;
++  static thread_local std::shared_ptr<const flutter::gpu::RenderPass::FrameTableData>
++      made;
++  if (version < 0 || version != made_version || !made) {
++    made = flutter::gpu::RenderPass::MakeFrameTable(buffers, count);
++    made_version = version;
++  }
++  wrapper->SetFrameTable(made);
+ }
+ 
+ int InternalFlutterGpu_DrawList_PrismarineSame(flutter::gpu::DrawList* a,
+diff --git a/engine/src/flutter/lib/gpu/render_pass.h b/engine/src/flutter/lib/gpu/render_pass.h
+index 40773b6e959..648f446773a 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.h
++++ b/engine/src/flutter/lib/gpu/render_pass.h
+@@ -228,15 +228,23 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+   size_t ReplayRange(const DrawList& list, size_t first, size_t count);
+ 
+   /// prismarine: the buffers of this frame that take turns, in the order
+-  /// that the app keeps from frame to frame. A kept draw refers to them by
+-  /// place.
+-  std::vector<std::shared_ptr<const impeller::DeviceBuffer>>& FrameTable() {
+-    return frame_table_;
+-  }
++  /// that the app keeps from frame to frame, with their index by address. A
++  /// kept draw refers to them by place. Passes with the same table share one.
++  struct FrameTableData {
++    std::vector<std::shared_ptr<const impeller::DeviceBuffer>> table;
++    // The buffers of the table by address with their places.
++    std::vector<std::pair<const impeller::DeviceBuffer*, int32_t>> index;
++  };
+ 
+-  /// prismarine: sorts the buffers of the frame table by address for the
+-  /// lookup of a recorded binding. Call after the table changed.
+-  void IndexFrameTable();
++  /// prismarine: makes the table of [count] buffers with its index.
++  static std::shared_ptr<const FrameTableData> MakeFrameTable(
++      const uint64_t* buffers,
++      int count);
++
++  /// prismarine: the frame table of this pass.
++  void SetFrameTable(std::shared_ptr<const FrameTableData> data) {
++    frame_data_ = std::move(data);
++  }
+ 
+  private:
+   // mcsm7: the current pipeline state and targets as a key, rebuilt when
+@@ -357,9 +365,9 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+       const impeller::BufferView& indirect);
+ 
+   // prismarine: kept draws (kept_draws.cc).
+-  std::vector<std::shared_ptr<const impeller::DeviceBuffer>> frame_table_;
+-  // The buffers of the frame table by address with their places.
+-  std::vector<std::pair<const impeller::DeviceBuffer*, int32_t>> frame_index_;
++  std::shared_ptr<const FrameTableData> frame_data_;
++  const std::vector<std::shared_ptr<const impeller::DeviceBuffer>>&
++  FrameBuffers() const;
+   KeptBuffer Keep(const impeller::BufferView& view, bool& keepable) const;
+   impeller::BufferView Resolve(const KeptBuffer& kept, bool& ok) const;
+   bool ReplayOne(const KeptDraw& draw);
+@@ -648,7 +656,18 @@ extern int InternalFlutterGpu_RenderPass_PrismarineReplayRange(
+     int count);
+ 
+ /// prismarine: the buffers of this frame that take turns, as pointers to
+-/// Flutter GPU DeviceBuffers in an order that the app keeps.
++/// Flutter GPU DeviceBuffers in an order that the app keeps. A [version] of 0
++/// or more names the table: the passes that give the version of the last
++/// table made share it, and the buffers are read only for another version.
++/// The app gives a new version whenever a place holds another buffer.
++FLUTTER_GPU_EXPORT
++extern void InternalFlutterGpu_RenderPass_PrismarineSetFrameTableVersion(
++    flutter::gpu::RenderPass* wrapper,
++    const uint64_t* buffers,
++    int count,
++    int64_t version);
++
++/// prismarine: as SetFrameTableVersion with a table made for this pass alone.
+ FLUTTER_GPU_EXPORT
+ extern void InternalFlutterGpu_RenderPass_PrismarineSetFrameTable(
+     flutter::gpu::RenderPass* wrapper,
+-- 
+2.54.0 (Apple Git-157)
+

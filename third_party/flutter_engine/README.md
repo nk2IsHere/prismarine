@@ -565,6 +565,13 @@ first release with the patch.
   - `PRISMARINE_VK_PRESENT=mailbox` gives the old modes for comparisons. The swapchain logs its mode and image count
     when they change, as `swapchain: FIFO, 3 images`, on Linux too. The Linux subsurface keeps the MAILBOX mode of
     0038 and its image count.
+- `0051-gpu-shared-frame-tables.patch` (prismarine16) lets the render passes of a frame share one frame table
+  (`RenderPass_PrismarineSetFrameTableVersion`). The app names each table by a version and gives a new one whenever a
+  place holds another buffer. A pass with the version of the last table made takes that table, and the engine reads the
+  buffers again only for another version. Each pass copied the table of about 500 buffer references and sorted its
+  index by address before, for each of about 85 passes a frame. In Beacon Town's free walk on the RTX 4060 Ti under
+  Linux that was about 8 % of the UI thread. The table lives on the UI thread, which records every pass. The export
+  `RenderPass_PrismarineSetFrameTable` stays and makes a table for its pass alone.
 
 ## Checks of the current release
 
