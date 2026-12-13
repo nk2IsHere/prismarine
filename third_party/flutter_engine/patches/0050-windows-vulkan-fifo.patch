@@ -1,0 +1,166 @@
+From 28aa7022801ed4bedcf6e074fc6ebf7b3077700c Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Sun, 13 Dec 2026 18:43:07 +0100
+Subject: [PATCH] windows (prismarine): the Vulkan swapchain presents in FIFO
+ mode
+
+A Windows view took FIFO for its Vulkan swapchain only while DWM
+composition was off, which Windows 10 and 11 do not allow. It presented in
+MAILBOX mode, or IMMEDIATE where MAILBOX was missing. In MAILBOX mode a
+picture shows at the first refresh after its GPU work ends and a newer
+picture replaces it. On the RTX 4060 Ti at 3840 x 2160 and 120 Hz a frame
+took about 8 ms of the GPU against a refresh of 8.33 ms. The show times then
+drifted against the game times of the frames and camera pans and animation
+shook. An app that paces its frames on whole refreshes, such as Lectern,
+needs the back-pressure of FIFO. Decided on 2026-12-13.
+
+The view creates its swapchain in FIFO mode on every Vulkan device and a
+change of DWM composition no longer changes the mode.
+PRISMARINE_VK_PRESENT=mailbox gives the old modes for comparisons. FIFO
+takes three images where the surface allows it, one on screen and up to two
+that wait for their refresh. With two images the raster thread would wait
+for each refresh before its copy and the GPU would idle until the next frame
+came. A picture presented behind a queued one shows one refresh later than
+in MAILBOX mode, 8.3 ms at 120 Hz. The queue stays empty while frames start
+on the vsync grid and finish within a refresh.
+
+The swapchain logs its mode and image count when they change, as
+"swapchain: FIFO, 3 images". The Linux subsurface keeps MAILBOX mode of
+patch 0038 and its image count.
+---
+ .../platform/common/mcsm_vulkan_swapchain.cc  | 30 ++++++++++++++++++-
+ .../platform/common/mcsm_vulkan_swapchain.h   |  7 +++--
+ .../platform/windows/flutter_windows_view.cc  | 23 +++++++-------
+ 3 files changed, 46 insertions(+), 14 deletions(-)
+
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.cc b/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.cc
+index bb227f7553c..11e65c3ca9d 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.cc
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.cc
+@@ -11,6 +11,23 @@
+ 
+ namespace flutter {
+ 
++namespace {
++
++const char* PresentModeName(VkPresentModeKHR mode) {
++  switch (mode) {
++    case VK_PRESENT_MODE_FIFO_KHR:
++      return "FIFO";
++    case VK_PRESENT_MODE_MAILBOX_KHR:
++      return "MAILBOX";
++    case VK_PRESENT_MODE_IMMEDIATE_KHR:
++      return "IMMEDIATE";
++    default:
++      return "other";
++  }
++}
++
++}  // namespace
++
+ struct McsmVulkanSwapchain::Procs {
+   PFN_vkDestroySurfaceKHR DestroySurfaceKHR = nullptr;
+   PFN_vkGetPhysicalDeviceSurfaceSupportKHR GetSurfaceSupport = nullptr;
+@@ -286,7 +303,12 @@ bool McsmVulkanSwapchain::Build() {
+   if (extent.width == 0 || extent.height == 0) {
+     return false;  // A minimized window.
+   }
+-  uint32_t image_count = caps.minImageCount + 1;
++  // prismarine: FIFO takes three images, one on screen and up to two that
++  // wait for their refresh. With two images the raster thread waits for each
++  // refresh before its copy and the GPU idles until the next frame comes.
++  uint32_t image_count = mode == VK_PRESENT_MODE_FIFO_KHR
++                             ? std::max(caps.minImageCount, 3u)
++                             : caps.minImageCount + 1;
+   if (caps.maxImageCount > 0) {
+     image_count = std::min(image_count, caps.maxImageCount);
+   }
+@@ -331,6 +353,12 @@ bool McsmVulkanSwapchain::Build() {
+   procs.GetSwapchainImagesKHR(dev, swapchain_, &count, nullptr);
+   images_.resize(count);
+   procs.GetSwapchainImagesKHR(dev, swapchain_, &count, images_.data());
++  if (mode != logged_mode_ || count != logged_images_) {
++    logged_mode_ = mode;
++    logged_images_ = count;
++    FML_LOG(IMPORTANT) << "swapchain: " << PresentModeName(mode) << ", "
++                       << count << " images";
++  }
+   VkSemaphoreCreateInfo sem_info = {VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+   while (procs.rendered.size() < count) {
+     VkSemaphore s;
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.h b/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.h
+index eeadb75639f..a459907d4cb 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.h
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_swapchain.h
+@@ -37,8 +37,8 @@ class McsmVulkanSwapchain {
+   // Recreates the swapchain at the new size (a no-op at the same size).
+   bool Resize(uint32_t width, uint32_t height);
+ 
+-  // FIFO when [vsync], else MAILBOX or IMMEDIATE (the embedder paces frames
+-  // itself, as eglSwapInterval(0) did).
++  // FIFO with three images when [vsync], else MAILBOX or IMMEDIATE with one
++  // image more than the surface's minimum.
+   bool SetVsync(bool vsync);
+ 
+   // Copies [image]'s top-left [width]x[height] into the next image and
+@@ -106,6 +106,9 @@ class McsmVulkanSwapchain {
+   uint32_t width_ = 0;
+   uint32_t height_ = 0;
+   bool vsync_ = true;
++  // The present mode and image count of the last log line.
++  VkPresentModeKHR logged_mode_ = VK_PRESENT_MODE_MAX_ENUM_KHR;
++  uint32_t logged_images_ = 0;
+ 
+   VkCommandPool pool_ = VK_NULL_HANDLE;
+   VkCommandBuffer cmd_ = VK_NULL_HANDLE;
+diff --git a/engine/src/flutter/shell/platform/windows/flutter_windows_view.cc b/engine/src/flutter/shell/platform/windows/flutter_windows_view.cc
+index eda7da413f6..9f2acdd7ec7 100644
+--- a/engine/src/flutter/shell/platform/windows/flutter_windows_view.cc
++++ b/engine/src/flutter/shell/platform/windows/flutter_windows_view.cc
+@@ -51,6 +51,17 @@ bool SurfaceWillUpdate(size_t cur_width,
+   return non_zero_target_dims && not_same_size;
+ }
+ 
++// prismarine: the Vulkan swapchain presents in FIFO order, one picture each
++// refresh, which holds the raster thread back when the pictures queue up.
++// PRISMARINE_VK_PRESENT=mailbox gives MAILBOX, or IMMEDIATE where MAILBOX is
++// missing, for comparisons. It is read from the live environment, as
++// PRISMARINE_RENDERER is.
++bool VulkanPresentsFifo() {
++  char mode[16] = {};
++  GetEnvironmentVariableA("PRISMARINE_VK_PRESENT", mode, sizeof(mode));
++  return std::string(mode) != "mailbox";
++}
++
+ /// Update the surface's swap interval to block until the v-blank iff
+ /// the system compositor is disabled.
+ void UpdateVsync(const FlutterWindowsEngine& engine,
+@@ -882,7 +893,7 @@ void FlutterWindowsView::CreateRenderSurface() {
+     }
+     vulkan_swapchain_ = McsmVulkanSwapchain::Create(
+         device, vk_surface, static_cast<uint32_t>(bounds.width),
+-        static_cast<uint32_t>(bounds.height), NeedsVsync());
++        static_cast<uint32_t>(bounds.height), VulkanPresentsFifo());
+     if (!vulkan_swapchain_) {
+       FML_LOG(ERROR) << "Could not create a Vulkan swapchain for the view.";
+     }
+@@ -1006,16 +1017,6 @@ void FlutterWindowsView::UpdateSemanticsEnabled(bool enabled) {
+ 
+ void FlutterWindowsView::OnDwmCompositionChanged() {
+   UpdateVsync(*engine_, surface_.get(), NeedsVsync());
+-  // mcsm8: the swapchain's present mode follows (on the raster thread).
+-  if (vulkan_swapchain_) {
+-    auto update = [swapchain = vulkan_swapchain_.get(),
+-                   vsync = NeedsVsync()]() { swapchain->SetVsync(vsync); };
+-    if (engine_->running()) {
+-      engine_->PostRasterThreadTask(update);
+-    } else {
+-      update();
+-    }
+-  }
+ }
+ 
+ void FlutterWindowsView::OnWindowStateEvent(HWND hwnd, WindowStateEvent event) {
+-- 
+2.54.0 (Apple Git-157)
+

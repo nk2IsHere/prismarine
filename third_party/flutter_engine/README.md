@@ -144,7 +144,8 @@ The Windows and Linux embedders of Flutter draw with ANGLE and GLES or with GL o
 Impeller Vulkan path, used by default where the machine has a working Vulkan device.
 
 - Windows uses its own instance and device through `vulkan-1.dll` and a swapchain per view on its window. ANGLE is the
-  fallback when no device works. `PRISMARINE_RENDERER=gles` forces ANGLE.
+  fallback when no device works. `PRISMARINE_RENDERER=gles` forces ANGLE. The swapchain presents in FIFO mode with
+  three images. `PRISMARINE_VK_PRESENT=mailbox` gives MAILBOX mode for comparisons, as patch 0050 describes.
 - Linux with GTK uses its own instance and device through `libvulkan.so.1`. On Wayland each frame goes from the raster
   thread to a swapchain on a subsurface over the view, and GTK draws nothing for it. The view renders at the
   compositor's scale, fractional ones such as 1.25 included. Elsewhere each frame reaches the GL context of GTK without
@@ -549,6 +550,22 @@ first release with the patch.
   resolve. A cached backing store of another count is not taken again and the next frame draws at the new count.
   `SampleCount` gains `kCount8`. The depth-stencil that `RenderTarget` makes for an MSAA target takes the count of
   its colour.
+- `0050-windows-vulkan-fifo.patch` (prismarine15) presents the Vulkan swapchain of a Windows view in FIFO mode. The
+  view took FIFO only while DWM composition was off, which Windows 10 and 11 do not allow. It presented in MAILBOX
+  mode, or IMMEDIATE where MAILBOX was missing. In MAILBOX mode a picture shows at the first refresh after its GPU work
+  ends and a newer picture replaces it. On the RTX 4060 Ti at 3840 x 2160 and 120 Hz the GPU took about 8 ms of a
+  refresh of 8.33 ms. The show times then drifted against the game times of an app that paces its frames on whole
+  refreshes. Camera pans and animation shook. FIFO shows each picture once and in the order of the presents. It
+  holds the raster thread back when the pictures queue up. A change of DWM composition no longer changes the mode.
+  Decided on 2026-12-13.
+  - The swapchain takes three images in FIFO mode where the surface allows it, one on screen and up to two that wait
+    for their refresh. With two images the raster thread would wait for each refresh before its copy and the GPU
+    would idle until the next frame came. A picture presented behind a waiting one shows one refresh later than in
+    MAILBOX mode, 8.3 ms at 120 Hz. The queue stays empty while frames start on the vsync grid and finish within a
+    refresh.
+  - `PRISMARINE_VK_PRESENT=mailbox` gives the old modes for comparisons. The swapchain logs its mode and image count
+    when they change, as `swapchain: FIFO, 3 images`, on Linux too. The Linux subsurface keeps the MAILBOX mode of
+    0038 and its image count.
 
 ## Checks of the current release
 
