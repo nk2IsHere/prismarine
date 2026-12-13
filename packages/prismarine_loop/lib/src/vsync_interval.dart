@@ -6,9 +6,13 @@
 ///
 /// The start times of frames lie on the grid of the vsync. A slow frame skips
 /// whole intervals and never shortens one. The interval is the time of the
-/// gaps of one window over the vsync intervals that they span, counted from
-/// its shortest gap. A gap that lies more than a tenth of an interval off the
-/// grid does not count.
+/// gaps of one window over the vsync intervals that they span. A gap that lies
+/// more than a tenth of an interval off the grid does not count. The grid is
+/// that of the shortest gap that at least [_unitGaps] gaps match and on whose
+/// grid three in four gaps of the window lie. A frame that started off the
+/// grid, as after a long frame on macOS and Windows, gives a short gap that few
+/// others match, such as one gap of 6.25 ms among gaps of 8.33 ms. A window
+/// without such a grid keeps the interval measured before.
 class VsyncInterval {
   /// The measured interval in microseconds, 0 before the first window ends.
   double measuredUs = 0;
@@ -33,31 +37,42 @@ class VsyncInterval {
     _gaps[_count++] = gap;
     if (_count < window) return;
     _count = 0;
-    var shortest = _gaps[0];
-    for (final g in _gaps) {
-      if (g < shortest) shortest = g;
-    }
-    var sum = 0, n = 0;
-    for (final g in _gaps) {
-      final frames = (g / shortest).round();
-      if ((g - frames * shortest).abs() * 10 <= shortest) {
-        sum += g;
-        n += frames;
+    var base = 0, baseSum = 0, baseFrames = 0;
+    for (final b in _gaps) {
+      if (base > 0 && b >= base) continue;
+      var sum = 0, n = 0, onGrid = 0, units = 0;
+      for (final g in _gaps) {
+        final frames = (g / b).round();
+        if ((g - frames * b).abs() * 10 <= b) {
+          sum += g;
+          n += frames;
+          onGrid++;
+          if (frames == 1) units++;
+        }
+      }
+      if (units >= _unitGaps && 4 * onGrid >= 3 * window) {
+        base = b;
+        baseSum = sum;
+        baseFrames = n;
       }
     }
-    measuredUs = sum / n;
+    if (base > 0) measuredUs = baseSum / baseFrames;
   }
 
+  /// The gaps one interval long that a grid needs. One or two gaps of a frame
+  /// off the grid do not make one.
+  static const _unitGaps = 4;
+
   /// Returns the frame interval in seconds. It is [displaySeconds], the
-  /// interval of the display's refresh rate, unless the measured interval
-  /// differs from it by more than a quarter. A rate under 24 Hz is unknown.
-  /// The interval is 1/60 s while neither is known.
+  /// interval of the display's refresh rate, unless the measured interval is
+  /// longer by more than a quarter. An engine does not start frames faster
+  /// than its display refreshes. A rate under 24 Hz is unknown. The interval
+  /// is 1/60 s while neither is known.
   double intervalSeconds(double displaySeconds) {
     final m = measuredUs / 1e6;
     final known = displaySeconds > 0 && displaySeconds <= 1 / 24;
     if (m <= 0) return known ? displaySeconds : 1 / 60;
     if (!known) return m;
-    final off = (m - displaySeconds).abs();
-    return off * 4 > displaySeconds ? m : displaySeconds;
+    return (m - displaySeconds) * 4 > displaySeconds ? m : displaySeconds;
   }
 }

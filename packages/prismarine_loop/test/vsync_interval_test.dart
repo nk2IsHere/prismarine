@@ -44,4 +44,39 @@ void main() {
     }
     expect(v.measuredUs, greaterThan(16000));
   });
+
+  // A run on a 120 Hz display had one gap of 6.25 ms in a
+  // window of 120 frames, which made the interval 6.23 ms before.
+  test('one frame off the grid keeps the interval', () {
+    final v = VsyncInterval();
+    final at = _frames(v, 0, VsyncInterval.window ~/ 2, 8333333, 3);
+    v.add(at + 6250);
+    _frames(v, at + 6250 + 2083, VsyncInterval.window ~/ 2, 8333333, 3);
+    expect(v.measuredUs, closeTo(8333, 2));
+    expect(v.intervalSeconds(1 / 120), 1 / 120);
+  });
+
+  test('a gap of a quarter interval does not make a grid', () {
+    final v = VsyncInterval();
+    final at = _frames(v, 0, VsyncInterval.window ~/ 2, 8333333, 3);
+    v.add(at + 2083);
+    _frames(v, at + 8333, VsyncInterval.window ~/ 2, 8333333, 3);
+    expect(v.measuredUs, closeTo(8333, 2));
+  });
+
+  test('a window without a grid keeps the interval measured before', () {
+    final v = VsyncInterval();
+    var us = _frames(v, 0, VsyncInterval.window + 1, 8333333, 0);
+    for (var i = 0; i < VsyncInterval.window; i++) {
+      us += 2100 + (i * 7919) % 30000;
+      v.add(us);
+    }
+    expect(v.measuredUs, closeTo(8333, 2));
+  });
+
+  test('a measured interval shorter than the display one does not count', () {
+    final v = VsyncInterval();
+    _frames(v, 0, VsyncInterval.window + 1, 5555556, 0);
+    expect(v.intervalSeconds(1 / 120), 1 / 120);
+  });
 }

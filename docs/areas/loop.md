@@ -21,10 +21,14 @@ the last failed try, as after a heavy shot. In a scene that cannot hold the fast
 late steps every 33 seconds. The `fixed` argument keeps one divisor for the whole run.
 
 The pace counts in the interval of the engine's frames. `VsyncInterval` measures it from the time stamps of the frames
-and `intervalSeconds` returns the display's refresh interval unless the measured one differs from it by more than a
-quarter. An engine without a vsync of its own, such as the Linux embedder of an engine without patch 0041, gives 60
-frames a second on a 120 Hz monitor. A headless compositor reports no refresh rate. `setInterval` sets a new interval and scales
-the divisor to keep the rate of the steps.
+in windows of 120 gaps, on the grid of the shortest gap that at least four gaps match and on which three in four gaps of
+the window lie. A window without such a grid keeps the interval measured before. `intervalSeconds` returns the
+display's refresh interval unless the measured one is longer by more than a quarter. An engine without a vsync of its
+own, such as the Linux embedder of an engine without patch 0041, gives 60 frames a second on a 120 Hz monitor. A
+headless compositor reports no refresh rate. A frame that starts off the grid after a long frame, on macOS and on
+Windows, gives one short gap, such as 3.75 or 6.25 ms among gaps of 8.33 ms. Taken as the interval, it made the steps
+uneven for the four seconds of the next window and changed the divisor, which on the way back to the display's interval
+fell to 1. `setInterval` sets a new interval and scales the divisor to keep the rate of the steps.
 
 ## GC pacing
 
