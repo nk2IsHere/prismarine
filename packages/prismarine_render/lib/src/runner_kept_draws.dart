@@ -11,7 +11,13 @@ final _keptMode = envVar('KEPT_DRAWS');
 /// The places of a frame table: the buffer of the role places of the frame,
 /// the pulled buffers of a pass and the plan's buffers by the order of first
 /// use.
-const _tableRoles = 1, _tablePulled = 5, _tableMax = 512;
+const _tableRoles = 1, _tablePulled = 5;
+
+/// The places of the frame table. Each per-caster plan buffer of a heavy scene
+/// takes one: Beacon Town's free walk names over 500, and the draws that bind
+/// a buffer without a place are recorded anew in every frame. An engine that
+/// makes the table for every pass keeps 512.
+final _tableMax = gpu.prismarineFrameTableVersionsSupported ? 4096 : 512;
 
 /// The passes of a draw whose records it keeps.
 const _entriesPerDraw = 6;
@@ -57,6 +63,10 @@ final class _KeptState {
   /// True when a draw being recorded bound something that changes from run
   /// to run.
   bool unsteady = false;
+
+  /// The version of [table] for the engine, new whenever a place may hold
+  /// another buffer.
+  int tableVersion = 0;
 
   /// The binds that made a record unsteady, by kind, for the log: a role's
   /// texel bytes, a plan buffer without a place, a pulled role's texel bytes,
@@ -280,6 +290,7 @@ extension _RunnerKeptDraws on FrameRunner {
   /// Fills the places of the frame table that every pass of this run shares:
   /// the buffer of the role places and the plan's buffers.
   void _keptTable(FramePlan plan, UniformRing host) {
+    _kept.tableVersion++;
     _kept
       ..counts.fillRange(0, 7, 0)
       ..budget = _recordBudget + _kept.sentRun
@@ -365,19 +376,20 @@ extension _RunnerKeptDraws on FrameRunner {
     k.run = _runs;
     final t = _kept.table;
     if (prepared != null) {
-      t
-        ..[_tableRoles] = prepared.instances.buffer
-        ..[_tableRoles + 1] = prepared.objects.buffer
-        ..[_tableRoles + 2] = prepared.materials.buffer
-        ..[_tableRoles + 3] = prepared.args.buffer
-        ..[_tableRoles + 4] = prepared.clusters;
+      _keptPlace(t, 0, prepared.instances.buffer);
+      _keptPlace(t, 1, prepared.objects.buffer);
+      _keptPlace(t, 2, prepared.materials.buffer);
+      _keptPlace(t, 3, prepared.args.buffer);
+      _keptPlace(t, 4, prepared.clusters);
     } else {
       for (var i = 0; i < _tablePulled; i++) {
-        t[_tableRoles + i] = null;
+        _keptPlace(t, i, null);
       }
     }
+    // The passes of a run share the table while its places hold the same
+    // buffers: only the pulled passes change their five places.
     pass
-      ..setFrameTable(t, _kept.tableScratch)
+      ..setFrameTableVersion(t, _kept.tableScratch, _kept.tableVersion)
       ..record(k.next..clear());
     k
       ..on = true
@@ -396,6 +408,14 @@ extension _RunnerKeptDraws on FrameRunner {
     }
     _kept.recording = k;
     return k;
+  }
+
+  /// Puts [b] at the pulled place [i] of [t], with a new table version when
+  /// the place held another buffer.
+  void _keptPlace(KeptList<gpu.DeviceBuffer?> t, int i, gpu.DeviceBuffer? b) {
+    if (identical(t[_tableRoles + i], b)) return;
+    t[_tableRoles + i] = b;
+    _kept.tableVersion++;
   }
 
   /// Returns the records of a pass named [name] that the last run recorded

@@ -6,6 +6,17 @@ final bool _prismarineEngineKeptDraws = DynamicLibrary.process().providesSymbol(
   'InternalFlutterGpu_RenderPass_PrismarineReplayRange',
 );
 
+/// prismarine G21: whether passes share a frame table by version
+/// ([PrismarineRenderPassKept.setFrameTableVersion]) on the running engine.
+bool get prismarineFrameTableVersionsSupported =>
+    _prismarineEngineTableVersions;
+
+// Whether passes share a frame table by version (patch 0051).
+final bool _prismarineEngineTableVersions = DynamicLibrary.process()
+    .providesSymbol(
+      'InternalFlutterGpu_RenderPass_PrismarineSetFrameTableVersion',
+    );
+
 /// prismarine G21: whether render passes keep and replay draws
 /// ([DrawRecords]) on the running engine and backend, Metal or Vulkan. Ask
 /// after the first use of [gpuContext].
@@ -64,10 +75,36 @@ extension PrismarineRenderPassKept on RenderPass {
     for (var i = 0; i < buffers.length; i++) {
       scratch[i] = buffers[i]?._prismarineSelf.address ?? 0;
     }
-    _renderPassSetFrameTable(
+    _renderPassSetFrameTable(_prismarineSelf, scratch.address, buffers.length);
+  }
+
+  /// As [setFrameTable] for a table that the caller names by [version], 0 or
+  /// more. The passes that give the version of the last table share it, and
+  /// [buffers] are read only for another version. The caller gives a new
+  /// version whenever a place holds another buffer. On an engine without
+  /// shared tables each pass makes its own.
+  void setFrameTableVersion(
+    List<DeviceBuffer?> buffers,
+    Uint64List scratch,
+    int version,
+  ) {
+    if (!_prismarineEngineTableVersions) {
+      setFrameTable(buffers, scratch);
+      return;
+    }
+    if (version != _tableVersionFilled ||
+        !identical(scratch, _tableScratchFilled)) {
+      for (var i = 0; i < buffers.length; i++) {
+        scratch[i] = buffers[i]?._prismarineSelf.address ?? 0;
+      }
+      _tableVersionFilled = version;
+      _tableScratchFilled = scratch;
+    }
+    _renderPassSetFrameTableVersion(
       _prismarineSelf,
       scratch.address,
       buffers.length,
+      version,
     );
   }
 
@@ -108,6 +145,22 @@ external void _drawRecordsClear(Pointer<Void> list);
   isLeaf: true,
 )
 external int _drawRecordsSame(Pointer<Void> a, int i, Pointer<Void> b, int j);
+
+// The version whose addresses the scratch of the last call holds, and that
+// scratch.
+int _tableVersionFilled = -1;
+Uint64List? _tableScratchFilled;
+
+@Native<Void Function(Pointer<Void>, Pointer<Uint64>, Int, Int64)>(
+  symbol: 'InternalFlutterGpu_RenderPass_PrismarineSetFrameTableVersion',
+  isLeaf: true,
+)
+external void _renderPassSetFrameTableVersion(
+  Pointer<Void> pass,
+  Pointer<Uint64> buffers,
+  int count,
+  int version,
+);
 
 @Native<Void Function(Pointer<Void>, Pointer<Uint64>, Int)>(
   symbol: 'InternalFlutterGpu_RenderPass_PrismarineSetFrameTable',
