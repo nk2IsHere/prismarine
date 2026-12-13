@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine14`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine15`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,10 +51,9 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine14 on the tree of
-prismarine13 the patches were 0048 and 0049. Each macOS out dir then took about 2 minutes at 6 jobs and each Linux out
-dir 2 to 2¼ minutes at 8 jobs. The Windows out dirs took 8 minutes for x64 and 7 for arm64 in release and 7¼ minutes
-each in debug, at 8 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine15 on the tree of
+prismarine14 the patch was 0050. Each macOS out dir then took 2 to 2½ minutes at 6 jobs and each Linux out dir 2 to
+2¼ minutes at 8 jobs. The Windows out dirs took 7 minutes each in release and 6 to 6½ minutes in debug, at 8 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -569,30 +568,26 @@ first release with the patch.
 
 ## Checks of the current release
 
-These checks ran on release prismarine14. It is prismarine13 with patch 0048, which lets go of the free backing-store
-images of the Linux and Windows embedders that no frame takes again, and patch 0049, which makes the MSAA sample count
-of the root layer an app's choice.
+These checks ran on release prismarine15. It is prismarine14 with patch 0050, which presents the Vulkan swapchain of
+a Windows view in FIFO mode with three images. The owner decided it on 2026-12-13.
 
+- On Windows gpu_smoke passes every check on Vulkan on an Intel UHD 620 with driver 31.0.101.2140 from the fetched
+  Windows x64 archive. Its log has `swapchain: FIFO, 3 images`. With `PRISMARINE_VK_PRESENT=mailbox` it passes every
+  check and logs `swapchain: IMMEDIATE, 3 images`, since the driver of the UHD 620 offers no MAILBOX mode. gpu_smoke
+  was built in the VM on the fetched archive and its `flutter_windows.dll` is the archive's DLL byte for byte.
 - gpu_smoke passes every check on Metal from the fetched macOS arm64 archive without validation and with Metal's API
   validation. On Vulkan gpu_smoke passes every check on an RTX 4060 Ti with NVIDIA's driver 610 under a headless GNOME
   Shell from the fetched Linux x64 archive. It ran without validation and under the Khronos validation layer with its
-  synchronization validation and no message limit. The layer came from Ubuntu's `vulkan-validationlayers`, unpacked
-  without an install. The loader's log showed it loaded and it reported no error and no hazard. gpu_smoke has no check
-  of 0048 or of the root layer's sample count of 0049.
+  synchronization validation and no message limit. The loader's log showed the layer loaded and it reported no error
+  and no hazard. The Linux subsurface logs `swapchain: MAILBOX, 3 images`.
 - A game on prismarine built on the fetched macOS arm64 archive gave the frames, events and audio of its D1 reference
   byte for byte. Built on the fetched Linux x64 archive, its D1 frames, events and audio on the RTX were byte for byte
-  the same as on the engine library of prismarine13. With the root layer's count set to 1 and to 8 the game started at
-  that count on the RTX and the Khronos layer with its synchronization validation reported no error and no hazard at
-  D1.
-- Each engine library of the twelve archives exports `InternalFlutterGpu_PrismarineRootSampleCount` and
-  `InternalFlutterGpu_PrismarineRootSampleCounts`, and each release archive's record lists 0048 and 0049. Each archive
-  holds the library of its out dir byte for byte. The impellerc of each macOS out dir changed with 0049, which changes
-  `SampleCount` in `impeller/core`. Its bundles were not compared with those of prismarine13. The D1 frames above were
-  drawn with programs it built.
-- The Windows archives are built in a VM and fetched there. The VM has no Vulkan device and no arm64 CPU, and gpu_smoke
-  does not build there. gpu_smoke and the game ran on no Windows machine for this release. Each `flutter_windows.dll`
-  of the four Windows out dirs was built again with 0048 and 0049 and each Windows archive holds that DLL byte for
-  byte. On release mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD 620.
+  the same as on the engine library of prismarine14.
+- Each release archive's record lists 0050. The Linux and Windows engine libraries hold the text of the swapchain's
+  log line and the Windows ones `PRISMARINE_VK_PRESENT`. The macOS libraries hold neither, since macOS builds no
+  Vulkan swapchain. Each archive holds the library of its out dir byte for byte.
+- The Windows archives are built in a VM and fetched there. The VM has no Vulkan device and no arm64 CPU. On release
+  mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD 620.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
   under Rosetta passed the checks of prismarine5 and every check but the gaps of the worker group, whose worst gap is
