@@ -21,7 +21,9 @@ most 1.6 intervals. Without that headroom it tries after eight seconds at the ea
 slower rate can read longer than the same work at the faster one. A try that does not hold goes back at its first bad
 second and doubles the wait, up to 32 seconds. The wait starts over once a rate held for 30 s, or once the stages are
 much lighter than before the last failed try, as after a heavy shot. In a scene that cannot hold the faster rate, a try
-costs about one second of late steps every 33 seconds. The `fixed` argument keeps one divisor for the whole run.
+costs about one second of late steps every 33 seconds. The `fixed` argument keeps one divisor, and setting `fixed` in play changes it from the next step, as a
+player's frame rate limit does. Setting it to null gives the pick back to the pace, with a fresh second and the shortest
+wait before a try.
 
 The pace counts in the interval of the engine's frames. `VsyncInterval` measures it from the time stamps of the frames
 in windows of 120 gaps, on the grid of the shortest gap that at least four gaps match and on which three in four gaps of

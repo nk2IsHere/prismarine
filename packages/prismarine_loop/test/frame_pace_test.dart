@@ -446,4 +446,28 @@ void main() {
     final fixed = FramePace(fixed: 2)..setInterval(1 / 60);
     expect(fixed.divisor, 2);
   });
+
+  test('a fixed divisor set in play holds, and null gives the pick back', () {
+    final p = pace();
+    var s = _run(p, from: 0, shown: 0, seconds: 3);
+    expect(p.divisor, 1);
+    // A frame rate limit of 60 on a 120 Hz display.
+    p.fixed = 2;
+    expect(p.fixed, 2);
+    expect(p.divisor, 2);
+    s = _run(p, from: s.now, shown: s.shown, seconds: 10);
+    expect(p.divisor, 2);
+    expect(p.ups + p.downs, 0);
+    // Even late steps do not move a fixed divisor.
+    s = _run(p, from: s.now, shown: s.shown, seconds: 3, stepFrames: 3);
+    expect(p.divisor, 2);
+    // Auto again: the stages fit the display rate, a try after two windows.
+    p.fixed = null;
+    expect(p.fixed, isNull);
+    _run(p, from: s.now, shown: s.shown, seconds: 4);
+    expect(p.divisor, 1);
+    expect(p.ups, 1);
+    p.fixed = 9;
+    expect(p.divisor, p.maxDivisor);
+  });
 }

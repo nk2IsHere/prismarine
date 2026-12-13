@@ -26,12 +26,29 @@ class FramePace {
   /// False when every display frame steps.
   final bool enabled;
 
-  /// The fixed divisor of `--pace=<n>`, which does not change.
-  final int? _fixed;
+  /// The fixed divisor of `--pace=<n>` or of a player's frame rate limit.
+  int? _fixed;
   final int maxDivisor;
 
   /// The number of display frames per game step.
   int divisor;
+
+  /// The fixed divisor, or null while the pace picks it.
+  int? get fixed => _fixed;
+
+  /// Fixes the divisor at [n], from 1 to [maxDivisor], from the next step on.
+  /// Null lets the pace pick it again, starting from the divisor in use with
+  /// a fresh window and the shortest wait before a try.
+  set fixed(int? n) {
+    final f = n?.clamp(1, maxDivisor);
+    if (f == _fixed) return;
+    _fixed = f;
+    if (f != null) divisor = f;
+    _windowStartUs = _upAtUs = -1;
+    _badWindows = _fitWindows = 0;
+    _upHold = _firstHold;
+    _failLoadMs = 0;
+  }
 
   /// The frame interval of the display in microseconds.
   int intervalUs = 16667;
