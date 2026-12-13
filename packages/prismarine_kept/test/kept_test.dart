@@ -195,4 +195,32 @@ void main() {
     expect(swapped, [b, a]);
     expect(keptCopyOf(swapped, [b]), [b]);
   });
+
+  test('a large map cleared with a few entries finds only its new keys', () {
+    final m = KeptMap<int, int>();
+    for (var i = 0; i < 1000; i++) {
+      m[i] = i;
+    }
+    m.clear();
+    for (var round = 0; round < 50; round++) {
+      for (var i = 0; i < 5; i++) {
+        m[round * 7 + i] = i;
+      }
+      expect(m.length, 5);
+      for (var i = 0; i < 5; i++) {
+        expect(m[round * 7 + i], i);
+      }
+      expect(m.containsKey(round * 7 + 5), isFalse);
+      expect(m.containsKey(999), isFalse);
+      m.clear();
+      expect(m.isEmpty, isTrue);
+    }
+    m[3] = 1;
+    m.remove(3);
+    m[4] = 2;
+    m.clear();
+    expect(m.containsKey(4), isFalse);
+    m[4] = 5;
+    expect(m[4], 5);
+  });
 }

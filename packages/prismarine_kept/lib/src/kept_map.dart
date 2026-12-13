@@ -205,9 +205,25 @@ final class KeptMap<K extends Object, V> extends MapBase<K, V> {
   @override
   void clear() {
     if (_used == 0) return;
+    final index = _index;
+    if (_used == _length && _used * 8 <= index.length) {
+      // A few entries in a table that once held many: their slots alone are
+      // zeroed. A map cleared after each use, such as the accesses of a
+      // dispatch, otherwise zeroes its largest table every time. Without a
+      // removal no slot holds -1, and each entry is found by its own probe.
+      final mask = index.length - 1, hashes = _hashes;
+      for (var i = 0; i < _used; i++) {
+        var s = _slot(hashes[i], mask);
+        while (index[s] != i + 1) {
+          s = (s + 1) & mask;
+        }
+        index[s] = 0;
+      }
+    } else {
+      index.fillRange(0, index.length, 0);
+    }
     _keys.fillRange(0, _used, null);
     _values.fillRange(0, _used, null);
-    _index.fillRange(0, _index.length, 0);
     _used = _length = 0;
     _changes++;
   }
