@@ -379,15 +379,26 @@ class FrameRunner {
     ],
   );
 
-  /// The presentation copies that [run] made of its `present` target, in
-  /// turn. A picture on screen is then not the one that the next frame draws
-  /// into.
+  /// The presentation copies that [run] made of its `present` target, by
+  /// slot of [_presentOrder]. A picture on screen is then not the one that
+  /// the next frame draws into.
   final _presented = <gpu.Texture>[];
-  int _presentTurn = 0;
+  int _presentSlot = -1;
 
   /// The copy of the `present` target of the newest finished frame.
-  gpu.Texture? get presented => _presentOrder.latest;
-  final _presentOrder = PresentOrder<gpu.Texture>();
+  gpu.Texture? get presented {
+    final k = _presentOrder.latest;
+    return k < 0 ? null : _presented[k];
+  }
+
+  final _presentOrder = PresentOrder();
+
+  /// Marks the start of a screen frame that paints [copy], a [presented]
+  /// copy, or none. No frame writes that copy until the engine's raster
+  /// thread is done with the screen frame. Without these calls a copy is
+  /// written again once its frame finished and a newer one is [presented].
+  void showing(Object? copy) =>
+      _presentOrder.shown(copy is gpu.Texture ? _presented.indexOf(copy) : -1);
 
   /// The CPU time in ms of the last frame to record its commands and the
   /// time from its submission to the completion on the GPU.
@@ -434,8 +445,9 @@ class FrameRunner {
   List<String>? _passLog;
 
   /// Records [plan] and submits it. Completes when the GPU is done. With
-  /// [present] the frame ends by copying that target into the next of three
-  /// presentation textures, which is [presented] once the GPU is done. With
+  /// [present] the frame ends by copying that target into a presentation
+  /// texture that no frame on the GPU or on screen uses, which is
+  /// [presented] once the GPU is done. With
   /// [output] it draws that program into the copy in place of the copy.
   Future<bool> run(
     FramePlan plan, {
@@ -557,7 +569,8 @@ class FrameRunner {
     timing.submit();
     final cuts = timing.cuts;
     gpuSubmitted();
-    final frame = _presentOrder.submit();
+    final slot = _presentSlot;
+    final frame = copy == null ? 0 : _presentOrder.submit(slot);
     cb.submit(
       completionCallback: (ok) {
         final now = _gpuClock.elapsedMicroseconds;
@@ -566,7 +579,7 @@ class FrameRunner {
         lastGpuOwnMs = (now - from) / 1000;
         _timing.read(lastPartGpuMs, cuts, from, now);
         _lastDoneUs = now;
-        if (ok && copy != null) _presentOrder.finished(frame, copy);
+        if (copy != null) _presentOrder.finished(frame, slot, shows: ok);
         if (ok && reads != null) unawaited(_deliverReads(reads));
         done.complete(ok);
       },

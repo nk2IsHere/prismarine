@@ -24,7 +24,7 @@ final class PresentProgram {
   final Uint8List values;
 }
 
-/// The copies of the present target that a frame ends with, three in turn.
+/// The copies of the present target that a frame ends with, by slot.
 extension _RunnerPresent on FrameRunner {
   /// Records the end of a frame into the next presentation copy of [t]: a
   /// copy of its texels, or a draw of [program]. Returns the copy.
@@ -97,8 +97,10 @@ extension _RunnerPresent on FrameRunner {
     return target;
   }
 
+  /// The copy that this frame writes, in the slot that [PresentOrder.next]
+  /// gives, which [_presentSlot] then holds.
   gpu.Texture _presentCopy(gpu.Texture t, gpu.PixelFormat format) {
-    final k = _presentTurn++ % 3;
+    final k = _presentSlot = _presentOrder.next();
     if (k < _presented.length) {
       final had = _presented[k];
       if (had.width == t.width &&
