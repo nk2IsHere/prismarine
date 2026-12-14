@@ -573,6 +573,16 @@ first release with the patch.
   index by address before, for each of about 85 passes a frame. In a heavy scene on the RTX 4060 Ti under
   Linux that was about 8 % of the UI thread. The table lives on the UI thread, which records every pass. The export
   `RenderPass_PrismarineSetFrameTable` stays and makes a table for its pass alone.
+- `0052-vulkan-kept-passes.patch` (prismarine18) sends a pass whose every draw is kept as one unit on Vulkan
+  (`RenderPass_PrismarineReplayWhole`, `PassRecords`). `RenderPassVK` begins its render pass at its first command. A
+  whole replay that finds a pass record for the buffers at the frame table places of the list's draws, the render pass
+  and the framebuffer begins the pass with the contents of secondary command buffers and executes the record. Else it
+  records one from the replays of the draws into a secondary command buffer, each drawn from its draw record of 0044
+  or making one. A draw that cannot have a draw record fails the whole replay before the pass sends anything. A
+  `PassRecords` keeps up to four records, the oldest replaced first. A pass record has a command pool of its own and
+  holds its draw records and kept draws. `PRISMARINE_VK_PASS_CHECK=1` compares each draw's draw record with the one
+  that the pass record binds. Feature bit 4194304 on Vulkan, flutter_gpu G25. gpu_smoke's `lib/kept_passes.dart`
+  checks it.
 - `0053-vulkan-kept-backing-stores.patch` (prismarine17) lets the engine keep the Vulkan backing stores of the Linux
   and Windows embedders across frames. Since 0033 and 0034 the engine asked for a backing store every frame and wrapped
   it in a new render target. Each frame then made the root layer's MSAA colour and depth-stencil textures, a view of the

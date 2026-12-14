@@ -1,0 +1,856 @@
+From 81ecb9568ee481c127967d1205b545849be27596 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Mon, 14 Dec 2026 03:14:47 +0100
+Subject: [PATCH] impeller, flutter_gpu (prismarine): kept passes on Vulkan
+
+A render pass whose every draw an app sends again from a list of kept
+draws (patch 0043) can send the list whole from a pass record, a
+secondary command buffer that the engine recorded in an earlier frame.
+RenderPass_PrismarineReplayWhole takes the list and a PassRecords, which
+holds up to four pass records, the oldest replaced first. A pass record
+is for the buffers that the frame table places of the list's draws hold,
+the render pass and the framebuffer. A replay with the same buffers,
+render pass and framebuffer executes it. Else the replays of the list's
+draws go into a new secondary command buffer, each drawn from its draw
+record of patch 0044 or making one. A draw that cannot have a draw record
+fails the whole replay and nothing is sent, and the list is not tried
+again. A PassRecords drops its records for a list of other draws.
+
+RenderPassVK begins its Vulkan render pass at its first command and not
+when it is made. A whole replay begins it with the contents of secondary
+command buffers and executes the pass record, which seals the pass. A pass
+that sends nothing begins at its end for its clears. A pass record has a
+command pool of its own, begins with RENDER_PASS_CONTINUE and
+SIMULTANEOUS_USE, inherits the render pass and the framebuffer and holds
+the draw records that it binds and the kept draws, which hold the
+pipelines. The command buffer that executes it tracks it.
+
+PRISMARINE_VK_PASS_CHECK=1 compares, at each execution, the draw record
+of each draw for the buffers of the frame with the one that the pass
+record binds. PRISMARINE_KEPT_LOG logs the passes sent from records, the
+records made by cause and the whole replays refused by cause. Feature bit 4194304 on
+Vulkan, flutter_gpu G25.
+---
+ .../renderer/backend/vulkan/draw_record_vk.cc |   8 +
+ .../renderer/backend/vulkan/draw_record_vk.h  |  15 ++
+ .../renderer/backend/vulkan/render_pass_vk.cc | 169 ++++++++++++--
+ .../renderer/backend/vulkan/render_pass_vk.h  |  34 +++
+ .../flutter/impeller/renderer/render_pass.h   |  36 +++
+ engine/src/flutter/lib/gpu/context.cc         |   5 +-
+ engine/src/flutter/lib/gpu/kept_draws.cc      | 209 +++++++++++++++++-
+ engine/src/flutter/lib/gpu/render_pass.cc     |   5 +
+ engine/src/flutter/lib/gpu/render_pass.h      |  54 +++++
+ 9 files changed, 511 insertions(+), 24 deletions(-)
+
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.cc
+index 1346c52ecdd..e2082094df1 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.cc
+@@ -116,6 +116,14 @@ size_t DrawRecordPoolsVK::Pools() const {
+   return pools_.size();
+ }
+ 
++PassRecordVK::~PassRecordVK() {
++  // The pool frees the command buffer. No command buffer that executes the
++  // record is pending, since each holds it.
++  if (pool && device_holder) {
++    device_holder->GetDevice().destroyCommandPool(pool);
++  }
++}
++
+ DrawRecordVK::~DrawRecordVK() {
+   if (pools && set) {
+     pools->Free(set, pool);
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.h
+index c0982d4f5df..d03ae2ecb9d 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/draw_record_vk.h
+@@ -98,6 +98,21 @@ struct DrawRecordVK final : public SharedObjectVK {
+   uint64_t tracked_pass = 0;
+ };
+ 
++/// prismarine: a pass record, a secondary command buffer with the whole
++/// content of a render pass, from a command pool of its own. It holds the
++/// draw records that its draws bind and the objects that the caller keeps
++/// with it. A command buffer that executes it tracks it.
++struct PassRecordVK final : public SharedObjectVK {
++  ~PassRecordVK() override;
++
++  std::shared_ptr<DeviceHolderVK> device_holder;
++  vk::CommandPool pool;
++  vk::CommandBuffer command_buffer;
++  vk::RenderPass render_pass;
++  vk::Framebuffer framebuffer;
++  std::vector<std::shared_ptr<void>> keep;
++};
++
+ }  // namespace impeller
+ 
+ #endif  // FLUTTER_IMPELLER_RENDERER_BACKEND_VULKAN_DRAW_RECORD_VK_H_
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
+index fa5474db6ba..3ad405a44b7 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.cc
+@@ -358,19 +358,18 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
+     }
+   }
+ 
+-  std::array<vk::ClearValue, kMaxAttachments> clears;
+-  size_t clear_count = GetVKClearValues(render_target_, clears);
++  size_t clear_count = GetVKClearValues(render_target_, mcsm_clears_);
+ 
+-  vk::RenderPassBeginInfo pass_info;
++  // prismarine: the render pass begins at the first command (McsmCanRecord).
++  vk::RenderPassBeginInfo& pass_info = mcsm_begin_info_;
+   pass_info.renderPass = *render_pass_;
+   pass_info.framebuffer = *framebuffer;
+   pass_info.renderArea.extent.width = static_cast<uint32_t>(target_size.width);
+   pass_info.renderArea.extent.height =
+       static_cast<uint32_t>(target_size.height);
+-  pass_info.setPClearValues(clears.data());
++  pass_info.setPClearValues(mcsm_clears_.data());
+   pass_info.setClearValueCount(clear_count);
+-
+-  command_buffer_vk_.beginRenderPass(pass_info, vk::SubpassContents::eInline);
++  mcsm_framebuffer_ = framebuffer;
+ 
+   if (resolve_image_vk_) {
+     TextureVK::Cast(*resolve_image_vk_)
+@@ -439,24 +438,140 @@ RenderPassVK::RenderPassVK(const std::shared_ptr<const Context>& context,
+     }
+   }
+ 
+-  // Set the initial viewport.
++  is_valid_ = true;
++}
++
++bool RenderPassVK::McsmCanRecord() const {
++  if (mcsm_begun_ || mcsm_recording_) {
++    return !mcsm_sealed_ || mcsm_recording_;
++  }
++  if (!is_valid_) {
++    return false;
++  }
++  const vk::CommandBuffer cb = command_buffer_->GetCommandBuffer();
++  cb.beginRenderPass(mcsm_begin_info_, vk::SubpassContents::eInline);
++  McsmStartState(cb);
++  mcsm_begun_ = true;
++  return true;
++}
++
++void RenderPassVK::McsmStartState(vk::CommandBuffer cb) const {
++  const auto& target_size = render_target_.GetRenderTargetSize();
+   const auto vp = Viewport{.rect = Rect::MakeSize(target_size)};
+   vk::Viewport viewport = ToVkViewport(vp);
+-  command_buffer_vk_.setViewport(0, 1, &viewport);
+-
+-  // Set the initial scissor.
++  cb.setViewport(0, 1, &viewport);
+   const auto sc = IRect32::MakeSize(target_size);
+   vk::Rect2D scissor =
+       vk::Rect2D()
+           .setOffset(vk::Offset2D(sc.GetX(), sc.GetY()))
+           .setExtent(vk::Extent2D(sc.GetWidth(), sc.GetHeight()));
+-  command_buffer_vk_.setScissor(0, 1, &scissor);
++  cb.setScissor(0, 1, &scissor);
++  cb.setStencilReference(vk::StencilFaceFlagBits::eFrontAndBack, 0u);
++}
+ 
+-  // Set the initial stencil reference.
+-  command_buffer_vk_.setStencilReference(vk::StencilFaceFlagBits::eFrontAndBack,
+-                                         0u);
++void RenderPassVK::McsmForgetBound() {
++  mcsm_bound_pipeline_ = vk::Pipeline{};
++  mcsm_bound_layout_ = vk::PipelineLayout{};
++  mcsm_bound_set_ = vk::DescriptorSet{};
++  mcsm_bound_offsets_.clear();
++  mcsm_set_key_.clear();
++  mcsm_vertex_count_ = 0;
++  mcsm_index_buffer_ = vk::Buffer{};
++  mcsm_index_offset_ = 0;
++  mcsm_viewport_set_ = false;
++  mcsm_scissor_set_ = false;
++  current_stencil_ = 0;
++}
+ 
+-  is_valid_ = true;
++// |RenderPass|
++std::shared_ptr<void> RenderPassVK::McsmStartPassRecord() {
++  if (mcsm_begun_ || mcsm_recording_ || !is_valid_) {
++    return nullptr;
++  }
++  const auto& context = ContextVK::Cast(*context_);
++  auto record = std::make_shared<PassRecordVK>();
++  record->device_holder = context.GetDeviceHolder();
++  const vk::Device& device = context.GetDevice();
++  vk::CommandPoolCreateInfo pool_info;
++  pool_info.setQueueFamilyIndex(context.GetGraphicsQueue()->GetIndex().family);
++  auto [pool_result, pool] = device.createCommandPool(pool_info);
++  if (pool_result != vk::Result::eSuccess) {
++    return nullptr;
++  }
++  record->pool = pool;
++  vk::CommandBufferAllocateInfo alloc;
++  alloc.setCommandPool(pool);
++  alloc.setLevel(vk::CommandBufferLevel::eSecondary);
++  alloc.setCommandBufferCount(1);
++  if (device.allocateCommandBuffers(&alloc, &record->command_buffer) !=
++      vk::Result::eSuccess) {
++    return nullptr;
++  }
++  record->render_pass = render_pass_->Get();
++  record->framebuffer = mcsm_framebuffer_->Get();
++  vk::CommandBufferInheritanceInfo inherit;
++  inherit.setRenderPass(record->render_pass);
++  inherit.setSubpass(0);
++  inherit.setFramebuffer(record->framebuffer);
++  vk::CommandBufferBeginInfo begin;
++  begin.setFlags(vk::CommandBufferUsageFlagBits::eRenderPassContinue |
++                 vk::CommandBufferUsageFlagBits::eSimultaneousUse);
++  begin.setPInheritanceInfo(&inherit);
++  if (record->command_buffer.begin(begin) != vk::Result::eSuccess) {
++    return nullptr;
++  }
++  McsmStartState(record->command_buffer);
++  McsmForgetBound();
++  command_buffer_vk_ = record->command_buffer;
++  mcsm_recording_ = record;
++  return record;
++}
++
++// |RenderPass|
++bool RenderPassVK::McsmEndPassRecord(const std::shared_ptr<void>& record,
++                                     std::vector<std::shared_ptr<void>> keep,
++                                     bool ok) {
++  if (!mcsm_recording_ || record.get() != mcsm_recording_.get()) {
++    return false;
++  }
++  ok = mcsm_recording_->command_buffer.end() == vk::Result::eSuccess && ok;
++  if (ok) {
++    mcsm_recording_->keep = std::move(keep);
++  }
++  mcsm_recording_ = nullptr;
++  command_buffer_vk_ = command_buffer_->GetCommandBuffer();
++  McsmForgetBound();
++  return ok;
++}
++
++// |RenderPass|
++bool RenderPassVK::McsmExecutePassRecord(const std::shared_ptr<void>& record) {
++  auto* r = static_cast<PassRecordVK*>(record.get());
++  if (!r || mcsm_begun_ || mcsm_recording_ || !is_valid_ ||
++      r->render_pass != render_pass_->Get() ||
++      r->framebuffer != mcsm_framebuffer_->Get()) {
++    return false;
++  }
++  command_buffer_->Track(std::static_pointer_cast<SharedObjectVK>(
++      std::static_pointer_cast<PassRecordVK>(record)));
++  const vk::CommandBuffer cb = command_buffer_->GetCommandBuffer();
++  cb.beginRenderPass(mcsm_begin_info_,
++                     vk::SubpassContents::eSecondaryCommandBuffers);
++  cb.executeCommands(1, &r->command_buffer);
++  mcsm_begun_ = true;
++  mcsm_sealed_ = true;
++  return true;
++}
++
++// |RenderPass|
++std::array<uint64_t, 2> RenderPassVK::McsmPassRecordTarget() const {
++  if (!is_valid_ || !mcsm_framebuffer_) {
++    return {0, 0};
++  }
++  return {reinterpret_cast<uint64_t>(
++              static_cast<VkRenderPass>(render_pass_->Get())),
++          reinterpret_cast<uint64_t>(
++              static_cast<VkFramebuffer>(mcsm_framebuffer_->Get()))};
+ }
+ 
+ RenderPassVK::~RenderPassVK() = default;
+@@ -582,7 +697,7 @@ void RenderPassVK::SetCommandLabel(std::string_view label) {
+ 
+ // |RenderPass|
+ void RenderPassVK::SetStencilReference(uint32_t value) {
+-  if (current_stencil_ == value) {
++  if (current_stencil_ == value || !McsmCanRecord()) {
+     return;
+   }
+   current_stencil_ = value;
+@@ -597,6 +712,9 @@ void RenderPassVK::SetBaseVertex(uint64_t value) {
+ 
+ // |RenderPass|
+ void RenderPassVK::SetViewport(Viewport viewport) {
++  if (!McsmCanRecord()) {
++    return;
++  }
+   vk::Viewport viewport_vk = ToVkViewport(viewport);
+   // prismarine: unless it is the viewport set last.
+   if (mcsm_viewport_set_ && viewport_vk == mcsm_viewport_) {
+@@ -609,6 +727,9 @@ void RenderPassVK::SetViewport(Viewport viewport) {
+ 
+ // |RenderPass|
+ void RenderPassVK::SetScissor(IRect32 scissor) {
++  if (!McsmCanRecord()) {
++    return;
++  }
+   vk::Rect2D scissor_vk =
+       vk::Rect2D()
+           .setOffset(vk::Offset2D(scissor.GetX(), scissor.GetY()))
+@@ -629,7 +750,7 @@ bool RenderPassVK::McsmSetViewports(const Viewport* viewports,
+   // mcsm8: all 16 slots (the pipelines built for viewport arrays use 16);
+   // slots past [count] repeat the first.
+   constexpr size_t kMax = 16;
+-  if (count == 0 || count > kMax) {
++  if (count == 0 || count > kMax || !McsmCanRecord()) {
+     return false;
+   }
+   std::array<vk::Viewport, kMax> vp;
+@@ -796,7 +917,7 @@ int RenderPassVK::McsmCompareRecords(const std::shared_ptr<void>& a,
+ // |RenderPass|
+ bool RenderPassVK::McsmDrawRecorded(const std::shared_ptr<void>& record) {
+   auto* r = static_cast<DrawRecordVK*>(record.get());
+-  if (r == nullptr) {
++  if (r == nullptr || !McsmCanRecord()) {
+     return false;
+   }
+   if (r->tracked_pass != mcsm_pass_serial_) {
+@@ -876,7 +997,8 @@ void RenderPassVK::SetInstanceCount(size_t count) {
+ // |RenderPass|
+ bool RenderPassVK::SetVertexBuffer(BufferView vertex_buffers[],
+                                    size_t vertex_buffer_count) {
+-  if (!ValidateVertexBuffers(vertex_buffers, vertex_buffer_count)) {
++  if (!ValidateVertexBuffers(vertex_buffers, vertex_buffer_count) ||
++      !McsmCanRecord()) {
+     return false;
+   }
+ 
+@@ -918,7 +1040,7 @@ bool RenderPassVK::SetVertexBuffer(BufferView vertex_buffers[],
+ // |RenderPass|
+ bool RenderPassVK::SetIndexBuffer(BufferView index_buffer,
+                                   IndexType index_type) {
+-  if (!ValidateIndexBuffer(index_buffer, index_type)) {
++  if (!ValidateIndexBuffer(index_buffer, index_type) || !McsmCanRecord()) {
+     return false;
+   }
+ 
+@@ -968,6 +1090,11 @@ fml::Status RenderPassVK::Draw() {
+     return fml::Status(fml::StatusCode::kCancelled,
+                        "No valid pipeline is bound to the RenderPass.");
+   }
++  if (!McsmCanRecord()) {
++    ResetDrawState();
++    return fml::Status(fml::StatusCode::kCancelled,
++                       "The pass executed a pass record and takes no draw.");
++  }
+ 
+   //----------------------------------------------------------------------------
+   /// If there are immutable samplers referenced in the render pass, the base
+@@ -1325,6 +1452,8 @@ bool RenderPassVK::BindResource(ShaderStage stage,
+ }
+ 
+ bool RenderPassVK::OnEncodeCommands(const Context& context) const {
++  // A pass that sent nothing begins here for its clears.
++  McsmCanRecord();
+   command_buffer_->GetCommandBuffer().endRenderPass();
+   return true;
+ }
+diff --git a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
+index e760d6e7f80..dde4474d26c 100644
+--- a/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
++++ b/engine/src/flutter/impeller/renderer/backend/vulkan/render_pass_vk.h
+@@ -8,6 +8,7 @@
+ #include "impeller/core/buffer_view.h"
+ #include "impeller/renderer/backend/vulkan/context_vk.h"
+ #include "impeller/renderer/backend/vulkan/pipeline_vk.h"
++#include "impeller/renderer/backend/vulkan/render_pass_builder_vk.h"
+ #include "impeller/renderer/backend/vulkan/shared_object_vk.h"
+ #include "impeller/renderer/backend/vulkan/texture_source_vk.h"
+ #include "impeller/renderer/command_buffer.h"
+@@ -129,6 +130,25 @@ class RenderPassVK final : public RenderPass {
+   // layout.
+   void McsmWriteKey(std::vector<uint64_t>& key) const;
+   size_t mcsm_tracked_next_ = 0;
++  // prismarine: the render pass begins at the first command and not when
++  // the pass is made. A pass record executes as the whole content of a pass
++  // that began with the contents of secondary command buffers, which seals
++  // the pass. While a pass record records, the commands go into it.
++  mutable bool mcsm_begun_ = false;
++  bool mcsm_sealed_ = false;
++  vk::RenderPassBeginInfo mcsm_begin_info_;
++  std::array<vk::ClearValue, kMaxAttachments> mcsm_clears_;
++  SharedHandleVK<vk::Framebuffer> mcsm_framebuffer_;
++  std::shared_ptr<PassRecordVK> mcsm_recording_;
++  // Begins the render pass inline unless it began. Returns false for a
++  // sealed pass, which takes no command.
++  bool McsmCanRecord() const;
++  // Sets the whole target as viewport and scissor and the stencil reference
++  // 0 on [cb], as a pass starts.
++  void McsmStartState(vk::CommandBuffer cb) const;
++  // Forgets the pipeline, set, buffers, viewport, scissor and stencil
++  // reference that the pass holds.
++  void McsmForgetBound();
+   // Whether [object] was tracked already by this pass (remembering it if not).
+   bool McsmAlreadyTracked(const void* object);
+ 
+@@ -172,6 +192,20 @@ class RenderPassVK final : public RenderPass {
+   int McsmCompareRecords(const std::shared_ptr<void>& a,
+                          const std::shared_ptr<void>& b) override;
+ 
++  // |RenderPass|
++  std::shared_ptr<void> McsmStartPassRecord() override;
++
++  // |RenderPass|
++  bool McsmEndPassRecord(const std::shared_ptr<void>& record,
++                         std::vector<std::shared_ptr<void>> keep,
++                         bool ok) override;
++
++  // |RenderPass|
++  bool McsmExecutePassRecord(const std::shared_ptr<void>& record) override;
++
++  // |RenderPass|
++  std::array<uint64_t, 2> McsmPassRecordTarget() const override;
++
+   // |RenderPass|
+   void SetElementCount(size_t count) override;
+ 
+diff --git a/engine/src/flutter/impeller/renderer/render_pass.h b/engine/src/flutter/impeller/renderer/render_pass.h
+index bb4aeca0831..28fd6bc92eb 100644
+--- a/engine/src/flutter/impeller/renderer/render_pass.h
++++ b/engine/src/flutter/impeller/renderer/render_pass.h
+@@ -109,6 +109,42 @@ class RenderPass : public ResourceBinder {
+     return false;
+   }
+ 
++  //----------------------------------------------------------------------------
++  /// prismarine: starts a pass record. The commands that follow go into a
++  /// secondary command buffer of the record until McsmEndPassRecord. Null
++  /// where the backend has no pass records or the pass sent a command.
++  ///
++  virtual std::shared_ptr<void> McsmStartPassRecord() { return nullptr; }
++
++  //----------------------------------------------------------------------------
++  /// prismarine: ends the pass record [record] that McsmStartPassRecord
++  /// returned. With [ok] the record keeps [keep] and can be executed. Returns
++  /// false when it cannot.
++  ///
++  virtual bool McsmEndPassRecord(const std::shared_ptr<void>& record,
++                                 std::vector<std::shared_ptr<void>> keep,
++                                 bool ok) {
++    return false;
++  }
++
++  //----------------------------------------------------------------------------
++  /// prismarine: executes [record] as the whole content of the pass. False
++  /// when the pass sent a command or [record] was made for another render
++  /// pass or framebuffer.
++  ///
++  virtual bool McsmExecutePassRecord(const std::shared_ptr<void>& record) {
++    return false;
++  }
++
++  //----------------------------------------------------------------------------
++  /// prismarine: the handles of the render pass and of the framebuffer that a
++  /// pass record of this pass inherits. Zeros where the backend has no pass
++  /// records.
++  ///
++  virtual std::array<uint64_t, 2> McsmPassRecordTarget() const {
++    return {0, 0};
++  }
++
+   //----------------------------------------------------------------------------
+   /// prismarine: 0 when two records of the backend draw the same, else the
+   /// first part that differs.
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index 168c8ecc65e..79ff76c8635 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -402,6 +402,9 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+   // with shaderStorageImageExtendedFormats). Without it a storage format
+   // needs Context_SupportsTextureFormat with shader_write. 2097152 = the
+   // engine reports these two bits (every backend).
++  //
++  // prismarine: 4194304 = whole passes sent as one kept unit
++  // (RenderPass_PrismarineReplayWhole, Vulkan).
+   const int64_t common =
+       1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768 | 2097152;
+   switch (backend) {
+@@ -412,7 +415,7 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+       return common | 64 | 128 | 1024;
+     case 2:
+       return common | 64 | (g_mcsm_vk_viewports ? 256 : 0) | 1024 | 2048 |
+-             4096 | 131072 | 262144 |
++             4096 | 131072 | 262144 | 4194304 |
+              (g_prismarine_vk_first_instance ? 524288 : 0) |
+              (g_prismarine_vk_extended_formats ? 1048576 : 0);
+     default:
+diff --git a/engine/src/flutter/lib/gpu/kept_draws.cc b/engine/src/flutter/lib/gpu/kept_draws.cc
+index 0a1327b5283..9c9b4e39d1c 100644
+--- a/engine/src/flutter/lib/gpu/kept_draws.cc
++++ b/engine/src/flutter/lib/gpu/kept_draws.cc
+@@ -404,8 +404,185 @@ void NoteRecord(bool drawn) {
+   }
+ }
+ 
++// With PRISMARINE_KEPT_LOG set, the whole replays of passes from their
++// units, the units made for a list of other draws, for other buffers and
++// for another target, and the whole replays refused for a pass that sent
++// before, for a place without a buffer and for a draw without a draw record,
++// logged every 10,000.
++void NoteWhole(int kind) {
++  static const bool log = std::getenv("PRISMARINE_KEPT_LOG") != nullptr;
++  if (!log) {
++    return;
++  }
++  static std::array<size_t, 7> counts{};
++  counts[kind]++;
++  size_t all = 0;
++  for (size_t c : counts) {
++    all += c;
++  }
++  if (all % 10000 == 0) {
++    FML_LOG(ERROR) << "kept passes: " << counts[0] << " sent from units, "
++                   << counts[1] << " units made for other draws, " << counts[2]
++                   << " for other buffers, " << counts[6]
++                   << " for another target; refused " << counts[3]
++                   << " after a command, " << counts[4]
++                   << " for a place without a buffer, " << counts[5]
++                   << " for a draw without a draw record";
++  }
++}
++
+ }  // namespace
+ 
++bool RenderPass::ReplayWhole(const DrawList& list, PassRecords& records) {
++  if ((ended_ && *ended_) || list.draws.empty() || !render_pass_ ||
++      GetContext()->GetBackendType() !=
++          impeller::Context::BackendType::kVulkan) {
++    return false;
++  }
++  const auto target = render_pass_->McsmPassRecordTarget();
++  if (target[0] == 0) {
++    return false;
++  }
++  // The units of other draws go.
++  bool same = records.draws.size() == list.draws.size();
++  for (size_t i = 0; same && i < list.draws.size(); i++) {
++    same = records.draws[i] == list.draws[i].get();
++  }
++  if (!same) {
++    records.draws.clear();
++    records.places.clear();
++    for (const auto& d : list.draws) {
++      records.draws.push_back(d.get());
++      for (int32_t p : d->places) {
++        if (std::find(records.places.begin(), records.places.end(), p) ==
++            records.places.end()) {
++          records.places.push_back(p);
++        }
++      }
++    }
++    for (auto& u : records.units) {
++      u = {};
++    }
++    records.refused = false;
++  }
++  if (records.refused) {
++    return false;
++  }
++  const auto& buffers = FrameBuffers();
++  auto& table = records.table_scratch;
++  table.clear();
++  for (int32_t p : records.places) {
++    if (p < 0 || static_cast<size_t>(p) >= buffers.size() || !buffers[p]) {
++      NoteWhole(4);
++      return false;
++    }
++    table.push_back(buffers[p].get());
++  }
++  PassRecords::Unit* unit = nullptr;
++  bool same_target = false;
++  for (auto& u : records.units) {
++    same_target = same_target || (u.record && u.target == target);
++    if (u.record && u.target == target && u.table == table) {
++      unit = &u;
++      break;
++    }
++  }
++  if (unit != nullptr) {
++    static const bool check = std::getenv("PRISMARINE_VK_PASS_CHECK");
++    if (check) {
++      CheckUnit(list, *unit);
++    }
++    if (!render_pass_->McsmExecutePassRecord(unit->record)) {
++      NoteWhole(3);
++      return false;
++    }
++    NoteWhole(0);
++  } else {
++    auto record = render_pass_->McsmStartPassRecord();
++    if (!record) {
++      NoteWhole(3);
++      return false;
++    }
++    std::vector<std::shared_ptr<void>> made;
++    made.reserve(list.draws.size());
++    pass_keep_ = &made;
++    ReplayStart();
++    bool ok = true;
++    for (const auto& d : list.draws) {
++      if (!ReplayOne(*d)) {
++        ok = false;
++        break;
++      }
++    }
++    AfterReplay();
++    pass_keep_ = nullptr;
++    ok = ok && made.size() == list.draws.size();
++    // The record holds the draw records that it binds and the kept draws,
++    // which hold the pipelines.
++    std::vector<std::shared_ptr<void>> keep = made;
++    for (const auto& d : list.draws) {
++      keep.push_back(std::const_pointer_cast<KeptDraw>(d));
++    }
++    if (!render_pass_->McsmEndPassRecord(record, std::move(keep), ok)) {
++      records.refused = true;
++      NoteWhole(5);
++      return false;
++    }
++    if (!render_pass_->McsmExecutePassRecord(record)) {
++      NoteWhole(3);
++      return false;
++    }
++    auto& u = records.units[records.next];
++    records.next = (records.next + 1) % records.units.size();
++    u.table = table;
++    u.target = target;
++    u.record = std::move(record);
++    u.draw_records = std::move(made);
++    NoteWhole(!same ? 1 : same_target ? 2 : 6);
++  }
++  if (recording_ && recording_.get() != &list) {
++    for (const auto& d : list.draws) {
++      recording_->draws.push_back(d);
++    }
++  }
++  return true;
++}
++
++void RenderPass::CheckUnit(const DrawList& list,
++                           const PassRecords::Unit& unit) {
++  static size_t compared = 0, differ = 0, missing = 0;
++  const auto& buffers = FrameBuffers();
++  for (size_t i = 0; i < list.draws.size(); i++) {
++    const KeptDraw& d = *list.draws[i];
++    std::array<const impeller::DeviceBuffer*, kKeptRecordPlaces> table{};
++    for (size_t k = 0; k < d.places.size() && k < table.size(); k++) {
++      table[k] = buffers[d.places[k]].get();
++    }
++    std::shared_ptr<void> now;
++    for (size_t k = 0; d.backend && k < d.backend->size(); k++) {
++      if ((*d.backend)[k].record && (*d.backend)[k].table == table) {
++        now = (*d.backend)[k].record;
++      }
++    }
++    compared++;
++    if (!now) {
++      missing++;
++    } else if (i >= unit.draw_records.size() ||
++               render_pass_->McsmCompareRecords(now, unit.draw_records[i]) !=
++                   0) {
++      differ++;
++      FML_LOG(ERROR) << "kept passes: draw " << i
++                     << " of a unit differs from its draw record (" << differ
++                     << " of " << compared << ")";
++    }
++    if (compared % 100000 == 0) {
++      FML_LOG(ERROR) << "kept passes: " << compared << " draws compared, "
++                     << differ << " differ, " << missing
++                     << " without a draw record of their own";
++    }
++  }
++}
++
+ bool RenderPass::ReplayOne(const KeptDraw& d) {
+   if (!d.keepable || !d.pipeline) {
+     NoteFailure(0);
+@@ -431,6 +608,10 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+   // record of the draw. Vulkan keeps records.
+   std::array<const impeller::DeviceBuffer*, kKeptRecordPlaces> table{};
+   const bool recordable = vulkan && d.places.size() <= table.size();
++  // A draw of a pass record draws from a draw record.
++  if (pass_keep_ && !recordable) {
++    return false;
++  }
+   if (recordable) {
+     for (size_t i = 0; i < d.places.size(); i++) {
+       table[i] = FrameBuffers()[d.places[i]].get();
+@@ -443,7 +624,7 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+       if (!r.record || r.table != table) {
+         continue;
+       }
+-      if (check) {
++      if (check && !pass_keep_) {
+         check_record_ = r.record;
+         break;
+       }
+@@ -454,6 +635,9 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+       }
+       if (render_pass_->McsmDrawRecorded(r.record)) {
+         NoteRecord(true);
++        if (pass_keep_) {
++          pass_keep_->push_back(r.record);
++        }
+         return true;
+       }
+       break;
+@@ -462,7 +646,8 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+   // A kept draw makes a record from its second replay on: a draw that the
+   // app replays once costs no record. The record keeps what the bindings
+   // that follow hold.
+-  const bool make_record = recordable && d.replays++ > 0;
++  const bool make_record =
++      recordable && (d.replays++ > 0 || pass_keep_ != nullptr);
+   if (make_record) {
+     render_pass_->McsmRecordNextDraw();
+   }
+@@ -610,10 +795,16 @@ bool RenderPass::ReplayOne(const KeptDraw& d) {
+       auto& slot = (*d.backend)[d.backend_next];
+       d.backend_next = (d.backend_next + 1) % d.backend->size();
+       slot.table = table;
++      if (pass_keep_) {
++        pass_keep_->push_back(record);
++      }
+       slot.record = std::move(record);
++      return true;
+     }
+   }
+-  return true;
++  // A draw of a pass record that made no draw record bound a set of the
++  // command buffer of this frame.
++  return pass_keep_ == nullptr;
+ }
+ 
+ bool RenderPass::ReplayViewports(const KeptDraw& d) {
+@@ -717,6 +908,18 @@ size_t RenderPass::ReplayRange(const DrawList& list,
+ /// Exports
+ ///
+ 
++void InternalFlutterGpu_PassRecords_Initialize(Dart_Handle wrapper) {
++  auto res = fml::MakeRefCounted<flutter::gpu::PassRecords>();
++  res->AssociateWithDartWrapper(wrapper);
++}
++
++int InternalFlutterGpu_RenderPass_PrismarineReplayWhole(
++    flutter::gpu::RenderPass* wrapper,
++    flutter::gpu::DrawList* list,
++    flutter::gpu::PassRecords* records) {
++  return wrapper->ReplayWhole(*list, *records) ? 1 : 0;
++}
++
+ int InternalFlutterGpu_RenderPass_PrismarineReplayRange(
+     flutter::gpu::RenderPass* wrapper,
+     flutter::gpu::DrawList* list,
+diff --git a/engine/src/flutter/lib/gpu/render_pass.cc b/engine/src/flutter/lib/gpu/render_pass.cc
+index 2c718b3463c..5b5d1b93644 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.cc
++++ b/engine/src/flutter/lib/gpu/render_pass.cc
+@@ -33,6 +33,11 @@ namespace gpu {
+ 
+ IMPLEMENT_WRAPPERTYPEINFO(flutter_gpu, RenderPass);
+ IMPLEMENT_WRAPPERTYPEINFO(flutter_gpu, DrawList);
++IMPLEMENT_WRAPPERTYPEINFO(flutter_gpu, PassRecords);
++
++PassRecords::PassRecords() = default;
++
++PassRecords::~PassRecords() = default;
+ 
+ DrawList::DrawList() = default;
+ 
+diff --git a/engine/src/flutter/lib/gpu/render_pass.h b/engine/src/flutter/lib/gpu/render_pass.h
+index 648f446773a..1def9ea128d 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.h
++++ b/engine/src/flutter/lib/gpu/render_pass.h
+@@ -83,6 +83,37 @@ class DrawList : public RefCountedDartWrappable<DrawList> {
+   std::vector<std::shared_ptr<const KeptDraw>> draws;
+ };
+ 
++/// prismarine: the kept units of a render pass whose draws are all sent
++/// again (RenderPass::ReplayWhole). A unit is a pass record of the backend
++/// for the buffers at the frame table places of the draws, the render pass
++/// and the framebuffer. Up to four are kept, the oldest replaced first.
++class PassRecords : public RefCountedDartWrappable<PassRecords> {
++  DEFINE_WRAPPERTYPEINFO();
++  FML_FRIEND_MAKE_REF_COUNTED(PassRecords);
++
++ public:
++  PassRecords();
++  ~PassRecords() override;
++
++  struct Unit {
++    std::vector<const impeller::DeviceBuffer*> table;
++    std::array<uint64_t, 2> target{};
++    std::shared_ptr<void> record;
++    // The draw record of each draw, which the check compares.
++    std::vector<std::shared_ptr<void>> draw_records;
++  };
++  // The draws that the units send and the places of the frame table that
++  // they bind, each once.
++  std::vector<const KeptDraw*> draws;
++  std::vector<int32_t> places;
++  std::array<Unit, kKeptRecords> units;
++  size_t next = 0;
++  // True when a draw of [draws] could not go into a unit. The list is then
++  // not tried again.
++  bool refused = false;
++  std::vector<const impeller::DeviceBuffer*> table_scratch;
++};
++
+ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+   DEFINE_WRAPPERTYPEINFO();
+   FML_FRIEND_MAKE_REF_COUNTED(RenderPass);
+@@ -227,6 +258,13 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+   /// Returns the number of draws sent before one failed.
+   size_t ReplayRange(const DrawList& list, size_t first, size_t count);
+ 
++  /// prismarine: sends every draw of [list] as the whole content of the pass
++  /// from a unit of [records], made by the first such call for the buffers
++  /// at the places of the draws, and appends them to the recording list.
++  /// False when the pass sent anything before, the backend has no pass
++  /// records or a draw cannot be in one. Nothing is sent then.
++  bool ReplayWhole(const DrawList& list, PassRecords& records);
++
+   /// prismarine: the buffers of this frame that take turns, in the order
+   /// that the app keeps from frame to frame, with their index by address. A
+   /// kept draw refers to them by place. Passes with the same table share one.
+@@ -378,6 +416,12 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+   std::shared_ptr<void> check_record_;
+   // The places of the draw being recorded, while Record runs.
+   mutable std::vector<int32_t>* keep_places_ = nullptr;
++  // While a pass record records, the draw records that its draws bind. Each
++  // draw then draws from a draw record or fails.
++  std::vector<std::shared_ptr<void>>* pass_keep_ = nullptr;
++  // PRISMARINE_VK_PASS_CHECK: compares the draw record of each draw for the
++  // buffers of this frame with the one that [unit] binds.
++  void CheckUnit(const DrawList& list, const PassRecords::Unit& unit);
+   // On Metal, what a replay sent to each buffer, texture and sampler index of
+   // each stage, so that a replayed draw leaves out what the draw before it
+   // sent (ReplaySame), and its reset at the start of a replay.
+@@ -629,6 +673,16 @@ extern void InternalFlutterGpu_RenderPass_ClearBindings(
+ FLUTTER_GPU_EXPORT
+ extern void InternalFlutterGpu_DrawList_Initialize(Dart_Handle wrapper);
+ 
++/// prismarine: kept units of whole passes.
++FLUTTER_GPU_EXPORT
++extern void InternalFlutterGpu_PassRecords_Initialize(Dart_Handle wrapper);
++
++FLUTTER_GPU_EXPORT
++extern int InternalFlutterGpu_RenderPass_PrismarineReplayWhole(
++    flutter::gpu::RenderPass* wrapper,
++    flutter::gpu::DrawList* list,
++    flutter::gpu::PassRecords* records);
++
+ FLUTTER_GPU_EXPORT
+ extern void InternalFlutterGpu_DrawList_Clear(flutter::gpu::DrawList* wrapper);
+ 
+-- 
+2.54.0 (Apple Git-157)
+
