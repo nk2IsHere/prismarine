@@ -28,7 +28,7 @@ class GcPacing {
     this.compactGrowthBytes,
     this.onCompact,
     this.evacuate,
-    this.roundBytes = 64 << 20,
+    this.roundBytes = 16 << 20,
     this.roundLivePercent = 95,
     this.roundEndBytes = 64 << 20,
     this.onRound,
