@@ -569,7 +569,7 @@ first release with the patch.
   (`RenderPass_PrismarineSetFrameTableVersion`). The app names each table by a version and gives a new one whenever a
   place holds another buffer. A pass with the version of the last table made takes that table, and the engine reads the
   buffers again only for another version. Each pass copied the table of about 500 buffer references and sorted its
-  index by address before, for each of about 85 passes a frame. In Beacon Town's free walk on the RTX 4060 Ti under
+  index by address before, for each of about 85 passes a frame. In a heavy scene on the RTX 4060 Ti under
   Linux that was about 8 % of the UI thread. The table lives on the UI thread, which records every pass. The export
   `RenderPass_PrismarineSetFrameTable` stays and makes a table for its pass alone.
 

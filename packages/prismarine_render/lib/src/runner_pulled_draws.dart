@@ -143,7 +143,7 @@ class _PulledDraw {
   /// Whether the draw blends into any attachment, read once from its state:
   /// a prepare asks it for every draw of a pass that does not keep the
   /// plan's order, and the walk to the blend list behind the draw's state
-  /// missed the caches (about 3 % of the UI thread in Beacon Town on the
+  /// missed the caches (about 3 % of the UI thread in a heavy scene on the
   /// RTX).
   final bool blended;
 
@@ -183,7 +183,7 @@ bool _sameKey(_PulledDraw a, _PulledDraw b) =>
 /// A bucket key with its hash taken once. The value is a record of a dozen
 /// fields with strings and lists, and the buckets of a frame look up their
 /// key once a draw: hashing the record each time took about a twentieth of
-/// the UI thread in Beacon Town's free walk.
+/// the UI thread in a heavy scene.
 final class _BucketKey {
   _BucketKey(this.value) : hashCode = value.hashCode;
   final Record value;

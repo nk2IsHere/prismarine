@@ -13,10 +13,10 @@ final _keptMode = envVar('KEPT_DRAWS');
 /// use.
 const _tableRoles = 1, _tablePulled = 5;
 
-/// The places of the frame table. Each per-caster plan buffer of a heavy scene
-/// takes one: Beacon Town's free walk names over 500, and the draws that bind
-/// a buffer without a place are recorded anew in every frame. An engine that
-/// makes the table for every pass keeps 512.
+/// The places of the frame table. Each per-caster plan buffer takes one: a
+/// heavy scene names over 500, and the draws that bind a buffer without a
+/// place are recorded anew in every frame. An engine that makes the table for
+/// every pass keeps 512.
 final _tableMax = gpu.prismarineFrameTableVersionsSupported ? 4096 : 512;
 
 /// The passes of a draw whose records it keeps.
@@ -160,7 +160,7 @@ final class _KeptPass {
 
   /// The names of [sizeNames], looked up once a bind of a recorded draw:
   /// a scan of the names with string compares took about a twentieth of the
-  /// UI thread in Beacon Town's free walk on the RTX.
+  /// UI thread in a heavy scene on the RTX.
   final sizeNamed = KeptSet<String>();
 
   /// True once the check mode reported a difference in this pass.

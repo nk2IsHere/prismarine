@@ -60,7 +60,12 @@ The uniform ring gives each role and declared size a place in buffers of their o
 are, written in each run before any draw. A role then binds the same place in every frame. The buffers that take turns
 between frames, the role places, the plan's buffers and the pulled buffers, are given to each pass as its frame table. A
 plan buffer gets a place in the table once a recorded draw binds it and keeps it while the table has room, and a buffer
-that only dispatches bind gets none. A block that goes into the ring for one frame, a new inline buffer and a texel
+that only dispatches bind gets none. With engine patch 0051 the passes of a run share one table
+(`setFrameTableVersion`): the runner gives a new version once a run and when a pulled pass puts other buffers at its
+five places, and the engine makes the table and its index only for a new version. The table then has 4,096 places, else
+512, as each pass made its own. The per-caster plan buffers of a heavy scene of the game that uses prismarine took all 512, and the draws that bound the rest
+were recorded anew in every frame (about 250 binds a frame). With shared tables that scene on the RTX 4060 Ti under
+Linux went from a frame gap of 12.3 ms to 8.8 ms at the median and the record from 9.2 to 6.3 ms. A block that goes into the ring for one frame, a new inline buffer and a texel
 buffer of a role's bytes make a record that is not sent again. A new target, a change of the plan's buffers, a
 start-over of the block store, new role places and a released scene make every record stale. The runner lets go of an
 inline buffer that no run bound or sent again from a record for 8 runs. A record that binds such a buffer is made again.
