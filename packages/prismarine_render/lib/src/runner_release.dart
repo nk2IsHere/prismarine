@@ -22,11 +22,11 @@ extension RunnerRelease on FrameRunner {
     final cooked = pulled?.release(since, keepOwners) ?? 0;
     final gone = pulled?.letGo(_runs - 64) ?? const <String>[];
     if (gone.isNotEmpty) {
-      // Kept rows and buckets may refer to a cooked scene that was let go.
+      // Kept buckets may refer to a cooked scene that was let go. The kept
+      // rows of every pass are made again, since the count of scenes let go
+      // moved.
       for (final f in _pulledFrames.values) {
-        f
-          ..kept = null
-          ..bucketPool.clear();
+        f.bucketPool.clear();
       }
       gone.forEach(_warm._cooked.remove);
     }

@@ -1,48 +1,19 @@
 part of 'frame_runner.dart';
 
-/// The per-frame scratch and buffers of a pulled pass, kept by the runner per
-/// pass. The passes of a frame are prepared before the GPU runs the first one.
-/// No pass may share the scratch of another.
+/// The kept rows, buckets and buffers of a pulled pass, kept by the runner
+/// per pass. The passes of a frame are prepared before the GPU runs the first
+/// one. No pass may share the state of another.
 class _PulledFrame {
   // alloc-cold: once per pulled pass.
   _PulledFrame();
 
-  final instances = _Bytes(), objects = _Bytes(), materials = _Bytes();
-  final clusters = _Bytes(), bases = _Bytes(), args = _Bytes();
+  /// The rows of the draws of the pass at their places.
+  final table = _PassTable();
 
-  /// The mesh boxes of the rows of a cascade pass, 8 floats per instance.
-  final boxes = _Bytes();
+  /// The bucket bases and indirect arguments of this frame.
+  final bases = _Bytes(), args = _Bytes();
 
-  /// The block of each object row as the draws bind it, read again each frame
-  /// for a role. It also holds the part of the rows as last made ([_KeptRows]).
-  final objectSources = KeptList<Uint8List>();
-  _KeptRows? kept;
-
-  /// The storage of [kept], filled again when the rows change, also while
-  /// [kept] is null.
-  final keptStore = _KeptRows();
-
-  /// The blocks bound by role that this frame's adds put in the instance
-  /// and material rows, with the places they went to.
-  final instanceRoleAt = KeptList<int>(), materialRoleAt = KeptList<int>();
-  final instanceRoles = KeptList<Uint8List>(),
-      materialRoles = KeptList<Uint8List>();
-
-  /// The whole prepare of [wholePass] at its version and rows,
-  /// taken on the second frame in a row that prepares the same pass. Null
-  /// while there is none. A frame of the same pass restores it with the
-  /// bytes of this frame's roles and adds no draw.
-  _KeptRows? whole;
-  final wholeStore = _KeptRows();
-  RenderPassPlan? wholePass, addedPass;
-  RowSet? wholeRows, addedRows;
-  int wholeVersion = -1, addedVersion = -1, wholeFreed = -1, addedFreed = -1;
-  final objectAt = KeptMap<Uint8List, int>.identity(),
-      materialAt = KeptMap<Uint8List, int>.identity();
-  final indexCounts = KeptList<int>();
-
-  /// The state of a prepare while its draws are added (_pulledAdd). It is
-  /// kept from frame to frame and cleared with its storage kept.
+  /// The draws of the last walk left to their own records.
   final rest = KeptList<DrawPlan>();
 
   /// With [PulledLayout.keepOrder], the buckets made before each draw of
@@ -70,21 +41,22 @@ class _PulledFrame {
   /// Whether the pass keeps the plan's order from here on: from its first
   /// blended draw, in a layout without [PulledLayout.keepOrder].
   bool ordered = false;
-  bool keepable = true;
-  int instanceCount = 0;
-  Uint8List? camera, cameraSource;
+
+  /// The camera block of the first pulled draw of the last walk.
+  Uint8List? cameraSource;
 
   /// The size of the buffers of each kind and of the cluster buffers, the
   /// same in every frame's set. A view of a whole buffer has this length, so
   /// a bucket's record binds the same views in the sets of all frames.
-  final sizes = List<int>.filled(7, 0);
+  final sizes = List<int>.filled(8, 0);
   late final slots = [
     _PulledFrameBuffers(sizes),
     _PulledFrameBuffers(sizes),
     _PulledFrameBuffers(sizes),
   ];
 
-  /// The buckets in cluster order and their base words.
+  /// The buckets of the last walk in the order of their first draws, with
+  /// their clusters and first cluster of this frame.
   final ranges = KeptList<_PulledBucket>();
 
   var words = Uint32List(0);
@@ -110,9 +82,6 @@ final _keepAllPlanes = Float32List(24)
 final _stageViews = List<gpu.BufferView?>.filled(4, null);
 
 final _emptyObject = Uint8List(16);
-
-/// The zeros that pad an object row, added by copy and not changed.
-final _zero16 = Uint8List(16);
 
 /// Returns the key of the part of the state of a draw that its bucket
 /// shares. The key holds the fields, since the builder makes a state object
@@ -543,7 +512,9 @@ extension _RunnerPulled on FrameRunner {
     try {
       return _pulledPrepareTimed(cb, plan, host);
     } finally {
-      _pulledStats.add(_clock.elapsedMicroseconds - at, warn);
+      final us = _clock.elapsedMicroseconds - at;
+      _pulledCounts[5] += us;
+      _pulledStats.add(us, warn);
     }
   }
 
@@ -560,114 +531,29 @@ extension _RunnerPulled on FrameRunner {
 
     // alloc: a pulled pass's first run
     final f = _pulledFrames[pass] ??= _PulledFrame();
-    f.boxes.reset();
-    final rest = f.rest..clear();
-    final restAfter = f.restAfter..clear();
-    final why = f.why..clear();
-    final buckets = f.buckets..clear();
-    f.tableKeys.clear();
-    f
-      ..lastForm = null
-      ..lastRun = null
-      ..ordered = false;
-    f.instances.reset();
-    f.objects.reset();
-    f.materials.reset();
-    f.clusters.reset();
-    f.objectAt.clear();
-    f.materialAt.clear();
-    f.objectSources.clear();
-    final indexCounts = f.indexCounts..clear();
-    f.instanceRoleAt.clear();
-    f.instanceRoles.clear();
-    f.materialRoleAt.clear();
-    f.materialRoles.clear();
-    f
-      ..keepable = true
-      ..instanceCount = 0
-      ..camera = null
-      ..cameraSource = null;
-
-    final whole = f.whole;
-    if (bounds == null &&
-        whole != null &&
-        identical(f.wholePass, plan) &&
-        f.wholeVersion == plan.version &&
-        identical(f.wholeRows, rows) &&
-        f.wholeFreed == _pulledScenesFreed &&
-        whole.rolesHold(_frameBlocks)) {
-      if (_PulledStats.on) _pulledStats.of(pass)[0]++;
-      _restoreWhole(f, whole);
-    } else {
-      if (_PulledStats.on && bounds == null) {
-        _pulledStats.of(pass)[5 +
-            (whole == null
-                ? 0
-                : !identical(f.wholePass, plan)
-                ? 1
-                : f.wholeVersion != plan.version
-                ? 2
-                : !identical(f.wholeRows, rows)
-                ? 3
-                : f.wholeFreed != _pulledScenesFreed
-                ? 4
-                : 5)]++;
-      }
-      // The part of the rows as the last frame made it, while the rows of the
-      // reader are the same draws. Only the bytes of the objects are read
-      // again, since the block of a moving object is a role.
-      final kept = f.kept;
-      if (rows != null && kept != null && identical(kept.plans, rows.plans)) {
-        if (_PulledStats.on) _pulledStats.of(pass)[1]++;
-        kept.restore(
-          pulled!.layout.objectRow,
-          f,
-          buckets,
-          rest,
-          restAfter,
-          why,
-          indexCounts,
-          _frameBlocks,
-        );
-        f
-          ..instanceCount = kept.instanceCount
-          ..cameraSource = kept.camera
-          ..camera = kept.camera == null
-              ? null
-              : _frameBlocks[kept.camera!] ?? kept.camera;
-      } else {
-        if (_PulledStats.on) {
-          _pulledStats.of(pass)
-            ..[2] += 1
-            ..[3] += rowCount;
-        }
-        for (var i = 0; i < rowCount; i++) {
-          _pulledAdd(f, draws, i, bounds, rowCount);
-        }
-        f.kept = rows != null && f.keepable
-            ? f.keptStore.take(
-                f,
-                rows.plans,
-                buckets,
-                rest,
-                restAfter,
-                why,
-                f.instanceCount,
-                f.cameraSource,
-              )
-            : null;
-      }
-      if (_PulledStats.on) _pulledStats.of(pass)[4] += draws.length - rowCount;
-      for (var i = rowCount; i < draws.length; i++) {
-        _pulledAdd(f, draws, i, bounds, rowCount);
-      }
-      if (bounds == null) _keepWhole(f, plan, rows);
+    final t = f.table..begin();
+    // A form made again after its cooked scene was let go, or a material
+    // role that no longer fits its row, gives every draw its places again.
+    if (t.freed != _pulledScenesFreed || !t.rolesFit(_frameBlocks)) {
+      t
+        ..reset()
+        ..freed = _pulledScenesFreed;
     }
-    final instanceCount = f.instanceCount;
-    final camera = f.camera;
-    if (buckets.isEmpty || (camera == null && bounds == null)) return null;
+    final walk = !t.same(plan, draws);
+    if (walk) _pulledWalk(f, plan, draws, bounds, rowCount);
+    _pulledRoles(f, !_fixedBlocks);
+    final counts = _pulledCounts;
+    if (walk) {
+      counts[0]++;
+      counts[1] += draws.length;
+    }
+    final source = f.cameraSource;
+    final camera = source == null ? null : _frameBlocks[source] ?? source;
+    final ranges = f.ranges;
+    if (ranges.isEmpty || (camera == null && bounds == null)) return null;
+    final memberCount = t.memberCount;
     if (FrameRunner.trace) {
-      _tracePulled(instanceCount, buckets.length, rest, why);
+      _tracePulled(memberCount, ranges.length, f.rest, f.why);
     }
     // The cluster range of each bucket follows the range of the bucket
     // before it. The indirect draw of a bucket starts at its first cluster
@@ -675,15 +561,16 @@ extension _RunnerPulled on FrameRunner {
     // buffer ([_RunnerPulledFirst] has the binding of devices without such
     // draws). The bases and the arguments of the indirect draws start with
     // their counts at zero.
-    final ranges = f.ranges..clear();
     final bases = f.bases..reset();
     final args = f.args..reset();
     var next = 0;
-    for (final b in buckets.values) {
+    for (var k = 0; k < ranges.length; k++) {
+      final b = ranges[k];
       b.scene.lastRun = _runs;
       // A cascade row may draw into every cascade.
-      if (bounds != null) b.clusters *= _cascadeCount;
-      ranges.add(b..start = _pulledRangeStart(next));
+      b
+        ..clusters = bounds != null ? b.count * _cascadeCount : b.count
+        ..start = _pulledRangeStart(next);
       bases.addUint32Pair(b.start, 0);
       args
         ..addUint32Pair(192, 0)
@@ -692,27 +579,29 @@ extension _RunnerPulled on FrameRunner {
     }
     // The bases, a uint each. The pairs above hold one in their first. The
     // words go through the own data view of the bases.
-    if (f.words.length < buckets.length) {
+    if (f.words.length < ranges.length) {
       // alloc: more buckets than any frame before
-      f.words = Uint32List(buckets.length * 2);
+      f.words = Uint32List(ranges.length * 2);
       // alloc: more buckets than any frame before
       f.wordBytes = f.words.buffer.asUint8List();
     }
     final words = f.words, data = bases._data;
-    for (var i = 0; i < buckets.length; i++) {
+    for (var i = 0; i < ranges.length; i++) {
       words[i] = data.getUint32(i * 8, Endian.little);
     }
     final baseWords = f.wordBytes;
     final slot = f.slots[_runs % 3];
-    final instanceView = slot.put(
+    final instanceView = slot.sync(
       _PulledFrameBuffers.instancesKind,
-      f.instances.bytes,
-      f.instances.length,
+      t.instances,
+      t.instanceRanges,
+      counts,
     );
-    final objectView = slot.put(
+    final objectView = slot.sync(
       _PulledFrameBuffers.objectsKind,
-      f.objects.bytes,
-      f.objects.length,
+      t.objects,
+      t.objectRanges,
+      counts,
     );
     final argsView = slot.put(
       _PulledFrameBuffers.argsKind,
@@ -722,27 +611,42 @@ extension _RunnerPulled on FrameRunner {
     final basesView = slot.put(
       _PulledFrameBuffers.basesKind,
       baseWords,
-      buckets.length * 4,
+      ranges.length * 4,
     );
     final clusterView = slot.clusterBuffer(next * 8);
     final clusters = slot.clusters!;
-    final materialView = slot.put(
+    final materialView = slot.sync(
       _PulledFrameBuffers.materialsKind,
-      f.materials.bytes,
-      f.materials.length,
+      t.materials,
+      t.materialRanges,
+      counts,
+    );
+    final memberView = slot.sync(
+      _PulledFrameBuffers.membersKind,
+      t.members,
+      t.memberRanges,
+      counts,
     );
     if (bounds != null) {
-      _cascadeCull(cb, host, f, slot, rows!.params!, instanceCount, (
+      final boxes = slot.sync(
+        _PulledFrameBuffers.boxesKind,
+        t.boxes,
+        t.boxRanges,
+        counts,
+      );
+      _cascadeCull(cb, host, rows!.params!, memberCount, (
         objectView,
         instanceView,
         argsView,
         clusterView,
         basesView,
+        memberView,
+        boxes,
       ));
     } else {
       // The cull takes the planes of the camera, from the view-projection of
       // the camera block as the builder computes them. It also takes the
-      // instance count.
+      // member count.
       final planes = pulled!.layout.isUnculled(pass)
           ? _keepAllPlanes
           : pulled!.layout.frustumPlanes(
@@ -752,7 +656,7 @@ extension _RunnerPulled on FrameRunner {
       for (var i = 0; i < 24; i++) {
         cull.setFloat32(i * 4, planes[i], Endian.little);
       }
-      cull.setUint32(96, instanceCount, Endian.little);
+      cull.setUint32(96, memberCount, Endian.little);
       final shader = pulled!.shaders.shader(_pulledCull);
       final pipeline = _computePipelines[_pulledCull] ??= gpu.gpuContext
           .createComputePipeline(shader);
@@ -767,17 +671,18 @@ extension _RunnerPulled on FrameRunner {
           _bufferSlot(shader, 'RawPulledInstances'),
           instanceView,
         )
+        ..bindStorageBuffer(_bufferSlot(shader, 'RawPulledMembers'), memberView)
         ..bindStorageBuffer(_bufferSlot(shader, 'RawPulledArgs'), argsView)
         ..bindStorageBuffer(
           _bufferSlot(shader, 'RawPulledClusters'),
           clusterView,
         )
         ..bindStorageBuffer(_bufferSlot(shader, 'RawPulledBuckets'), basesView)
-        ..dispatch((instanceCount + 63) ~/ 64);
+        ..dispatch((memberCount + 63) ~/ 64);
     }
     return _PulledPrepared(
-      rest,
-      pulled!.layout.keepOrder || f.ordered ? restAfter : null,
+      f.rest,
+      pulled!.layout.keepOrder || f.ordered ? f.restAfter : null,
       ranges,
       instanceView,
       objectView,

@@ -63,7 +63,7 @@
       "literal": 4,
       "string": 3,
       "closure": 1,
-      "iterate": 7,
+      "iterate": 6,
       "async": 3,
       "sdk": 6
     },

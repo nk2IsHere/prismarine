@@ -83,10 +83,11 @@ extension _RunnerPulledTables on FrameRunner {
   }
 
   /// Puts the arrays of [c] into the table of [b] and writes the layer
-  /// words of the draw, whose layer row starts at byte [at] of [materials].
-  /// An entry that the place held in the last frame keeps the version of
-  /// the table.
-  void _tablePlace(_PulledBucket b, _PulledDraw c, _Bytes materials, int at) {
+  /// words of the draw, whose layer row starts at byte [at] of the material
+  /// rows of [t]. An entry that the place held in the last frame keeps the
+  /// version of the table.
+  void _tablePlace(_PulledBucket b, _PulledDraw c, _PassTable t, int at) {
+    final materials = t.materials;
     final entries = c.entries;
     final layers = c.layers;
     for (var n = 0; n < entries.length; n++) {
@@ -101,10 +102,12 @@ extension _RunnerPulledTables on FrameRunner {
         }
       }
       final word = c.head + n * 4;
-      materials.setUint32(
-        at + word,
-        layers[word] | layers[word + 1] << 8 | place << 16,
-      );
+      final value = layers[word] | layers[word + 1] << 8 | place << 16;
+      if (materials._data.getUint32(at + word, Endian.little) == value) {
+        continue;
+      }
+      materials.setUint32(at + word, value);
+      t.materialRanges.add(at + word, at + word + 4);
     }
   }
 

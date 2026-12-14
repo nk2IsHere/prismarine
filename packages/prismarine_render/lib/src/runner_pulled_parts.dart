@@ -8,6 +8,12 @@ class _Bytes {
 
   void reset() => length = 0;
 
+  /// Makes room for [end] bytes and raises the length to it.
+  void ensure(int end) {
+    if (end > bytes.length) _grow(end - length);
+    if (end > length) length = end;
+  }
+
   void _room(int n) {
     if (length + n <= bytes.length) return;
     _grow(n);
@@ -35,6 +41,25 @@ class _Bytes {
   }
 
   void setUint32(int at, int v) => _data.setUint32(at, v, Endian.little);
+
+  /// The views of [view] by their first byte, of the bytes as they are now.
+  final _views = KeptMap<int, ByteData>();
+  Uint8List? _viewsOf;
+
+  /// Returns a view of bytes [from] to [to], kept for the next call with the
+  /// same range while the bytes are not grown.
+  ByteData view(int from, int to) {
+    if (!identical(_viewsOf, bytes) || _views.length > 4096) {
+      _views.clear();
+      _viewsOf = bytes;
+    }
+    final had = _views[from];
+    if (had != null && had.lengthInBytes == to - from) return had;
+    return _views[from] = _newView(from, to);
+  }
+
+  // alloc-cold: a range of the bytes viewed for the first time.
+  ByteData _newView(int from, int to) => ByteData.sublistView(bytes, from, to);
 
   /// Appends [n] floats of [src] from [from], then zeros up to [total]
   /// floats and a 16-byte boundary, as [add] does without a list.
@@ -86,22 +111,20 @@ class _IdentityKey {
 }
 
 /// Logs with `PRISMARINE_PULLED_STATS=1` every 120 prepares their p50 and
-/// p90 time and the number of new pulled forms of draws.
+/// p90 time, the number of new pulled forms of draws and the counts of
+/// [_pulledCounts] over them.
 class _PulledStats {
   static final on = envVar('PULLED_STATS') == '1';
   final _us = <int>[];
   int made = 0;
-
-  /// The prepares by pass and path (whole, kept rows, every row added) and
-  /// the draws that went through the add, rows and the rest apart.
-  final paths = <String, List<int>>{};
-
-  // alloc-cold: PRISMARINE_PULLED_STATS runs, a pass's first prepare.
-  List<int> of(String pass) => paths[pass] ??= List<int>.filled(11, 0);
+  final _counts = List<int>.filled(5, 0);
 
   void add(int us, void Function(String)? warn) {
     if (!on) return;
     _us.add(us);
+    for (var k = 0; k < _counts.length; k++) {
+      _counts[k] = _pulledCounts[k];
+    }
     if (_us.length < 120) return;
     _report(warn);
   }
@@ -112,52 +135,70 @@ class _PulledStats {
     warn?.call(
       'renderer: pulled stats: prepare p50 ${_us[60] / 1000} ms p90 '
       '${_us[108] / 1000} ms max ${_us.last / 1000} ms; $made forms made; '
-      'by pass whole/kept/added prepares, rows added, rest added, then whole missed for none/pass/version/rows/freed/roles: '
-      '${paths.entries.map((e) => '${e.key} ${e.value.join('/')}').join(', ')}',
+      'in the last run ${_counts[0]} walks of ${_counts[1]} draws, '
+      '${_counts[2]} rows of new draws, ${_counts[3]} role rows, '
+      '${_counts[4]} bytes copied',
     );
     _us.clear();
-    paths.clear();
     made = 0;
   }
 }
 
 final _pulledStats = _PulledStats();
 
-/// Adds the draws of a pulled prepare ([_RunnerPulled._pulledPrepareTimed])
-/// through methods over the state of the frame.
+/// The counts of the pulled prepares of a run. They are the walks, the draws
+/// walked, the rows that draws new to a pass took, the rows bound by role
+/// written again, the bytes copied to the frame buffers and the time of the
+/// prepares in µs.
+final _pulledCounts = List<int>.filled(6, 0);
+
+/// The walk of a pulled prepare ([_RunnerPulled._pulledPrepareTimed]) over the
+/// draws of a pass whose draws changed, through methods over the state of the
+/// pass.
 extension _RunnerPulledAdd on FrameRunner {
-  /// Returns the material row of [block] in [f], added when new. A role
-  /// takes its bytes for this frame.
-  int _pulledMaterial(_PulledFrame f, Uint8List? block) {
-    if (block == null) return 0;
-    final bytes = block.isEmpty ? _frameBlocks[block] ?? block : block;
-    final had = f.materialAt[bytes];
-    if (had != null) return had;
-    final at = f.materials.length ~/ 4;
-    if (block.isEmpty) {
-      f.materialRoleAt.add(f.materials.length);
-      f.materialRoles.add(block);
+  /// Walks [draws], the draws of [plan], into the buckets and members of [f].
+  /// A draw new to the pass takes places in the tables of [f]. The places of
+  /// the draws that left the pass are let go. The first [rowCount] draws
+  /// are rows. [bounds] holds the bounds of the rows of a cascade pass.
+  void _pulledWalk(
+    _PulledFrame f,
+    RenderPassPlan plan,
+    List<DrawPlan> draws,
+    Float32List? bounds,
+    int rowCount,
+  ) {
+    final t = f.table;
+    t.walk++;
+    f.rest.clear();
+    f.restAfter.clear();
+    f.why.clear();
+    f.buckets.clear();
+    f.tableKeys.clear();
+    f.ranges.clear();
+    f
+      ..lastForm = null
+      ..lastRun = null
+      ..ordered = false
+      ..cameraSource = null;
+    var m = 0;
+    for (var i = 0; i < draws.length; i++) {
+      if (_pulledAdd(f, draws, i, bounds, rowCount, m)) m++;
     }
-    f.materials.add(bytes);
-    return f.materialAt[bytes] = at;
+    t
+      ..memberCount = m
+      ..leaveUnseen()
+      ..walked(plan, draws);
   }
 
-  /// Returns [b], a material block of a draw. With [row] a role makes the
-  /// rows of [f] not keepable.
-  Uint8List? _pulledBlock(_PulledFrame f, Uint8List? b, bool row) {
-    if (b != null && b.isEmpty && row) f.keepable = false;
-    return b;
-  }
-
-  /// Adds the draw [i] of [draws] to the buckets of [f], or to its rest when
-  /// it has no pulled form. The first [rowCount] draws are rows. [bounds]
-  /// holds the bounds of the rows of a cascade pass.
-  void _pulledAdd(
+  /// Adds the draw [i] of [draws] to the buckets of [f] as member [m], or to
+  /// its rest when it has no pulled form. Returns true for a member.
+  bool _pulledAdd(
     _PulledFrame f,
     List<DrawPlan> draws,
     int i,
     Float32List? bounds,
     int rowCount,
+    int m,
   ) {
     final d = draws[i];
     final c = _pulledOf(d);
@@ -171,22 +212,20 @@ extension _RunnerPulledAdd on FrameRunner {
           // alloc: once per cascade row without a pulled form
           warn?.call('renderer: cascade row not pulled: ${d.label}: $r');
         }
-        return;
+        return false;
       }
       f.rest.add(d);
-      f.restAfter.add(f.buckets.length);
+      f.restAfter.add(f.ranges.length);
       // With keepOrder the draw ends the run before it: the next pulled
       // draw starts a bucket drawn after it.
       f
         ..lastForm = null
         ..lastRun = null;
-      return;
+      return false;
     }
     final layout = pulled!.layout;
-    final objectRow = layout.objectRow;
     // alloc: a pulled pass's first prepare
-    final at0 = f.offsets ??= _InstanceOffsets(layout);
-    final blocks = c.blocks;
+    f.offsets ??= _InstanceOffsets(layout);
     final buckets = f.buckets;
     // A blended draw's place in the pass changes the picture: from the
     // first, the pass keeps the plan's order. The draws left to their
@@ -196,7 +235,7 @@ extension _RunnerPulledAdd on FrameRunner {
       f.ordered = true;
       final after = f.restAfter;
       for (var k = 0; k < after.length; k++) {
-        after[k] = buckets.length;
+        after[k] = f.ranges.length;
       }
     }
     // With keepOrder a bucket holds one run of draws with the same key, so
@@ -229,7 +268,7 @@ extension _RunnerPulledAdd on FrameRunner {
       bucket = buckets[key];
     }
     if (bucket == null) {
-      // The bucket of the key from the last frame while it holds the same
+      // The bucket of the key from the last walk while it holds the same
       // draws, with its views kept.
       final had = f.bucketPool[key];
       if (had != null &&
@@ -238,90 +277,204 @@ extension _RunnerPulledAdd on FrameRunner {
           had.pool == c.batch!.pool &&
           (c.tableSize > 0 || identical(had.arrays, c.arrays)) &&
           had.table.length == c.tableSize &&
-          had.index == buckets.length) {
+          had.index == f.ranges.length) {
         bucket = had
+          ..count = 0
           ..clusters = 0
           ..start = 0
           ..tableCount = 0;
       } else {
         if (f.bucketPool.length > 4096) f.bucketPool.clear();
-        // alloc: a bucket that the last frame did not have
+        // alloc: a bucket that the last walk did not have
         bucket = f.bucketPool[key] = _PulledBucket(
           d,
           c.scene!,
           c.batch!.pool,
           c.arrays,
-          buckets.length,
+          f.ranges.length,
           c.tableSize,
         );
       }
       buckets[key] = bucket;
+      f.ranges.add(bucket);
     }
-    if (f.camera == null) {
-      final cb0 = blocks.camera;
-      f
-        ..camera = cb0 == null ? null : _frameBlocks[cb0] ?? cb0
-        ..cameraSource = cb0;
+    f.cameraSource ??= c.blocks.camera;
+    final t = f.table;
+    final at = t.slotOf[d];
+    var slot = at == null ? null : t.slots[at];
+    if (slot != null && !identical(slot.form, c)) {
+      t.leave(slot);
+      slot = null;
+    }
+    if (slot == null) {
+      slot = _pulledJoin(f, d, c, i < rowCount ? i : -1, bounds);
+    } else {
+      slot.seen = t.walk;
+    }
+    if (c.tableSize > 0) _tablePlace(bucket, c, t, slot.layers);
+    t.member(
+      m,
+      slot.index,
+      bucket.index,
+      // A bucket that keeps the plan's order places each member's clusters
+      // after the ones before it, as atomic appends would not.
+      inOrder ? bucket.count : noClusterBase,
+    );
+    bucket.count += (c.batch!.indexCount + 191) ~/ 192;
+    return true;
+  }
+
+  /// Gives draw [d] of pulled form [c] places in the tables of [f] and writes
+  /// its rows. [row] is its place among the rows of a cascade pass with
+  /// [bounds], or -1.
+  _Slot _pulledJoin(
+    _PulledFrame f,
+    DrawPlan d,
+    _PulledDraw c,
+    int row,
+    Float32List? bounds,
+  ) {
+    final t = f.table;
+    final layout = pulled!.layout;
+    final o = f.offsets!;
+    final stride = layout.instanceRow.stride;
+    final _Slot slot;
+    if (t.freeSlots.isNotEmpty) {
+      slot = t.slots[t.freeSlots.removeLast()];
+    } else {
+      // alloc: a pass holds more draws than before
+      slot = _Slot(t.slots.length);
+      t.slots.add(slot);
+    }
+    t.slotOf[d] = slot.index;
+    slot
+      ..draw = d
+      ..form = c
+      ..seen = t.walk;
+    final at = slot.index * stride;
+    t.instances.ensure(at + stride);
+    final rows = t.instances.bytes..setRange(at, at + stride, c.row);
+    final data = t.instances._data;
+    if (bounds != null && row >= 0) {
+      // The sphere of the mesh as the caster test takes it and its box.
+      for (var k = 0; k < 4; k++) {
+        data.setFloat32(
+          at + o.sphere + k * 4,
+          bounds[row * 10 + k],
+          Endian.little,
+        );
+      }
+      final b = slot.index * 32;
+      t.boxes.ensure(b + 32);
+      final box = t.boxes._data;
+      for (var k = 0; k < 8; k++) {
+        box.setFloat32(
+          b + k * 4,
+          k < 6 ? bounds[row * 10 + 4 + k] : 0,
+          Endian.little,
+        );
+      }
+      t.boxRanges.add(b, b + 32);
     }
     // The row of the draw's object: its vertex stage's block, or its pixel
     // stage's where only that one binds it (a skinned draw's vertex stage
     // reads positions skinning put in the world, its pixel stage the
     // object's colours).
-    final objectBlock = blocks.object;
-    final ob = objectBlock == null
-        ? _emptyObject
-        : objectBlock.isEmpty
-        ? _frameBlocks[objectBlock] ?? objectBlock
-        : objectBlock;
-    var object = f.objectAt[ob];
-    if (object == null) {
-      f.objectSources.add(objectBlock ?? _emptyObject);
-      object = f.objects.length ~/ objectRow.stride;
-      f.objects.add(ob, ob.length.clamp(0, objectRow.stride));
-      while (f.objects.length % objectRow.stride != 0) {
-        f.objects.add(_zero16);
-      }
-      f.objectAt[ob] = object;
+    final blocks = c.blocks;
+    final source = blocks.object ?? _emptyObject;
+    final object = slot.object = t.object(
+      source,
+      source.isEmpty ? _frameBlocks[source] ?? source : source,
+      layout.objectRow.stride,
+    );
+    final base = slot.base = _pulledMaterial(t, blocks.materialBase);
+    final main = slot.main = _pulledMaterial(t, blocks.materialMain);
+    final layers = c.layers;
+    slot.layerBytes = layers.length;
+    if (layers.isNotEmpty) {
+      slot.layers = t.space.take(layers.length);
+      t.materials.ensure(t.space.length);
+      t.materials.bytes.setRange(
+        slot.layers,
+        slot.layers + layers.length,
+        layers,
+      );
+      t.materialRanges.add(slot.layers, slot.layers + layers.length);
+    } else {
+      slot.layers = 0;
     }
     // An instance block bound by role changes per frame. A kept block is in
     // the cached row already.
-    final at = f.instances.length;
-    f.instances.add(c.row);
-    if (bounds != null && i < rowCount) {
-      _cascadeRow(f, at, bounds, i, at0.sphere);
-    }
     final ib = blocks.instance;
     if (ib != null && ib.isEmpty) {
-      if (i < rowCount) f.keepable = false;
-      f.instanceRoleAt.add(at);
-      f.instanceRoles.add(ib);
-      _putInstanceRole(f.instances.bytes, at, _frameBlocks[ib] ?? ib, at0);
+      final bytes = _frameBlocks[ib] ?? ib;
+      _putInstanceRole(rows, at, bytes, o);
+      slot
+        ..role = ib
+        ..roleBytes = bytes;
     }
-    final row = i < rowCount;
-    final layerAt = f.materials.length ~/ 4;
-    f.materials.add(c.layers);
-    if (c.tableSize > 0) _tablePlace(bucket, c, f.materials, layerAt * 4);
-    f.instances
-      ..setUint32(at + at0.object, object)
-      ..setUint32(
-        at + at0.materialBase,
-        _pulledMaterial(f, _pulledBlock(f, blocks.materialBase, row)),
-      )
-      ..setUint32(
-        at + at0.materialMain,
-        _pulledMaterial(f, _pulledBlock(f, blocks.materialMain, row)),
-      )
-      ..setUint32(at + at0.materialTextures, layerAt)
-      ..setUint32(at + at0.bucket, bucket.index)
-      // A bucket that keeps the plan's order places each instance's
-      // clusters after the ones before it, as atomic appends would not.
-      ..setUint32(
-        at + at0.clusterBase,
-        layout.keepOrder || f.ordered ? bucket.clusters : noClusterBase,
-      );
-    f.instanceCount++;
-    bucket.clusters += (c.batch!.indexCount + 191) ~/ 192;
-    f.indexCounts.add(c.batch!.indexCount);
+    data
+      ..setUint32(at + o.object, object.at ~/ object.bytes, Endian.little)
+      ..setUint32(at + o.materialBase, (base?.at ?? 0) >> 2, Endian.little)
+      ..setUint32(at + o.materialMain, (main?.at ?? 0) >> 2, Endian.little)
+      ..setUint32(at + o.materialTextures, slot.layers >> 2, Endian.little);
+    t.instanceRanges.add(at, at + stride);
+    _pulledCounts[2]++;
+    return slot;
+  }
+
+  /// Returns the material row of [block] in [t], made when new. A role takes
+  /// its bytes of this frame.
+  _BlockPlace? _pulledMaterial(_PassTable t, Uint8List? block) {
+    if (block == null) return null;
+    return t.material(
+      block,
+      block.isEmpty ? _frameBlocks[block] ?? block : block,
+    );
+  }
+
+  /// Writes the rows of [f] bound by role whose bytes this frame are not the
+  /// bytes that they hold. With [every] it writes every role row and every
+  /// object row, for a plan whose blocks may change in place.
+  void _pulledRoles(_PulledFrame f, bool every) {
+    final t = f.table, frame = _frameBlocks, o = f.offsets;
+    final counts = _pulledCounts;
+    if (o != null) {
+      final stride = pulled!.layout.instanceRow.stride;
+      final rows = t.instances.bytes;
+      final slots = t.roleSlots;
+      for (var k = 0; k < slots.length; k++) {
+        final s = slots[k];
+        final role = s.role!;
+        final bytes = frame[role] ?? role;
+        if (!every && identical(bytes, s.roleBytes)) continue;
+        final at = s.index * stride;
+        // The cached row first, since the role's bytes of the last frame may
+        // have been longer.
+        rows.setRange(at, at + o.object, s.form!.row);
+        _putInstanceRole(rows, at, bytes, o);
+        s.roleBytes = bytes;
+        t.instanceRanges.add(at, at + o.object);
+        counts[3]++;
+      }
+    }
+    final objects = every ? t.objectPlaces : t.roleObjects;
+    for (var k = 0; k < objects.length; k++) {
+      final p = objects[k];
+      final source = p.source;
+      final bytes = source.isEmpty ? frame[source] ?? source : source;
+      if (!every && identical(bytes, p.written)) continue;
+      t.writeObject(p, bytes);
+      counts[3]++;
+    }
+    final materials = t.roleMaterials;
+    for (var k = 0; k < materials.length; k++) {
+      final p = materials[k];
+      final bytes = frame[p.source] ?? p.source;
+      if (!every && identical(bytes, p.written)) continue;
+      t.writeMaterial(p, bytes);
+      counts[3]++;
+    }
   }
 }
 

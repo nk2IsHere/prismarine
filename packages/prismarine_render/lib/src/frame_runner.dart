@@ -15,6 +15,7 @@ import 'package:prismarine_frame/prismarine_frame.dart';
 import 'package:prismarine_kept/prismarine_kept.dart';
 import 'package:vector_math/vector_math.dart';
 
+import 'changed_ranges.dart';
 import 'env.dart';
 import 'gpu_state.dart';
 import 'gpu_submit.dart';
@@ -23,6 +24,7 @@ import 'load_tally.dart';
 import 'loose_map.dart';
 import 'present_order.dart';
 import 'render_assets.dart';
+import 'row_space.dart';
 import 'uniform_ring.dart';
 
 part 'runner_cascades.dart';
@@ -31,7 +33,6 @@ part 'runner_constants.dart';
 part 'runner_draw_cache.dart';
 part 'runner_first_uses.dart';
 part 'runner_inline.dart';
-part 'runner_kept.dart';
 part 'runner_kept_draws.dart';
 part 'runner_passes.dart';
 part 'runner_present.dart';
@@ -43,6 +44,7 @@ part 'runner_pulled_data.dart';
 part 'runner_pulled_draws.dart';
 part 'runner_pulled_first.dart';
 part 'runner_pulled_parts.dart';
+part 'runner_pulled_table.dart';
 part 'runner_pulled_tables.dart';
 part 'runner_record.dart';
 part 'runner_release.dart';
@@ -175,6 +177,10 @@ class FrameRunner {
 
   /// The role blocks of the frame being recorded (FramePlan.frameBlocks).
   Map<Uint8List, Uint8List> _frameBlocks = const {};
+
+  /// True while the blocks of the plan being recorded keep their bytes
+  /// ([FramePlan.fixedBlocks]).
+  bool _fixedBlocks = false;
 
   /// The grown blocks of the frame being recorded (FramePlan.grownBlocks).
   Map<Uint8List, Uint8List> _grownBlocks = const {};
@@ -374,6 +380,12 @@ class FrameRunner {
   int lastSubmitAt = 0;
   double lastTargetsMs = 0, lastBuffersMs = 0;
   int lastDraws = 0, lastDispatches = 0;
+
+  /// The counts of the last run's pulled prepares. They are the walks of
+  /// passes whose draws changed, the draws walked, the rows written for draws
+  /// new to a pass, the rows bound by role written again, the bytes copied to
+  /// the frame buffers and the time of the prepares in µs.
+  final lastPulledCounts = List<int>.filled(6, 0);
   double _pipelineMs = 0;
 
   /// The CPU time in ms to make vertex layouts with padded stream copies and
@@ -424,6 +436,7 @@ class FrameRunner {
       _dropUnnamed();
     }
     _frameBlocks = plan.frameBlocks;
+    _fixedBlocks = plan.fixedBlocks;
     _grownBlocks = plan.grownBlocks;
     _kept.keeping = _keepsDraws(plan);
     if (_kept.keeping) {
@@ -480,6 +493,8 @@ class FrameRunner {
       }
     }
     lastDraws = draws;
+    lastPulledCounts.setAll(0, _pulledCounts);
+    _pulledCounts.fillRange(0, _pulledCounts.length, 0);
     lastNewDraws = _newDraws;
     _newDraws = 0;
     if (_kept.keeping) _keptLog();

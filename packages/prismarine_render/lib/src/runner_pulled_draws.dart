@@ -32,6 +32,9 @@ class _PulledBucket {
   final List<Object?> table;
   int tableCount = 0, tableVersion;
 
+  /// The clusters of the draws of the last walk, once per cascade.
+  int count = 0;
+
   /// The clusters of this frame and the first of them, the first instance
   /// of its indirect draw. The prepare of [_RunnerPulled] sets them and its
   /// record reads them right after.
@@ -242,7 +245,12 @@ class _PulledFrameBuffers {
   /// The sizes that the sets of a pass share ([_PulledFrame.sizes]).
   final List<int> sizes;
   gpu.DeviceBuffer? instances, objects, materials, clusters, args, bases;
-  gpu.DeviceBuffer? boxes;
+  gpu.DeviceBuffer? boxes, members;
+
+  /// The prepare of its table whose bytes each buffer holds, with the epoch
+  /// of the table then ([ChangedRanges]).
+  final _filled = List<int>.filled(8, -1),
+      _filledEpoch = List<int>.filled(8, 0);
 
   /// A view of the whole of [clusters].
   gpu.BufferView? clusterView;
@@ -250,7 +258,7 @@ class _PulledFrameBuffers {
   /// The kinds of the buffers that [put] fills.
   static const instancesKind = 0, objectsKind = 1, argsKind = 2;
   static const basesKind = 3, materialsKind = 4, boxesKind = 5;
-  static const clustersKind = 6;
+  static const clustersKind = 6, membersKind = 7;
 
   gpu.DeviceBuffer? _of(int kind) => switch (kind) {
     instancesKind => instances,
@@ -258,6 +266,7 @@ class _PulledFrameBuffers {
     argsKind => args,
     basesKind => bases,
     materialsKind => materials,
+    membersKind => members,
     _ => boxes,
   };
 
@@ -267,11 +276,12 @@ class _PulledFrameBuffers {
     argsKind => args = b,
     basesKind => bases = b,
     materialsKind => materials = b,
+    membersKind => members = b,
     _ => boxes = b,
   };
 
   /// The views of the whole buffer of each kind.
-  final _views = List<gpu.BufferView?>.filled(6, null);
+  final _views = List<gpu.BufferView?>.filled(8, null);
 
   /// Returns the size of the buffers of [kind] for at least [want] bytes:
   /// twice [want] when the shared size is too small.
@@ -293,6 +303,56 @@ class _PulledFrameBuffers {
       _setOf(kind, b);
     }
     b.overwrite(ByteData.sublistView(bytes, 0, length));
+    final had = _views[kind];
+    if (had != null && identical(had.buffer, b) && had.lengthInBytes == size) {
+      return had;
+    }
+    // alloc: a new buffer or size of the kind
+    return _views[kind] = gpu.BufferView(
+      b,
+      offsetInBytes: 0,
+      lengthInBytes: size,
+    );
+  }
+
+  /// Brings the buffer of [kind] up to the bytes of [table], the kept table
+  /// of a pass with its changes in [ranges]. It copies the ranges changed
+  /// since the buffer was last filled, or the whole table into a new buffer.
+  /// Adds the bytes copied to `counts[4]`. Returns the view as [put] does.
+  gpu.BufferView sync(
+    int kind,
+    _Bytes table,
+    ChangedRanges ranges,
+    List<int> counts,
+  ) {
+    var b = _of(kind);
+    final length = table.length;
+    final size = _size(kind, length < 16 ? 16 : length);
+    if (b == null || b.sizeInBytes < size) {
+      gpu.GpuMemory.tag = 'buffer.pulledRows';
+      b = gpu.gpuContext.createDeviceBuffer(gpu.StorageMode.hostVisible, size);
+      gpu.GpuMemory.tag = null;
+      _setOf(kind, b);
+      _filled[kind] = -1;
+    }
+    if (ranges.whole(_filledEpoch[kind], _filled[kind])) {
+      if (length > 0) {
+        b.overwrite(table.view(0, length));
+        counts[4] += length;
+      }
+    } else {
+      final since = _filled[kind];
+      for (var i = 0; i < ranges.count; i++) {
+        if (ranges.at(i) <= since) continue;
+        final from = ranges.from(i);
+        final to = ranges.to(i) < length ? ranges.to(i) : length;
+        if (to <= from) continue;
+        b.overwrite(table.view(from, to), destinationOffsetInBytes: from);
+        counts[4] += to - from;
+      }
+    }
+    _filled[kind] = ranges.prepare;
+    _filledEpoch[kind] = ranges.epoch;
     final had = _views[kind];
     if (had != null && identical(had.buffer, b) && had.lengthInBytes == size) {
       return had;
