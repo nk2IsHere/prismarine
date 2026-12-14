@@ -279,7 +279,9 @@ frame table places of the list's records held when it was recorded, the render p
 the same buffers, render pass and framebuffer executes its unit. Else it records a unit: the replays of the list's
 draws go into a new secondary command buffer, each drawn from its draw record or making one, whatever the number of
 its replays before. A draw that has no draw record for the buffers of this frame makes one. A draw that cannot have a
-draw record, such as a draw with input attachments, fails the whole replay. The runner then sends the run as before.
+draw record, such as a draw with input attachments, fails the whole replay. The runner then sends the run as before. The
+`PassRecords` then refuses the list without a try until its records change. In the walk of the measurements 71 lists
+were refused in about 4,000 runs.
 The buffers of the role places, of the plan and of the pulled passes take turns over three frames. A pass then has
 three units. The units compare the list's draws with theirs by their records and are dropped for a list of other
 records.

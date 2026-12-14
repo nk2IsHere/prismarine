@@ -79,6 +79,13 @@ move, are then made again. On Vulkan the engine keeps a record of its own for ea
 kept draw held, three for buffers that take turns over three frames. A replay with the same buffers binds the record's
 descriptor set without making the bindings again.
 
+A pass whose records are all sent again, at least 16 of them with nothing sent before, goes to the engine whole
+(flutter_gpu `PassRecords`, `replayWhole`) where the engine keeps passes, on Vulkan with engine patch 0052. The engine
+then executes a secondary command buffer that it recorded for the buffers at the frame table places of the records, up
+to four for each pass, in place of the replays of the draws. A shadow pass of several hundred draws that only the
+camera and the poses change is such a pass. A pass with a draw that cannot have a draw record of the engine is not
+tried again while its records stay.
+
 ## Assets
 
 The runner asks a `RenderAssets` of your application for everything that a plan names by string: shaders by id with
@@ -162,6 +169,7 @@ moved vertex. A pool whose vertices are all read stays as it is.
 | `PRISMARINE_RENDER_PASS_LOG` | A file that receives the last frame's GPU work, an encoder a line. |
 | `PRISMARINE_FRAME_LOG` | Set, logs what each run did for the first time. |
 | `PRISMARINE_KEPT_DRAWS` | `off` records every draw. `check` records every draw, compares each draw that would have been sent from its record with that record and logs the first difference of a pass. `log` logs the counts of kept draws every 240 runs. Kept draws are on by default. |
+| `PRISMARINE_KEPT_PASSES` | `off` sends the records of a pass whose draws are all sent again as replays and not as one kept unit. Kept passes are on by default where the engine has them. |
 
 Each variable also reads its `MCSM_` form, such as `MCSM_PULLED_STATS`, when the `PRISMARINE_` form is not set.
 
