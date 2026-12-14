@@ -26,6 +26,15 @@ const _entriesPerDraw = 6;
 /// sent again.
 final _keptTally = _keptMode == 'log';
 
+/// `PRISMARINE_KEPT_PASSES`: `off` sends the records of a pass whose every
+/// draw is sent again as replays. By default such a pass of at least
+/// [_wholeMin] records is sent as one kept unit where the engine keeps them.
+final _wholePasses =
+    envVar('KEPT_PASSES') != 'off' && gpu.prismarinePassRecordsSupported;
+
+/// The fewest records of a pass sent as one kept unit.
+const _wholeMin = 16;
+
 /// The runs between two log lines of the modes `check` and `log`.
 const _logRuns = 240;
 
@@ -138,6 +147,9 @@ final class _KeptState {
   /// The ticks at the start of the pass being recorded and of its draws.
   int passAt = 0, drawsAt = 0;
 
+  /// The passes sent as one kept unit.
+  int wholes = 0;
+
   /// The first three [counts] at the start of the draws of the pass.
   final countsAt = Int32List(3);
 }
@@ -186,6 +198,9 @@ final class _KeptPass {
 
   /// True while the pass appends the draws that it sends to [next].
   bool on = false;
+
+  /// The kept units of the pass, made at its first whole replay.
+  gpu.PassRecords? whole;
 }
 
 // alloc-cold: a draw's first record that binds inline buffers.
@@ -247,9 +262,11 @@ extension _RunnerKeptDraws on FrameRunner {
       '${_keptMs(_kept.passTicks)} ms in passes, '
       '${_keptMs(_kept.passWholeTicks)} ms in whole ones, '
       '${_keptMs(_kept.drawTicks)} ms in their draws, '
-      '${_keptMs(_kept.drawWholeTicks)} ms in those of whole ones',
+      '${_keptMs(_kept.drawWholeTicks)} ms in those of whole ones; '
+      '${(_kept.wholes / _logRuns).toStringAsFixed(1)} sent as kept units',
     );
     _kept
+      ..wholes = 0
       ..passes = 0
       ..passesWhole = 0
       ..sentWhole = 0
@@ -514,7 +531,7 @@ extension _RunnerKeptDraws on FrameRunner {
   /// Sends the waiting records, ends the recording and makes this run's list
   /// the one that the next run sends from.
   void _keptEnd(gpu.RenderPass pass, _KeptPass k, UniformRing host) {
-    _keptFlush(pass, k, host);
+    _keptFlush(pass, k, host, end: true);
     _kept.recording = null;
     pass.stopRecording();
     k.on = false;
@@ -764,14 +781,22 @@ extension _RunnerKeptDraws on FrameRunner {
   }
 
   /// Sends the waiting run. A record that the engine could not send, and
-  /// those after it, are recorded as new draws.
-  void _keptFlush(gpu.RenderPass pass, _KeptPass k, UniformRing host) {
+  /// those after it, are recorded as new draws. At the [end] of the pass a
+  /// run that is the whole pass may go as one kept unit.
+  void _keptFlush(
+    gpu.RenderPass pass,
+    _KeptPass k,
+    UniformRing host, {
+    bool end = false,
+  }) {
     final n = k.draws.length;
     if (n == 0) return;
     final from = k.length;
     _keptOn(pass, k);
     final t0 = _kept.clock.elapsedTicks;
-    final sent = pass.replay(k.kept, k.first, n);
+    final sent = end && _keptWhole(pass, k, from, n)
+        ? n
+        : pass.replay(k.kept, k.first, n);
     _kept.replayTicks += _kept.clock.elapsedTicks - t0;
     k.length += sent;
     for (var j = 0; j < sent; j++) {
@@ -804,6 +829,21 @@ extension _RunnerKeptDraws on FrameRunner {
     k.draws.clear();
     k.buckets.clear();
     k.entries.clear();
+  }
+
+  /// Returns true when the pass of [k] sent the waiting run of [n] records
+  /// as one kept unit. The run must be the whole list of the last run, of at
+  /// least [_wholeMin] records, with nothing sent to the pass before it.
+  bool _keptWhole(gpu.RenderPass pass, _KeptPass k, int from, int n) {
+    if (!_wholePasses || from != 0 || k.first != 0 || n < _wholeMin) {
+      return false;
+    }
+    if (n != k.kept.length) return false;
+    // alloc-cold: a pass's first whole replay
+    final units = k.whole ??= gpu.PassRecords();
+    if (!pass.replayWhole(k.kept, units)) return false;
+    _kept.wholes++;
+    return true;
   }
 
   void _keptRecordDraw(
