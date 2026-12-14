@@ -18,6 +18,7 @@ class GcPacing {
     this.reliefFrames = 90,
     this.collect,
     this.busy,
+    this.othersBusy,
     this.frameMicros = 16667,
     this.idleMinBytes = 16 << 20,
     this.idleMaxBytes = 64 << 20,
@@ -50,6 +51,11 @@ class GcPacing {
   /// not recorded. The idle point is then the end of the record and not the
   /// end of the frame.
   final bool Function()? busy;
+
+  /// Returns true while another isolate of the group works on a frame, such
+  /// as a game tick that runs while the UI records. A collection stops every
+  /// isolate of the group, so the idle point then waits for [othersIdle].
+  final bool Function()? othersBusy;
 
   /// The frame interval of the display.
   int frameMicros;
@@ -174,17 +180,44 @@ class GcPacing {
   /// The number of idle points that collected.
   int idleCollections = 0;
 
+  /// The number of idle points that waited for [othersIdle].
+  int idleWaits = 0;
+
+  /// The start of the frame whose idle point waits for [othersIdle], or
+  /// null when none waits.
+  int? _waitingFrom;
+
+  /// Call it when the other isolates finished their work on a frame. The
+  /// idle point that waited for them runs now if its frame is still the
+  /// current one, with the time left until the next frame is due.
+  void othersIdle() {
+    final from = _waitingFrom;
+    if (from == null) return;
+    _waitingFrom = null;
+    if (from == _frameStartUs) _idle();
+  }
+
   /// Call it at the idle point of the frame, when its picture has just been
   /// recorded or the frame ended with no picture on its way. The UI isolate
-  /// then has time until the next frame is due. The other isolates have it too
-  /// when the frame fits its interval. A young collection runs when new space
+  /// then has time until the next frame is due. While another isolate works
+  /// on a frame ([othersBusy]) the idle point waits for [othersIdle], since a
+  /// collection would stop that work. A young collection runs when new space
   /// holds [idleMinBytes] and the VM expects it to fit that time, or when new
   /// space holds [idleMaxBytes] at any time. New space then does not fill
   /// inside a frame, where a collection stops every isolate wherever it is. A
   /// finished old-space mark is finalized here too.
   void idlePoint() {
-    final collect = this.collect;
     if (!enabled || collect == null) return;
+    if (othersBusy?.call() ?? false) {
+      if (_waitingFrom != _frameStartUs) idleWaits++;
+      _waitingFrom = _frameStartUs;
+      return;
+    }
+    _idle();
+  }
+
+  void _idle() {
+    final collect = this.collect!;
     final now = _clock.elapsedMicroseconds;
     final left = _frameStartUs + frameMicros - now;
     final budget = left > 0 ? left : 0;

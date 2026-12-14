@@ -57,6 +57,41 @@ void main() {
     expect(gc.idleCollections, 1);
   });
 
+  test('the idle point waits while another isolate works on a frame and '
+      'runs when it is done, in the same frame only', () {
+    var calls = 0;
+    var others = true;
+    final gc = GcPacing(
+      enabled: true,
+      collect: (budget, lo, hi) {
+        calls++;
+        return 0;
+      },
+      othersBusy: () => others,
+      frameMicros: 1000000,
+    );
+    gc.beginFrame();
+    gc.idlePoint();
+    expect((calls, gc.idleWaits), (0, 1));
+    others = false;
+    gc.othersIdle();
+    expect(calls, 1);
+    // Once only.
+    gc.othersIdle();
+    expect(calls, 1);
+
+    // A wait that the next frame overtook is dropped.
+    others = true;
+    gc.idlePoint();
+    gc.beginFrame();
+    others = false;
+    gc.othersIdle();
+    expect((calls, gc.idleWaits), (1, 2));
+    gc.idlePoint();
+    expect(calls, 2);
+    gc.stop();
+  });
+
   test('nothing is asked on an engine without the call, or when off', () {
     var asked = 0;
     GcPacing(enabled: true).idlePoint();
