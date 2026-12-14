@@ -935,6 +935,7 @@ extension _RunnerPulled on FrameRunner {
       mesh: null,
       slots: const [],
       inlineVertices: null,
+      inlinePack: null,
     );
   }
 }

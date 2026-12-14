@@ -52,4 +52,5 @@ typedef _DrawSetup = ({
   RenderMesh? mesh,
   List<gpu.DeviceBuffer> slots,
   Uint8List? inlineVertices,
+  _InlinePack? inlinePack,
 });

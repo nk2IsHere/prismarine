@@ -718,6 +718,7 @@ class FrameRunner {
     List<gpu.DeviceBuffer> slots = const [];
     RenderMesh? mesh;
     Uint8List? inlineVertices;
+    _InlinePack? inlinePack;
     var arena = false;
     // The key of the pipeline is the shaders and the feed of the vertex
     // stage, the mesh and the registers fed from frame buffers or the inline
@@ -741,11 +742,14 @@ class FrameRunner {
           .join(',');
       // The same vertices, such as the screen quad, repack once per shader.
       // Their device buffer is then made once too.
-      final pack = _inlinePackOf(d.vertex, dropped, g, registers);
+      final pack = inlinePack = _inlinePackOf(d.vertex, dropped, g, registers);
       layout = pack.layout;
-      inlineVertices = _inlineVertices(pack, g, recording: pass != null);
-      // Vertices packed into the arena are not kept with the draw.
-      arena = _inlineState.fromArena;
+      // The vertices of a geometry by role are packed in each run.
+      if (!g.byRole) {
+        inlineVertices = _inlineVertices(pack, g, recording: pass != null);
+        // Vertices packed into the arena are not kept with the draw.
+        arena = _inlineState.fromArena;
+      }
       key = (d.vertex, d.pixel, g.stride, registers);
     } else {
       layout = const gpu.VertexLayout(buffers: []);
@@ -792,6 +796,7 @@ class FrameRunner {
       mesh: mesh,
       slots: slots,
       inlineVertices: inlineVertices,
+      inlinePack: inlinePack,
     );
     if (pass == null || state == null) return setup;
     if (!arena) _cacheOf(d).setup = setup;

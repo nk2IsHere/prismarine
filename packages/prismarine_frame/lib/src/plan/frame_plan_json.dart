@@ -161,17 +161,20 @@ Map<String, Object?> planToJson(
                             '$key': [_ref(value.$1), value.$2, value.$3],
                         },
                     },
+                    // The bytes and count of a geometry by role are this
+                    // frame's.
                     final InlineGeometry g => {
-                      'inline': putBlob(g.bytes),
+                      'inline': putBlob(p.block(g.bytes)),
                       'stride': g.stride,
                       'registers': {
                         for (final MapEntry(:key, :value)
                             in g.registers.entries)
                           '$key': [value.$1, value.$2],
                       },
-                      'vertices': g.vertexCount,
+                      'vertices': g.countIn(p.frameBlocks),
                       'instances': g.instances,
-                      if (g.indices case final i?) 'indices': putBlob(i),
+                      if (g.indices case final i?)
+                        'indices': putBlob(p.block(i)),
                     },
                     final ScreenGeometry g => {
                       'vertices': g.vertexCount,

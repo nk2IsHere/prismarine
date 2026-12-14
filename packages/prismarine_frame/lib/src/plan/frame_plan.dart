@@ -553,6 +553,13 @@ class DrawMeshGeometry extends DrawGeometry {
 /// a post pass. One vertex buffer holds vertices of [stride] bytes. Their
 /// attributes are fed to the inputs of the vertex shader by register.
 /// [registers] maps each input register to a DXGI format and a byte offset.
+///
+/// [bytes] may be the block of a frame role (FrameRole), whose bytes the plan
+/// gives for the frame (FramePlan.block). [indices] is then a role too when
+/// the draw is indexed. Such a draw stays the same object while its vertices
+/// and their count change from frame to frame, as the particles of an
+/// emitter do. It draws every vertex or index of the frame's bytes
+/// ([countIn]).
 class InlineGeometry extends DrawGeometry {
   const InlineGeometry(
     this.bytes,
@@ -568,6 +575,20 @@ class InlineGeometry extends DrawGeometry {
 
   /// The [vertexCount] U16 indices when the draw is indexed.
   final Uint8List? indices;
+
+  /// True when [bytes] is the block of a frame role.
+  bool get byRole => FrameRole.of(bytes) != null;
+
+  /// Returns the vertices that the draw draws, or its indices when it is
+  /// indexed, in a frame with the role bytes [frameBlocks]. A geometry by
+  /// role draws all of the frame's bytes of its roles, and [vertexCount] is
+  /// not read.
+  int countIn(Map<Uint8List, Uint8List> frameBlocks) {
+    if (!byRole) return vertexCount;
+    final i = indices;
+    if (i != null) return (frameBlocks[i]?.length ?? 0) >> 1;
+    return (frameBlocks[bytes]?.length ?? 0) ~/ stride;
+  }
 }
 
 /// A full-screen draw of [vertexCount] vertices without buffers, for a pass

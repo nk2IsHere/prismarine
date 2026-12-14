@@ -480,6 +480,15 @@ extension _RunnerKeptDraws on FrameRunner {
       _drawOne(pass, d, host, state);
       return;
     }
+    // Vertices by role are new bytes in each run, which a record cannot send
+    // again. The draw keeps its setup and goes without a record.
+    if (d.geometry case InlineGeometry(:final bytes) when bytes.isEmpty) {
+      _kept.counts[2]++;
+      _keptFlush(pass, k, host);
+      _keptOff(pass, k);
+      _drawOne(pass, d, host, state);
+      return;
+    }
     final e = _entryOf(c, k);
     _keptWhy(e, k);
     if (identical(e.pass, k) &&

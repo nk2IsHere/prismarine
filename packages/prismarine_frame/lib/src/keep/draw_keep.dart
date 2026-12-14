@@ -229,13 +229,13 @@ final class DrawKeep {
       pixel: d.pixel,
       geometry: switch (g) {
         InlineGeometry() => InlineGeometry(
-          Uint8List.fromList(g.bytes),
+          _own(g.bytes),
           g.stride,
           g.registers,
           g.vertexCount,
           instances: g.instances,
           indices: switch (g.indices) {
-            final i? => Uint8List.fromList(i),
+            final i? => _own(i),
             null => null,
           },
         ),
@@ -471,6 +471,11 @@ final class DrawKeep {
       _same = false;
     }
   }
+
+  /// Returns a copy of [b] for a kept draw, or [b] itself for the block of
+  /// a role.
+  static Uint8List _own(Uint8List b) =>
+      FrameRole.of(b) != null ? b : Uint8List.fromList(b);
 
   static bool _sameBytes(Uint8List a, Uint8List b) {
     if (identical(a, b)) return true;

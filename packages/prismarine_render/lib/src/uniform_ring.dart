@@ -160,8 +160,10 @@ class UniformRing {
 
   /// Places [bytes] in the blocks of this frame, aligned for a uniform binding.
   /// Returns their view. They are on the GPU after [flush].
-  gpu.BufferView emplace(Uint8List bytes) {
-    final n = bytes.length;
+  gpu.BufferView emplace(Uint8List bytes) => emplaceFirst(bytes, bytes.length);
+
+  /// Places the first [n] bytes of [bytes] as [emplace] places all of them.
+  gpu.BufferView emplaceFirst(Uint8List bytes, int n) {
     final align = _align;
     var at = (_offset + align - 1) ~/ align * align;
     final list = _blocks[_frame];
@@ -170,7 +172,7 @@ class UniformRing {
       final own = gpu.gpuContext.createDeviceBuffer(
         gpu.StorageMode.hostVisible,
         n,
-      )..overwrite(ByteData.sublistView(bytes));
+      )..overwrite(ByteData.sublistView(bytes, 0, n));
       gpu.GpuMemory.tag = null;
       return gpu.BufferView(own, offsetInBytes: 0, lengthInBytes: n);
     }

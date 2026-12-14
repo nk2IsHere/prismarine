@@ -53,6 +53,10 @@ final class _InlineState {
   /// Whether the last [FrameRunner._inlineVertices] packed into the arena.
   bool fromArena = false;
 
+  /// The vertices of a geometry by role as last packed, before they go into
+  /// the uniform ring.
+  Uint8List framePacked = Uint8List(16 << 10);
+
   /// Returns [n] bytes of the arena for the run [run].
   Uint8List take(int run, int n) {
     if (run != _run) {
@@ -172,33 +176,59 @@ extension _RunnerInline on FrameRunner {
     if (recording && _inlineState.seen[g.bytes] == null) {
       _inlineState.seen[g.bytes] = true;
       final out = _inlineState.take(_runs, n);
-      _packInline(p, g, out, vertices);
+      _packInline(p, g.bytes, g.stride, out, vertices);
       _inlineState.fromArena = true;
       return out;
     }
     // alloc: vertices that come again, packed once per packing
     final out = Uint8List(n);
-    _packInline(p, g, out, vertices);
+    _packInline(p, g.bytes, g.stride, out, vertices);
     (_inlineState.owned[g.bytes] ??= {})[p] = out;
     _inlineState.fromArena = false;
     return out;
   }
 
-  /// Packs [vertices] vertices of [g] into [out] by [p].
-  static void _packInline(
+  /// Returns this frame's vertices of [g], a geometry by role, packed by [p]
+  /// into the uniform ring of this run. Their bytes change from run to run,
+  /// so a record that binds them is not sent again.
+  gpu.BufferView _roleVertices(
     _InlinePack p,
     InlineGeometry g,
+    UniformRing host,
+  ) {
+    final src = _frameBlocks[g.bytes] ?? g.bytes;
+    final vertices = src.length ~/ g.stride;
+    final n = p.stride * vertices;
+    var out = _inlineState.framePacked;
+    if (out.length < n) {
+      // alloc: more vertices by role in one draw than any before
+      out = _inlineState.framePacked = Uint8List(n + (n >> 1));
+    }
+    _packInline(p, src, g.stride, out, vertices);
+    _kept.unsteadyBy(8);
+    // The engine binds no empty view.
+    return host.emplaceFirst(out, n == 0 ? 16 : n);
+  }
+
+  /// Packs [vertices] vertices of [srcStride] bytes from [src] into [out] by
+  /// [p].
+  static void _packInline(
+    _InlinePack p,
+    Uint8List src,
+    int srcStride,
     Uint8List out,
     int vertices,
   ) {
-    final src = g.bytes;
     // The float inputs of aligned vertices are copied through float views,
     // which read and write each value as the ByteData calls do.
-    final aligned = src.offsetInBytes % 4 == 0 && g.stride % 4 == 0;
+    final aligned = src.offsetInBytes % 4 == 0 && srcStride % 4 == 0;
     final srcFloats = aligned
+        // alloc: a view of the vertices of a draw by role in each run
         ? Float32List.view(src.buffer, src.offsetInBytes, src.length ~/ 4)
         : null;
+    // alloc: as above
     final outFloats = Float32List.view(
+      // alloc: as above
       out.buffer,
       out.offsetInBytes,
       out.length ~/ 4,
@@ -212,7 +242,7 @@ extension _RunnerInline on FrameRunner {
           src,
           outFloats,
           vertices,
-          g.stride,
+          srcStride,
           offset,
           stride ~/ 4,
           at ~/ 4,
@@ -223,7 +253,7 @@ extension _RunnerInline on FrameRunner {
           srcFloats,
           outFloats,
           vertices,
-          g.stride ~/ 4,
+          srcStride ~/ 4,
           offset ~/ 4,
           stride ~/ 4,
           at ~/ 4,
@@ -232,7 +262,7 @@ extension _RunnerInline on FrameRunner {
         );
       } else {
         final m = have < n ? have : n;
-        _packUnaligned(src, out, vertices, g.stride, offset, stride, at, m);
+        _packUnaligned(src, out, vertices, srcStride, offset, stride, at, m);
         _packTail(outFloats, vertices, stride ~/ 4, at ~/ 4, have, n);
       }
     }
@@ -251,6 +281,7 @@ extension _RunnerInline on FrameRunner {
     int outAt,
     int have,
   ) {
+    // alloc: views of unaligned vertices, which no builder makes by role now
     final s = ByteData.sublistView(src), o = ByteData.sublistView(out);
     for (var v = 0; v < vertices; v++) {
       for (var k = 0; k < have; k++) {

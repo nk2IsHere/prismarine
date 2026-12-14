@@ -194,7 +194,8 @@ extension _RunnerRecord on FrameRunner {
     _DrawSetup setup,
     _PassState state,
   ) {
-    final (:vs, :fs, :pipeline, :mesh, :slots, :inlineVertices) = setup;
+    final (:vs, :fs, :pipeline, :mesh, :slots, :inlineVertices, :inlinePack) =
+        setup;
     final cache = _cacheOf(d);
     if (cache.fixed == null) _warm.learn(d.vertex, pulled: false);
     final newState = cache.fixed == null
@@ -287,18 +288,28 @@ extension _RunnerRecord on FrameRunner {
       }
     } else if (g is InlineGeometry) {
       state.forgetVertex();
+      // A geometry by role has no vertices packed with its setup.
       pass.bindVertexBuffer(
-        _drawBytes(inlineVertices!, host, vertex: true),
+        inlineVertices == null
+            ? _roleVertices(inlinePack!, g, host)
+            : _drawBytes(inlineVertices, host, vertex: true),
         slot: 0,
       );
+      final count = inlineVertices == null
+          ? g.countIn(_frameBlocks)
+          : g.vertexCount;
       if (g.indices case final idx?) {
         pass.bindIndexBuffer(
-          _drawBytes(idx, host, vertex: false),
+          _drawBytes(
+            idx.isEmpty ? _frameBlocks[idx] ?? idx : idx,
+            host,
+            vertex: false,
+          ),
           gpu.IndexType.int16,
         );
-        pass.drawIndexed(g.vertexCount, instanceCount: g.instances);
+        pass.drawIndexed(count, instanceCount: g.instances);
       } else {
-        pass.draw(g.vertexCount, instanceCount: g.instances);
+        pass.draw(count, instanceCount: g.instances);
       }
     } else if (g is ScreenGeometry) {
       pass.draw(g.vertexCount, instanceCount: g.instances);
