@@ -195,63 +195,6 @@ class FrameRunner {
   BlockStore? _store;
   UniformRing? _host;
 
-  /// Returns the loads that [plan] needs and that no run made before, or null
-  /// when there are none. These are the shaders and PNG textures of the draws
-  /// not recorded yet in passes that this runner has not loaded for and the
-  /// shaders of the dispatches. Shards and textures stay loaded.
-  Future<void>? _newLoads(FramePlan plan) {
-    final shaders = _loadShaders..clear(), pngs = _loadPngs..clear();
-    final passes = _loadPasses..clear();
-    final loaded = _loadDraws..clear();
-    for (final p in plan.passes) {
-      switch (p) {
-        case final RenderPassPlan r:
-          final c = _passOf(r);
-          if (c.loaded) continue;
-          passes.add(c);
-          final draws = r.allDraws;
-          final pulledPass = pulled?.pulls(r.name) ?? false;
-          for (var i = 0; i < draws.length; i++) {
-            final d = draws[i];
-            final c = _cacheOf(d);
-            // A draw recorded or loaded for before is skipped. A pulled row
-            // is not recorded and relies on the loaded flag.
-            if (c.setup != null || c.loaded) continue;
-            loaded.add(c);
-            // A draw in pulled form reads its pulled programs, loaded with
-            // the pass, and its material textures from the cooked arrays.
-            final inPulled = pulledPass && _drawsPulled(d);
-            if (!inPulled) {
-              shaders
-                ..add(d.vertex)
-                ..add(d.pixel ?? _depthOnly(d));
-            }
-            for (final MapEntry(:key, value: t)
-                // alloc: a draw's first run
-                in d.pixelResources.textures.entries) {
-              if (t is! FileTexture) continue;
-              if (inPulled && pulled!.layout.isMaterialTexture(key)) continue;
-              pngs.add(t.stem);
-            }
-          }
-        case final DispatchPlan c:
-          if (!_shadersLoaded.contains(c.shader)) shaders.add(c.shader);
-      }
-    }
-    if (!_stencilShadersLoaded) shaders.addAll(_stencilCopyShaders);
-    if (shaders.isEmpty && pngs.isEmpty) {
-      for (final c in passes) {
-        c.loaded = true;
-      }
-      for (final c in loaded) {
-        c.loaded = true;
-      }
-      return null;
-    }
-    // alloc: a run with shaders or textures to load
-    return _load({...shaders}, {...pngs}, [...passes], [...loaded]);
-  }
-
   // alloc-cold: a run with shaders or textures to load.
   Future<void> _load(
     Set<String> shaders,
