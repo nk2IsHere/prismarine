@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine16`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine17`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,10 +51,9 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine16 on the tree of
-prismarine15 the patch was 0051. Each macOS out dir then took about 2 minutes at 6 jobs and each Linux out dir 2¼ to
-2½ minutes at 8 jobs. The Windows out dirs took 6¾ to 7 minutes each in debug at 8 jobs, and 11¼ each in release
-beside a build of the unit tests on the same host.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine17 on the tree of
+prismarine16 the patches were 0053 and 0054. Each macOS out dir then took about 1 minute at 6 jobs, each Linux out dir
+1¼ to 1⅓ minutes at 8 jobs and each Windows out dir 4¼ to 5½ minutes at 8 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -403,7 +402,8 @@ first release with the patch.
   present draws the backing store with the SPIR-V of `mcsm_vulkan_present.vert` and `.frag`: extended sRGB decoded to
   linear, scaled by paper white over 80 nits and, for HDR10, converted to BT.2020 under the PQ curve. The peak goes to
   the display as HDR metadata. The compositor asks for a backing store every frame and the device keeps released ones
-  for reuse, until patch 0053 lets the engine keep them. A display without an HDR colour space stays SDR. With HDR off the copy path of patch 0015 stays.
+  for reuse, until patch 0053 lets the engine keep them. A display without an HDR colour space stays SDR. With HDR off
+  the copy path of patch 0015 stays.
 - `0034-linux-hdr-wayland-subsurface.patch` adds `fl_view_set_prismarine_hdr(view, hdr, paper white nits, peak nits)`.
   On Wayland a desynchronized subsurface of the toplevel's surface, with an empty input region, takes the swapchain
   of 0033 with an HDR colour space where the compositor offers one through its colour management. The view under it
@@ -573,9 +573,9 @@ first release with the patch.
   index by address before, for each of about 85 passes a frame. In a heavy scene on the RTX 4060 Ti under
   Linux that was about 8 % of the UI thread. The table lives on the UI thread, which records every pass. The export
   `RenderPass_PrismarineSetFrameTable` stays and makes a table for its pass alone.
-- `0053-vulkan-kept-backing-stores.patch` lets the engine keep the Vulkan backing stores of the Linux and Windows
-  embedders across frames. Since 0033 and 0034 the engine asked for a backing store every frame and wrapped it in a new
-  render target. Each frame then made the root layer's MSAA colour and depth-stencil textures, a view of the
+- `0053-vulkan-kept-backing-stores.patch` (prismarine17) lets the engine keep the Vulkan backing stores of the Linux
+  and Windows embedders across frames. Since 0033 and 0034 the engine asked for a backing store every frame and wrapped
+  it in a new render target. Each frame then made the root layer's MSAA colour and depth-stencil textures, a view of the
   embedder's image, a framebuffer and a render pass on the raster thread. At 3840 x 2160 and 4x MSAA the two textures
   are dedicated allocations of 133 MB each. On the RTX 4060 Ti under Linux the raster thread spent about 180 µs in
   each `vkAllocateMemory`, twice a frame. A new optional compositor callback,
@@ -586,37 +586,39 @@ first release with the patch.
   it, after a change of size, format or root sample count. In a game's free walk on the RTX the raster thread's time
   a frame fell from about 0.8 to 0.26 ms. An app that renders no frames for a while holds the two textures, as the
   stock engine does.
-- `0054-snapshot-scratch-textures.patch` lets a picture snapshot, such as `Picture.toImage` or `Scene.toImage`,
-  render into the MSAA colour and depth-stencil textures of the snapshot before it where size and format fit. Neither
-  texture leaves the snapshot, which returns its resolve texture. An app that takes a snapshot every frame made both
-  every frame on the raster thread, and on the RTX each was a dedicated allocation of about 140 µs at 640 x 360. The
-  textures are released after four frames without a snapshot. The resolve texture with its mipmaps stays new for each
-  snapshot. A backend that resolves MSAA implicitly keeps nothing.
+- `0054-snapshot-scratch-textures.patch` (prismarine17) lets a picture snapshot, such as `Picture.toImage` or
+  `Scene.toImage`, render into the MSAA colour and depth-stencil textures of the snapshot before it where size and
+  format fit. Neither texture leaves the snapshot, which returns its resolve texture. An app that takes a snapshot every
+  frame made both every frame on the raster thread, and on the RTX each was a dedicated allocation of about 140 µs at
+  640 x 360. The textures are released after four frames without a snapshot. The resolve texture with its mipmaps stays
+  new for each snapshot. A backend that resolves MSAA implicitly keeps nothing.
 
 ## Checks of the current release
 
-These checks ran on release prismarine16. It is prismarine15 with patch 0051, which lets the render passes of a frame
-share one frame table by version.
+These checks ran on release prismarine17. It is prismarine16 with patches 0053 and 0054. Patch 0053 lets the engine
+keep the Vulkan backing stores of the Linux and Windows embedders across frames. Patch 0054 lets a picture snapshot
+render into the MSAA textures of the snapshot before it.
 
 - gpu_smoke passes every check on Metal from the fetched macOS arm64 archive without validation and with Metal's API
   validation. On Vulkan gpu_smoke passes every check on an RTX 4060 Ti with NVIDIA's driver 610 under a headless GNOME
   Shell from the fetched Linux x64 archive. It ran without validation and under the Khronos validation layer with its
   synchronization validation and no message limit. The loader's log showed the layer loaded and it reported no error
-  and no hazard. gpu_smoke calls `setFrameTable` of each pass and not 0051's export, so it does not check 0051.
+  and no hazard.
 - On Windows gpu_smoke passes every check on Vulkan on an Intel UHD 620 with driver 31.0.101.2140 from the fetched
   Windows x64 archive, with `swapchain: FIFO, 3 images` and, with `PRISMARINE_VK_PRESENT=mailbox`, `swapchain:
   IMMEDIATE, 3 images`. gpu_smoke was built in the VM on the fetched archive and its `flutter_windows.dll` is the
   archive's DLL byte for byte.
-- A game on prismarine whose renderer passes the frame table by version gave the frames, events and audio of its D1
-  reference byte for byte, built on the fetched macOS arm64 archive. Built on the fetched Linux x64 archive, its D1
-  frames, events and audio on the RTX were byte for byte the same as with the engine library of prismarine15, which
-  lacks the export, so that each pass made its own table.
-- In the test build of the prismarine16 tree, `gpu_unittests` passes its RenderPass and ShaderLibrary suites and
-  `impeller_unittests` gives the counts of [the reference](#reference). 0051 changes only `lib/gpu`, which
-  `impeller_unittests` does not build.
-- Each release archive's record lists 0051. Each engine library of the twelve archives exports
-  `InternalFlutterGpu_RenderPass_PrismarineSetFrameTableVersion`. Each archive holds the library of its out dir byte
-  for byte.
+- A game on prismarine gave the frames, events and audio of its D1 reference byte for byte, built on the fetched macOS
+  arm64 archive. Built on the fetched Linux x64 archive, its D1 frames, events and audio on the RTX were byte for byte
+  the same as with the engine library of prismarine16.
+- The same game built on the fetched Linux x64 archive ran a free walk of 55 s at 3840 x 2160 on the RTX. A layer that
+  counts the Vulkan calls of each thread found 0.1 `vkAllocateMemory` calls a frame on the raster thread, where the
+  engine library of prismarine16 made 4.1. The raster thread's time a frame was 0.28 ms on average, from 0.86 ms with
+  prismarine16 in the run that found the cost.
+- In the test build of the prismarine17 tree, `gpu_unittests` passes its RenderPass and ShaderLibrary suites and
+  `impeller_unittests` gives the counts of [the reference](#reference), with the snapshot code of 0054 built in.
+- Each release archive's record lists 0053 and 0054. Each archive holds the library of its out dir byte for byte.
+  gpu_smoke has no check of its own for 0053 or 0054.
 - The Windows archives are built in a VM and fetched there. The VM has no Vulkan device and no arm64 CPU.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
@@ -650,7 +652,7 @@ their own disk caches.
 The tests of the Linux x64 debug test build, `out/host_debug_unopt_tests` on SwiftShader, are these.
 
 - `impeller_unittests --gtest_filter=*/Vulkan:-*Playground*` under Xvfb with the validation layers gives 708 passes, 21
-  skips and 3 failures on prismarine16. The failures are `RendererTest.CachesRenderPassAndFramebuffer` and its
+  skips and 3 failures on prismarine17. The failures are `RendererTest.CachesRenderPassAndFramebuffer` and its
   `NonMSAA` and `Mixed` cases. Patch 0017 keys the cached framebuffer and render pass of a texture by its attachments
   too, and the tests look them up with the default key 0, so they find none.
 - In `gpu_unittests` the RenderPass suite and the ShaderLibrary suite pass. The CommandBuffer suite aborts in debug
