@@ -59,8 +59,9 @@ a mark of the old space ahead of a scene switch and `switchHold` compacts the ol
 picture of a switch. You pass each engine call as a function. A null function leaves the call out on a stock engine.
 With the evacuation call of the engine (`evacuate`), the old space is compacted in rounds at the idle points instead:
 once its capacity grew by `compactGrowthBytes`, each round moves up to `roundBytes` out of the pages at most
-`roundLivePercent` full, and rounds follow one another while they give capacity back. `premark` and `switchHold` then
-do nothing and `onRound` receives each finished round.
+`roundLivePercent` full. Rounds follow one another while each gives back at least a quarter of `roundEndBytes` and the
+pages hold at least `roundEndBytes` free, the capacity less the use. `premark` and `switchHold` then do nothing and
+`onRound` receives each finished round.
 
 ## Frame limiter on macOS
 

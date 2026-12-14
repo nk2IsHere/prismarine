@@ -206,6 +206,7 @@ void main() {
       },
       roundBytes: 10,
       roundLivePercent: 80,
+      roundEndBytes: 40,
       onRound: (moved, freed, ms) => reported.add((moved, freed)),
     );
     gc.idlePoint();
@@ -230,5 +231,49 @@ void main() {
     expect(gc.rounds, 3);
     gc.switchHold();
     expect(compactions, 0);
+  });
+
+  test('a series of rounds ends at a round that gives back little or when '
+      'the pages hold little free room', () {
+    // 0 the old space used, 1 its capacity, 5 the rounds finished, 6 the
+    // bytes the last one moved and 7 the capacity it gave back.
+    final f = <int, int>{0: 0, 1: 300, 5: 0, 6: 0, 7: 0};
+    var asked = 0;
+    final gc = GcPacing(
+      enabled: true,
+      collect: (_, _, _) => 0,
+      heap: (which) => f[which] ?? 0,
+      compactGrowthBytes: 100,
+      evacuate: (bytes, percent) {
+        asked++;
+        return 1;
+      },
+      roundEndBytes: 40,
+    );
+    gc.idlePoint();
+    expect(asked, 1);
+    // A round that gave back less than a quarter of 40 ends the series.
+    f.addAll({0: 150, 1: 290, 5: 1, 6: 5, 7: 9});
+    gc.idlePoint();
+    expect(asked, 1);
+    // The capacity grew 100 past the floor of 290: a new series.
+    f[1] = 390;
+    gc.idlePoint();
+    expect(asked, 2);
+    // A round that gave back enough continues while 40 are free in the
+    // pages, here 380 less 330.
+    f.addAll({0: 330, 1: 380, 5: 2, 6: 20, 7: 10});
+    gc.idlePoint();
+    expect(asked, 3);
+    // 30 free in the pages ends it.
+    f.addAll({0: 330, 1: 360, 5: 3, 6: 20, 7: 20});
+    gc.idlePoint();
+    expect(asked, 3);
+    f[1] = 459;
+    gc.idlePoint();
+    expect(asked, 3);
+    f[1] = 460;
+    gc.idlePoint();
+    expect(asked, 4);
   });
 }

@@ -30,6 +30,7 @@ class GcPacing {
     this.evacuate,
     this.roundBytes = 64 << 20,
     this.roundLivePercent = 95,
+    this.roundEndBytes = 64 << 20,
     this.onRound,
   });
 
@@ -97,6 +98,11 @@ class GcPacing {
 
   /// The fullest old-space page that a round empties, in percent.
   final int roundLivePercent;
+
+  /// The free room in the old space's pages, capacity less use, under which
+  /// a series of rounds ends. A series also ends at a round that gives back
+  /// less than a quarter of it.
+  final int roundEndBytes;
 
   /// Receives each finished round with the bytes it moved, the capacity it
   /// gave back and the time of the idle point that finished it, in ms.
@@ -232,8 +238,9 @@ class GcPacing {
   /// Runs the old space's compaction in rounds on an engine with the
   /// evacuation call. A round starts at an idle point once the capacity of
   /// the old space grew [compactGrowthBytes] past its size after the last
-  /// rounds, and rounds follow one another while each gives back capacity.
-  /// [ms] is the time of the idle point.
+  /// rounds. Rounds follow one another while each gives back at least a
+  /// quarter of [roundEndBytes] and the pages still hold [roundEndBytes]
+  /// free. [ms] is the time of the idle point.
   void _rounds(double ms) {
     final evacuate = this.evacuate, heap = this.heap;
     final growth = compactGrowthBytes;
@@ -244,8 +251,12 @@ class GcPacing {
       final freed = heap(7);
       // alloc: a finished round's report, a few a minute.
       onRound?.call(heap(6), freed, ms);
-      if (freed <= 0) {
-        _compacted = heap(1);
+      // Each round is a whole mark and a finalize that stops every isolate.
+      // While the game promotes short-lived objects, every round gives a
+      // little capacity back.
+      final capacity = heap(1);
+      if (freed < roundEndBytes ~/ 4 || capacity - heap(0) < roundEndBytes) {
+        _compacted = capacity;
         return;
       }
     } else if (heap(1) - _compacted < growth) {
