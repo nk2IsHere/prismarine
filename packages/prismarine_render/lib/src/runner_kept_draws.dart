@@ -839,7 +839,7 @@ extension _RunnerKeptDraws on FrameRunner {
       return false;
     }
     if (n != k.kept.length) return false;
-    // alloc-cold: a pass's first whole replay
+    // alloc: a pass's first whole replay
     final units = k.whole ??= gpu.PassRecords();
     if (!pass.replayWhole(k.kept, units)) return false;
     _kept.wholes++;
