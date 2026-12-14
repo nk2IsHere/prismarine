@@ -19,6 +19,11 @@ slot of the root that holds the roots of one isolate and `~` marks an object tha
 A snapshot of 1 GB takes about 2 minutes and 10 GB of memory. For a large snapshot, compile the tool first with
 `dart compile exe tools/profiler/bin/heap_diff.dart`, with `--target-os` and `--target-arch` for another machine.
 
+`heap_young` finds what young collections copy and promote. It reads two snapshots of one run, such as two at one
+second of game time apart, and takes the objects of the later one whose identity hash the earlier one does not hold.
+These are the objects made between the two that are still alive. It sums them by class and by their holder, the
+nearest object above them in the dominator tree that the earlier snapshot holds, with the holder's path from the root.
+
 `heap_owners` and `heap_report` take their snapshots from a running app at game times. `heap_owners` sums every object
 under the first classes of own code on its path from the roots. `--ours` selects the libraries of own code.
 `heap_report heap` groups the objects of chosen classes, such as `_Uint8List`, by their first retaining path.

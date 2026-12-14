@@ -11,6 +11,7 @@ Run a tool from the root of the repository after `dart pub get`. `--help` prints
 | Tool | Use |
 |---|---|
 | `bin/heap_diff.dart <a.dartheap> <b.dartheap>…` | Compares heap snapshot files by retaining path and prints the growths |
+| `bin/heap_young.dart <a.dartheap> <b.dartheap>` | Sums the objects that a later snapshot of a run holds and an earlier one does not, by class and by the older object that holds them |
 | `bin/heap_owners.dart <ws> <frames.jsonl> <t>…` | Sums the heap of a running app by owner at game times |
 | `bin/heap_report.dart heap\|live <ws> <frames.jsonl> …` | Groups the objects of chosen classes by retaining path, or prints their bytes over time |
 | `bin/alloc_sites.dart <ws> <seconds> [out.json]` | Reports allocation by call site, weighted by bytes, on a VM with the heap sample patch |

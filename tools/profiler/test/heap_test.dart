@@ -11,6 +11,7 @@ import 'package:vm_service/vm_service.dart';
 final class Holder {
   Holder(this.bytes);
   final Uint8List bytes;
+  Uint8List? later;
 }
 
 Holder? held;
@@ -74,5 +75,28 @@ void main() {
     expect(double.parse(mb[0]), 0);
     expect(double.parse(mb[1]), closeTo(16.8, 0.1));
     expect(double.parse(mb[2]), closeTo(16.8, 0.1));
+  });
+
+  test('heap_young sums the objects made between two snapshots under the '
+      'object that held them before', () {
+    final h = held = Holder(Uint8List(1 << 20));
+    final a = _snapshot(dir, 'old');
+    h.later = Uint8List(12 << 20);
+    final b = _snapshot(dir, 'young');
+    final r = Process.runSync(Platform.resolvedExecutable, [
+      'bin/heap_young.dart',
+      a,
+      b,
+      '--top=5',
+    ]);
+    expect(r.exitCode, 0, reason: '${r.stderr}');
+    final lines = '${r.stdout}'.split('\n');
+    final row = lines.firstWhere(
+      (l) => l.trimRight().endsWith('Holder'),
+      orElse: () => fail('no row held by Holder in\n${r.stdout}'),
+    );
+    final cols = row.trim().split(RegExp(r'\s+'));
+    expect(double.parse(cols[0]), closeTo(12.6, 0.1));
+    expect(int.parse(cols[1]), 1);
   });
 }
