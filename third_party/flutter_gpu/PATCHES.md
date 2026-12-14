@@ -232,7 +232,7 @@ and an RTX 4060 Ti has all four. The count is 4 until an app sets another and on
 ## G25: whole passes
 
 - `kept_draws.dart` has `_prismarineEnginePassRecords`, true when the process exports
-  `InternalFlutterGpu_RenderPass_PrismarineReplayWhole` of engine patch 0052, and `prismarinePassRecordsSupported`,
+  `InternalFlutterGpu_RenderPass_PrismarineReplayWhole` of engine patch 0052. `prismarinePassRecordsSupported` is
   true when the backend also has feature bit 4194304, which Vulkan has.
 - `PassRecords` holds the kept units of a render pass. `replayWhole` sends every record of a `DrawRecords` list as the
   whole content of a pass from a unit that the engine recorded into a secondary command buffer, one for each set of

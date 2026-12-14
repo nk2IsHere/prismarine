@@ -252,8 +252,8 @@ The figures are from mcsm on the RTX 4060 Ti under Linux at 3840 × 2160, in a f
 about 94 frames a second, on engine patch 0051. The evidence is in mcsm's `data/evidence/seccb/`.
 
 - A run records 55 to 61 render passes. In 54 to 60 of them every draw is sent again, with 400 to 560 of the 690 to
-  760 draws sent again in a run. One shadow pass with about 455 draws holds most of them, and most of the other such
-  passes hold one draw. The two pulled passes of the scene are not among them, since some of their buckets move.
+  760 draws sent again in a run. One shadow pass with about 455 draws holds most of them. Most of the other such passes
+  hold one draw. The two pulled passes of the scene are not among them, since some of their buckets move.
 - The UI thread spent 1.26 ms a frame in Vulkan calls, measured by a layer of our own that times each call. The draws
   of the render passes took about 0.45 ms of it: 950 pipeline binds, 1,070 descriptor set binds, 800 vertex and index
   buffer binds, 135 viewports and 690 draws. The 61 render passes took 0.22 ms in their begins and ends. The 380
@@ -264,13 +264,13 @@ about 94 frames a second, on engine patch 0051. The evidence is in mcsm's `data/
 
 A pass is sent whole when all of these hold.
 
-- The runner sent no draw of the pass before, and the records that it would send are the whole list of the last
-  run, from its first record on, at the end of the pass.
+- At the end of the pass the records that the runner would send are the whole list of the last run, from its
+  first record on. The runner sent no draw of the pass before them.
 - The list holds at least 16 records. A pass with fewer draws costs about as much with a kept unit as with replays.
 - The engine has recorded nothing into the pass yet. `RenderPassVK` begins its Vulkan render pass at its first
   command and not when it is made. A whole replay begins it with the contents of secondary command buffers and
-  executes the kept unit. Any other first command begins it inline as before, and a pass that sends nothing begins and
-  ends with its clears.
+  executes the kept unit. Any other first command begins it inline as before. A pass that sends nothing begins and ends
+  with its clears.
 
 Otherwise the runner sends the run of records with a replay as before.
 
@@ -279,7 +279,7 @@ frame table places of the list's records held when it was recorded, the render p
 the same buffers, render pass and framebuffer executes its unit. Else it records a unit: the replays of the list's
 draws go into a new secondary command buffer, each drawn from its draw record or making one, whatever the number of
 its replays before. A draw that has no draw record for the buffers of this frame makes one. A draw that cannot have a
-draw record, such as a draw with input attachments, fails the whole replay, and the runner sends the run as before.
+draw record, such as a draw with input attachments, fails the whole replay. The runner then sends the run as before.
 The buffers of the role places, of the plan and of the pulled passes take turns over three frames. A pass then has
 three units. The units compare the list's draws with theirs by their records and are dropped for a list of other
 records.
@@ -290,7 +290,7 @@ target as viewport and scissor and the stencil reference 0, as an inline begin d
 draws bind and the kept draws, which hold the pipelines. The command buffer that executes a unit tracks it.
 
 `PRISMARINE_VK_PASS_CHECK=1` compares, at each execution of a unit, the draw record that each draw would draw from in
-this frame with the one that the unit binds, and logs the counts. `PRISMARINE_KEPT_PASSES=off` turns kept passes off
+this frame with the one that the unit binds. It logs the counts. `PRISMARINE_KEPT_PASSES=off` turns kept passes off
 in the runner. Metal has no such unit, since indirect command buffers cannot set textures or samplers without argument
 buffers.
 
@@ -452,7 +452,7 @@ Each step is a commit series that lands alone, with its checks and A/B figures.
    a draw object's first run without a record, the budget of records, role places in three buffers of their own and
    the records of a pass by its name.
 4. Engine patch 0052 and flutter_gpu G25, kept passes on Vulkan with the begin of a render pass at its first
-   command, and the runner's whole replays.
+   command. The runner's whole replays.
 
 Steps 1 and 3 need an engine release, which the owner makes. Steps 2 and 3 run on a locally built engine until then,
 and on an engine without 0043 the runner records every draw as before.
