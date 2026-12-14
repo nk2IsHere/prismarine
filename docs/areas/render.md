@@ -66,7 +66,9 @@ five places, and the engine makes the table and its index only for a new version
 512, as each pass made its own. The per-caster plan buffers of a heavy scene of the game that uses prismarine took all 512, and the draws that bound the rest
 were recorded anew in every frame (about 250 binds a frame). With shared tables that scene on the RTX 4060 Ti under
 Linux went from a frame gap of 12.3 ms to 8.8 ms at the median and the record from 9.2 to 6.3 ms. A block that goes into the ring for one frame, a new inline buffer and a texel
-buffer of a role's bytes make a record that is not sent again. A new target, a change of the plan's buffers, a
+buffer of a role's bytes make a record that is not sent again. A draw of inline vertices by role keeps its setup, its
+pipeline and the packing of its vertex inputs from its first run. In each run the runner packs the frame's bytes of
+the role into the uniform ring and draws the frame's count without a record, which would hold the count. A new target, a change of the plan's buffers, a
 start-over of the block store, new role places and a released scene make every record stale. The runner lets go of an
 inline buffer that no run bound or sent again from a record for 8 runs. A record that binds such a buffer is made again.
 A target that a plan gives with another size or format, or that a release drops, lets go of its texture and its views

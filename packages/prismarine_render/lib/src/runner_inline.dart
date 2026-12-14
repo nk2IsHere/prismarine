@@ -189,8 +189,8 @@ extension _RunnerInline on FrameRunner {
   }
 
   /// Returns this frame's vertices of [g], a geometry by role, packed by [p]
-  /// into the uniform ring of this run. Their bytes change from run to run,
-  /// so a record that binds them is not sent again.
+  /// into the uniform ring of this run. A record that binds them is not sent
+  /// again.
   gpu.BufferView _roleVertices(
     _InlinePack p,
     InlineGeometry g,
