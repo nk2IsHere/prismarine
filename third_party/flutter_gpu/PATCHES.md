@@ -228,3 +228,14 @@ app draw into, through `InternalFlutterGpu_PrismarineRootSampleCount` of engine 
 the next frame draws at that count. It returns the count in effect, which is the highest count of the device up to the
 requested one. `prismarineRootSampleCounts` gives the counts of the device as a mask: an Apple M2 Pro has 1, 2 and 4
 and an RTX 4060 Ti has all four. The count is 4 until an app sets another and on an engine without the exports.
+
+## G25: whole passes
+
+- `kept_draws.dart` has `_prismarineEnginePassRecords`, true when the process exports
+  `InternalFlutterGpu_RenderPass_PrismarineReplayWhole` of engine patch 0052, and `prismarinePassRecordsSupported`,
+  true when the backend also has feature bit 4194304, which Vulkan has.
+- `PassRecords` holds the kept units of a render pass. `replayWhole` sends every record of a `DrawRecords` list as the
+  whole content of a pass from a unit that the engine recorded into a secondary command buffer, one for each set of
+  buffers at the frame table places of the records. It returns false and sends nothing when the pass sent anything
+  before or a record cannot go into a unit.
+- `replayWhole` is a leaf call.

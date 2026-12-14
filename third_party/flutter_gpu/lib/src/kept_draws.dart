@@ -62,6 +62,62 @@ base class DrawRecords extends NativeFieldWrapperClass1 {
   external void _initialize();
 }
 
+/// prismarine G25: whether render passes send a whole list of records as one
+/// kept unit ([PrismarineRenderPassWhole.replayWhole]) on the running engine
+/// and backend, Vulkan only. Ask after the first use of [gpuContext].
+bool get prismarinePassRecordsSupported =>
+    _prismarineEnginePassRecords &&
+    (_prismarineFeaturesNative() & (1024 | 4194304)) == (1024 | 4194304);
+
+// Whether the engine keeps whole passes (patch 0052).
+final bool _prismarineEnginePassRecords = DynamicLibrary.process()
+    .providesSymbol('InternalFlutterGpu_RenderPass_PrismarineReplayWhole');
+
+/// prismarine G25: the kept units of a render pass whose draws are all sent
+/// again ([PrismarineRenderPassWhole.replayWhole]). The engine keeps up to
+/// four units, one for each set of buffers that the frame table places of
+/// the records hold.
+base class PassRecords extends NativeFieldWrapperClass1 {
+  /// Makes an empty set of units.
+  PassRecords() {
+    _initialize();
+  }
+
+  late final Pointer<Void> _prismarineSelf = _prismarinePointerOf(this);
+
+  @Native<Void Function(Handle)>(
+    symbol: 'InternalFlutterGpu_PassRecords_Initialize',
+  )
+  external void _initialize();
+}
+
+/// prismarine G25: whole passes sent as one kept unit.
+extension PrismarineRenderPassWhole on RenderPass {
+  /// Sends every record of [from] as the whole content of this pass, from the
+  /// unit of [into] for the buffers that the frame table holds now. The first
+  /// such call for these buffers records the unit. Appends the records to the
+  /// list that the pass records into. Returns false and sends nothing when
+  /// the pass sent anything before or a record cannot go into a unit. The
+  /// caller then sends the records with [PrismarineRenderPassKept.replay].
+  bool replayWhole(DrawRecords from, PassRecords into) =>
+      _renderPassReplayWhole(
+        _prismarineSelf,
+        from._prismarineSelf,
+        into._prismarineSelf,
+      ) !=
+      0;
+}
+
+@Native<Int Function(Pointer<Void>, Pointer<Void>, Pointer<Void>)>(
+  symbol: 'InternalFlutterGpu_RenderPass_PrismarineReplayWhole',
+  isLeaf: true,
+)
+external int _renderPassReplayWhole(
+  Pointer<Void> pass,
+  Pointer<Void> list,
+  Pointer<Void> records,
+);
+
 /// prismarine G21: kept draws on a render pass.
 extension PrismarineRenderPassKept on RenderPass {
   /// Gives the pass the buffers of this frame that take turns, such as the
