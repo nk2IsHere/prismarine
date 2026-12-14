@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine15`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine16`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -51,9 +51,10 @@ Plan on several GB of disk and about an hour for the first build. The Flutter SD
 A tree of the previous release builds the next one incrementally. `patch` applies only the patch files whose commits
 the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on the tree of mcsm11 these were 0029,
 0030, `dart/0003` and `dart/0004`. The builds then took 3 minutes for each macOS target at 6 jobs, 5 minutes for each
-Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine15 on the tree of
-prismarine14 the patch was 0050. Each macOS out dir then took 2 to 2½ minutes at 6 jobs and each Linux out dir 2 to
-2¼ minutes at 8 jobs. The Windows out dirs took 7 minutes each in release and 6 to 6½ minutes in debug, at 8 jobs.
+Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine16 on the tree of
+prismarine15 the patch was 0051. Each macOS out dir then took about 2 minutes at 6 jobs and each Linux out dir 2¼ to
+2½ minutes at 8 jobs. The Windows out dirs took 6¾ to 7 minutes each in debug at 8 jobs, and 11¼ each in release
+beside a build of the unit tests on the same host.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -89,7 +90,7 @@ come from the x64 out dir.
 The impeller tests on SwiftShader need a display. In Docker with `tools/gpu_smoke/Dockerfile.linux` and
 `O=<engine dir>/flutter/engine/src/out/host_debug_unopt_tests`, run
 `VK_ICD_FILENAMES=$O/vk_swiftshader_icd.json VK_LAYER_PATH=$O/vulkan-data VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation LD_LIBRARY_PATH=$O xvfb-run -a -s "-screen 0 1280x800x24 -extension MIT-SHM" $O/impeller_unittests "--gtest_filter=*/Vulkan:-*Playground*"`.
-They give 711 passes and 21 skips.
+They give 708 passes, 21 skips and the 3 failures that [the reference](#reference) names.
 
 ### Windows, x64 native and arm64 cross-built
 
@@ -575,26 +576,29 @@ first release with the patch.
 
 ## Checks of the current release
 
-These checks ran on release prismarine15. It is prismarine14 with patch 0050, which presents the Vulkan swapchain of
-a Windows view in FIFO mode with three images. The owner decided it on 2026-12-13.
+These checks ran on release prismarine16. It is prismarine15 with patch 0051, which lets the render passes of a frame
+share one frame table by version.
 
-- On Windows gpu_smoke passes every check on Vulkan on an Intel UHD 620 with driver 31.0.101.2140 from the fetched
-  Windows x64 archive. Its log has `swapchain: FIFO, 3 images`. With `PRISMARINE_VK_PRESENT=mailbox` it passes every
-  check and logs `swapchain: IMMEDIATE, 3 images`, since the driver of the UHD 620 offers no MAILBOX mode. gpu_smoke
-  was built in the VM on the fetched archive and its `flutter_windows.dll` is the archive's DLL byte for byte.
 - gpu_smoke passes every check on Metal from the fetched macOS arm64 archive without validation and with Metal's API
   validation. On Vulkan gpu_smoke passes every check on an RTX 4060 Ti with NVIDIA's driver 610 under a headless GNOME
   Shell from the fetched Linux x64 archive. It ran without validation and under the Khronos validation layer with its
   synchronization validation and no message limit. The loader's log showed the layer loaded and it reported no error
-  and no hazard. The Linux subsurface logs `swapchain: MAILBOX, 3 images`.
-- A game on prismarine built on the fetched macOS arm64 archive gave the frames, events and audio of its D1 reference
-  byte for byte. Built on the fetched Linux x64 archive, its D1 frames, events and audio on the RTX were byte for byte
-  the same as on the engine library of prismarine14.
-- Each release archive's record lists 0050. The Linux and Windows engine libraries hold the text of the swapchain's
-  log line and the Windows ones `PRISMARINE_VK_PRESENT`. The macOS libraries hold neither, since macOS builds no
-  Vulkan swapchain. Each archive holds the library of its out dir byte for byte.
-- The Windows archives are built in a VM and fetched there. The VM has no Vulkan device and no arm64 CPU. On release
-  mcsm11 the checks of release 11 passed on Vulkan and on ANGLE on an Intel UHD 620.
+  and no hazard. gpu_smoke calls `setFrameTable` of each pass and not 0051's export, so it does not check 0051.
+- On Windows gpu_smoke passes every check on Vulkan on an Intel UHD 620 with driver 31.0.101.2140 from the fetched
+  Windows x64 archive, with `swapchain: FIFO, 3 images` and, with `PRISMARINE_VK_PRESENT=mailbox`, `swapchain:
+  IMMEDIATE, 3 images`. gpu_smoke was built in the VM on the fetched archive and its `flutter_windows.dll` is the
+  archive's DLL byte for byte.
+- A game on prismarine whose renderer passes the frame table by version gave the frames, events and audio of its D1
+  reference byte for byte, built on the fetched macOS arm64 archive. Built on the fetched Linux x64 archive, its D1
+  frames, events and audio on the RTX were byte for byte the same as with the engine library of prismarine15, which
+  lacks the export, so that each pass made its own table.
+- In the test build of the prismarine16 tree, `gpu_unittests` passes its RenderPass and ShaderLibrary suites and
+  `impeller_unittests` gives the counts of [the reference](#reference). 0051 changes only `lib/gpu`, which
+  `impeller_unittests` does not build.
+- Each release archive's record lists 0051. Each engine library of the twelve archives exports
+  `InternalFlutterGpu_RenderPass_PrismarineSetFrameTableVersion`. Each archive holds the library of its out dir byte
+  for byte.
+- The Windows archives are built in a VM and fetched there. The VM has no Vulkan device and no arm64 CPU.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
   under Rosetta passed the checks of prismarine5 and every check but the gaps of the worker group, whose worst gap is
@@ -626,8 +630,10 @@ their own disk caches.
 
 The tests of the Linux x64 debug test build, `out/host_debug_unopt_tests` on SwiftShader, are these.
 
-- `impeller_unittests --gtest_filter=*/Vulkan:-*Playground*` under Xvfb with the validation layers gives 711 passes, 21
-  skips and no failures.
+- `impeller_unittests --gtest_filter=*/Vulkan:-*Playground*` under Xvfb with the validation layers gives 708 passes, 21
+  skips and 3 failures on prismarine16. The failures are `RendererTest.CachesRenderPassAndFramebuffer` and its
+  `NonMSAA` and `Mixed` cases. Patch 0017 keys the cached framebuffer and render pass of a texture by its attachments
+  too, and the tests look them up with the default key 0, so they find none.
 - In `gpu_unittests` the RenderPass suite and the ShaderLibrary suite pass. The CommandBuffer suite aborts in debug
   builds, since its test puts a ref-counted `CommandBuffer` on the stack. That is an upstream test bug in files that the
   patches do not touch.
