@@ -23,6 +23,10 @@ that take turns between two buffers of the table for three rounds, which on Vulk
 after the first round, the compare of two records, a replay that lacks its place and a replay into a recording
 list.
 
+`lib/kept_passes.dart` checks the kept passes of engine patch 0052 on Vulkan: a pass that sends nothing still clears
+its target, a pass of 20 draws sent whole for three rounds while a buffer of its frame table takes turns, a whole
+replay into a recording list and a whole replay that the pass refuses after a draw.
+
 `lib/worker_group.dart` checks a worker in an isolate group of its own, made by `Isolate.spawnUri` with a `file:` URI
 from the app's own AOT snapshot. The same allocating job runs in that group, in the UI's group through `Isolate.run`
 and not at all, while the UI isolate measures the gaps of a 1 ms timer. The check passes when the worst gap with the

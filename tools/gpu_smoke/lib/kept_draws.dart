@@ -115,7 +115,7 @@ Future<bool> keptDrawChecks(void Function(String) log) async {
     final done = Completer<void>();
     cb.submit(completionCallback: (_) => done.complete());
     await done.future;
-    return _centre(target);
+    return centrePixel(target);
   }
 
   String? want(List<int> c, List<int> w) {
@@ -266,7 +266,7 @@ Future<bool> keptDrawChecks(void Function(String) log) async {
 }
 
 /// Reads the RGBA8 centre pixel of [target] through a picture.
-Future<List<int>> _centre(gpu.Texture target) async {
+Future<List<int>> centrePixel(gpu.Texture target) async {
   final recorder = ui.PictureRecorder();
   ui.Canvas(recorder).drawImage(target.asImage(), ui.Offset.zero, ui.Paint());
   final picture = recorder.endRecording();

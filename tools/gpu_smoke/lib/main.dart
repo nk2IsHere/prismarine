@@ -17,6 +17,7 @@ import 'package:vector_math/vector_math.dart';
 
 import 'buffer_uploads.dart';
 import 'kept_draws.dart';
+import 'kept_passes.dart';
 import 'old_space_rounds.dart';
 import 'optional_features.dart';
 import 'release_10.dart';
@@ -196,6 +197,7 @@ Future<int> _smoke() async {
   final releasePrismarine7 = await releasePrismarine7Checks(_log);
   final uploads = await bufferUploadChecks(_log);
   final kept = await keptDrawChecks(_log);
+  final keptPasses = await keptPassChecks(_log);
   final rounds = await oldSpaceRoundChecks(_log);
   final optional = optionalFeatureChecks(_log);
   final group = await workerGroupChecks(_log);
@@ -250,6 +252,7 @@ Future<int> _smoke() async {
           releasePrismarine7 &&
           uploads &&
           kept &&
+          keptPasses &&
           rounds &&
           optional &&
           group
