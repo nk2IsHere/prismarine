@@ -40,7 +40,19 @@ release and are published as a release by the owner.
    layer over the cliffs with kept draws on and off, the A/B of step 2 again with the 90th percentile and a long
    session of a S2 episode for the memory of the records.
 
-## Step 4: secondary command buffers on Vulkan
+## Step 4: kept passes on Vulkan
 
-Taken only when measurements show that the Vulkan calls of replayed draws from records still cost a part of a frame
-worth the work.
+1. The runner's log mode counts the passes whose every draw is sent again, their draws and their time. Measured on the
+   RTX with a layer of our own that times the Vulkan calls of each thread.
+2. Patch 0052 in `impeller/renderer/backend/vulkan`: `RenderPassVK` begins its render pass at its first command, a
+   pass record with a secondary command buffer from a command pool of its own, its recording and its execution. In
+   `lib/gpu`: `PassRecords`, `RenderPass::ReplayWhole` with the records of up to four units by the buffers of their
+   places, the render pass and the framebuffer, and `PRISMARINE_VK_PASS_CHECK`. Feature bit 4194304 on Vulkan.
+3. flutter_gpu G25: `PassRecords`, `replayWhole` and `prismarinePassRecordsSupported`.
+4. The runner: a pass whose waiting run is the whole list of the last run, of at least 16 records, is replayed whole,
+   with `PRISMARINE_KEPT_PASSES=off`.
+5. gpu_smoke: a pass replayed whole in later frames with the buffers of its frame table taking turns, byte for byte
+   against its draws, and a pass that drew before the whole replay.
+6. Checks: gpu_smoke on Vulkan with the validation layer and on Metal, D1 on the Mac, captures of D1 and the walk byte
+   for byte with kept passes on and off on the RTX, the check mode of kept passes, the validation layer over the walk
+   and the A/B of step 2 for the walk on the RTX.

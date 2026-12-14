@@ -242,6 +242,58 @@ wrote. With records its replays gave other frames. The Khronos validation layer 
 command buffer had bound as written again (VUID-vkCmdBindDescriptorSets-commandBuffer-recording). The sets of records
 are their own since.
 
+### Kept passes on Vulkan
+
+A pass whose every draw is sent again from the records of the last run is sent as one kept unit on Vulkan, a secondary
+command buffer that the engine recorded in an earlier frame. The replay of each of its draws through the engine and
+the driver's calls of the draw then go away. The runner's walk over the draws stays.
+
+The figures are from mcsm on the RTX 4060 Ti under Linux at 3840 × 2160, in a free walk through a town with a crowd at
+about 94 frames a second, on engine patch 0051. The evidence is in mcsm's `data/evidence/seccb/`.
+
+- A run records 55 to 61 render passes. In 54 to 60 of them every draw is sent again, with 400 to 560 of the 690 to
+  760 draws sent again in a run. One shadow pass with about 455 draws holds most of them, and most of the other such
+  passes hold one draw. The two pulled passes of the scene are not among them, since some of their buckets move.
+- The UI thread spent 1.26 ms a frame in Vulkan calls, measured by a layer of our own that times each call. The draws
+  of the render passes took about 0.45 ms of it: 950 pipeline binds, 1,070 descriptor set binds, 800 vertex and index
+  buffer binds, 135 viewports and 690 draws. The 61 render passes took 0.22 ms in their begins and ends. The 380
+  compute dispatches took about 0.5 ms with their descriptor set writes, pipeline binds and barriers.
+- In the samples of the UI thread the engine's replay of a draw from its record took about 7 %: the replay of each
+  draw 3.6 %, the bind of its draw record 1.3 %, the buffers of the frame table 1.5 % and their resolve 0.5 %. The
+  driver took 14.4 % in all.
+
+A pass is sent whole when all of these hold.
+
+- The runner sent no draw of the pass before, and the records that it would send are the whole list of the last
+  run, from its first record on, at the end of the pass.
+- The list holds at least 16 records. A pass with fewer draws costs about as much with a kept unit as with replays.
+- The engine has recorded nothing into the pass yet. `RenderPassVK` begins its Vulkan render pass at its first
+  command and not when it is made. A whole replay begins it with the contents of secondary command buffers and
+  executes the kept unit. Any other first command begins it inline as before, and a pass that sends nothing begins and
+  ends with its clears.
+
+Otherwise the runner sends the run of records with a replay as before.
+
+`PassRecords` holds the kept units of a pass, up to four, the oldest replaced first. A unit holds the buffers that the
+frame table places of the list's records held when it was recorded, the render pass and the framebuffer. A replay with
+the same buffers, render pass and framebuffer executes its unit. Else it records a unit: the replays of the list's
+draws go into a new secondary command buffer, each drawn from its draw record or making one, whatever the number of
+its replays before. A draw that has no draw record for the buffers of this frame makes one. A draw that cannot have a
+draw record, such as a draw with input attachments, fails the whole replay, and the runner sends the run as before.
+The buffers of the role places, of the plan and of the pulled passes take turns over three frames. A pass then has
+three units. The units compare the list's draws with theirs by their records and are dropped for a list of other
+records.
+
+A unit's command buffer is allocated from a command pool of its own, which goes with the unit. It is begun with
+`RENDER_PASS_CONTINUE` and `SIMULTANEOUS_USE` and inherits the render pass and the framebuffer. It sets the whole
+target as viewport and scissor and the stencil reference 0, as an inline begin does. It holds the draw records that its
+draws bind and the kept draws, which hold the pipelines. The command buffer that executes a unit tracks it.
+
+`PRISMARINE_VK_PASS_CHECK=1` compares, at each execution of a unit, the draw record that each draw would draw from in
+this frame with the one that the unit binds, and logs the counts. `PRISMARINE_KEPT_PASSES=off` turns kept passes off
+in the runner. Metal has no such unit, since indirect command buffers cannot set textures or samplers without argument
+buffers.
+
 ### Metal
 
 A replay on Metal goes through `RenderPassMTL` with the binding cache of patch 0010. Indirect command buffers are not
@@ -285,6 +337,26 @@ bool get prismarineKeptDrawsSupported;
 
 Every call but the making of a list is a leaf call. The engine reports feature bit 262144 for kept draws on Metal and
 Vulkan.
+
+Kept passes add patch G25.
+
+```dart
+/// The kept units of a render pass whose draws are all sent again.
+final class PassRecords {
+  PassRecords();
+}
+
+extension PrismarineRenderPassWhole on RenderPass {
+  /// Sends every record of [from] as the whole content of this pass, from a
+  /// unit of [into]. Returns false and sends nothing when the pass sent
+  /// anything before or a record cannot go into a unit.
+  bool replayWhole(DrawRecords from, PassRecords into);
+}
+
+bool get prismarinePassRecordsSupported;
+```
+
+`replayWhole` is a leaf call. The engine reports feature bit 4194304 for kept passes on Vulkan.
 
 ## Correctness
 
@@ -357,12 +429,13 @@ each 100 s of game time. 98 % of its replays drew from draw records, 56.7 millio
 
 ## Later steps
 
-- **Secondary command buffers on Vulkan.** A pass whose every draw is replayed could execute one kept secondary
-  command buffer. The secondary must inherit the render pass and framebuffer of patch 0017's cache, needs
-  `SIMULTANEOUS_USE` or one buffer per frame in flight and a pass whose only content it is. Every dynamic offset and
-  every buffer that takes turns would be fixed in it. A pass with one new draw among its kept ones could not use
-  it. The draw records leave a replayed draw at a few Vulkan calls and serve the passes that mix kept and new draws.
-  This step is taken only when measurements show that those calls still matter.
+- **Kept units of a part of a pass.** A pass with one new draw among its kept ones, such as a pulled pass with a
+  moved bucket, cannot use a kept unit. A pass whose every command is in secondary command buffers could execute a
+  unit for each run of kept draws and record the new draws into a secondary command buffer of the frame.
+- **Kept compute passes.** A builder that dispatches a cull for each skinned caster made 376 dispatches a frame in the
+  walk of the measurements, with 32 blurs and about ten more. The runner's walk over their bindings took about 9 % of
+  the UI thread and the driver about 0.5 ms a frame. A compute pass of dispatches that bind only buffers could be sent
+  as one kept unit in the same way. One cull over all casters in the builder would remove the dispatches.
 - **Replays across passes.** A pass of S2's post chain that binds the same targets each frame is one draw. Its set-up
   is the cost, not its draw.
 
@@ -378,8 +451,8 @@ Each step is a commit series that lands alone, with its checks and A/B figures.
 3. Engine patch 0044, the draw records on Vulkan with descriptor sets of their own and the runner's lazy records:
    a draw object's first run without a record, the budget of records, role places in three buffers of their own and
    the records of a pass by its name.
-4. Secondary command buffers on Vulkan, taken only when measurements show that the calls of replays from records
-   still matter.
+4. Engine patch 0052 and flutter_gpu G25, kept passes on Vulkan with the begin of a render pass at its first
+   command, and the runner's whole replays.
 
 Steps 1 and 3 need an engine release, which the owner makes. Steps 2 and 3 run on a locally built engine until then,
 and on an engine without 0043 the runner records every draw as before.
