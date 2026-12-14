@@ -422,9 +422,11 @@ about 500 draws, went as kept units. In the log mode, over two pairs, a run spen
 2.85 and 2.84 ms, and the UI thread was busy 0.50 of a core against 0.52. A pass record was made about once in nine
 runs, for a list of other draws or for other buffers. The evidence is in mcsm's `data/evidence/seccb/`.
 
-The engine's check compared 1.4 million draws of kept units with their draw records in this frame and found none
-different. gpu_smoke passes on Vulkan under the Khronos validation layer with its synchronization validation and on
-Metal. The validation layer reports nothing over the walk with kept passes on. D1 on the M2 Pro with the engine of patch
+The engine's check compared 1.6 million draws of kept units with their draw records in this frame and found none
+different. Captures through the build isolate of D1, the walk and S2's cliffs are byte for byte with kept passes on and
+off on the RTX, with 2.7 and 3 kept units a run in the walk and at the cliffs. gpu_smoke passes on Vulkan under the
+Khronos validation layer with its synchronization validation and on Metal. The validation layer with its
+synchronization validation reports nothing over the walk with kept passes on. D1 on the M2 Pro with the engine of patch
 0052 is the reference byte for byte.
 
 ## Composition
