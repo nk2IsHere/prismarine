@@ -169,7 +169,6 @@ moved vertex. A pool whose vertices are all read stays as it is.
 | `PRISMARINE_RENDER_PASS_LOG` | A file that receives the last frame's GPU work, an encoder a line. |
 | `PRISMARINE_FRAME_LOG` | Set, logs what each run did for the first time. |
 | `PRISMARINE_KEPT_DRAWS` | `off` records every draw. `check` records every draw, compares each draw that would have been sent from its record with that record and logs the first difference of a pass. `log` logs the counts of kept draws every 240 runs. Kept draws are on by default. |
-| `PRISMARINE_KEPT_PASSES` | `off` sends the records of a pass whose draws are all sent again as replays and not as one kept unit. Kept passes are on by default where the engine has them. |
 
 Each variable also reads its `MCSM_` form, such as `MCSM_PULLED_STATS`, when the `PRISMARINE_` form is not set.
 

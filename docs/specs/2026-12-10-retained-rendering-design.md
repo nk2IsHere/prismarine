@@ -292,8 +292,8 @@ target as viewport and scissor and the stencil reference 0, as an inline begin d
 draws bind and the kept draws, which hold the pipelines. The command buffer that executes a unit tracks it.
 
 `PRISMARINE_VK_PASS_CHECK=1` compares, at each execution of a unit, the draw record that each draw would draw from in
-this frame with the one that the unit binds. It logs the counts. `PRISMARINE_KEPT_PASSES=off` turns kept passes off
-in the runner. Metal has no such unit, since indirect command buffers cannot set textures or samplers without argument
+this frame with the one that the unit binds. It logs the counts. Kept passes have no switch in the runner. They are on
+wherever the engine has them. Metal has no such unit, since indirect command buffers cannot set textures or samplers without argument
 buffers.
 
 ### Metal
@@ -410,6 +410,22 @@ D1, the cliffs, Fred Town, the chasm and the fair on the RTX with kept draws on 
 
 A session of 28 minutes in an S2 episode on the RTX kept its RSS within 150 MB of the same session with kept draws off at
 each 100 s of game time. 98 % of its replays drew from draw records, 56.7 million against 1.1 million records made.
+
+### Kept passes
+
+The figures are from the walk of the measurements on the RTX 4060 Ti, on the code that culls the key light's casters in
+one dispatch, with kept passes on against a switch of the runner that turned them off in the same build, back to back. The switch
+is gone since. The frames were
+held at the 120 Hz of the display either way. 58 of 59 passes a run had every draw sent again and 2 to 3 of them, with
+about 500 draws, went as kept units. In the log mode, over two pairs, a run spent 0.79 ms in replays against 0.95 ms and
+0.56 to 0.61 ms in the draws of the whole passes against 0.74 ms. The record took 2.62 and 2.79 ms at the median against
+2.85 and 2.84 ms, and the UI thread was busy 0.50 of a core against 0.52. A pass record was made about once in nine
+runs, for a list of other draws or for other buffers. The evidence is in mcsm's `data/evidence/seccb/`.
+
+The engine's check compared 1.4 million draws of kept units with their draw records in this frame and found none
+different. gpu_smoke passes on Vulkan under the Khronos validation layer with its synchronization validation and on
+Metal. The validation layer reports nothing over the walk with kept passes on. D1 on the M2 Pro with the engine of patch
+0052 is the reference byte for byte.
 
 ## Composition
 

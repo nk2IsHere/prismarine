@@ -50,8 +50,8 @@ release and are published as a release by the owner.
    places, the render pass and the framebuffer with the check `PRISMARINE_VK_PASS_CHECK`. Feature bit 4194304 on
    Vulkan.
 3. flutter_gpu G25: `PassRecords`, `replayWhole` and `prismarinePassRecordsSupported`.
-4. The runner: a pass whose waiting run is the whole list of the last run, of at least 16 records, is replayed whole,
-   with `PRISMARINE_KEPT_PASSES=off`.
+4. The runner: a pass whose waiting run is the whole list of the last run, of at least 16 records, is replayed whole.
+   A switch of the runner turns it off for the A/B and goes before the merge.
 5. gpu_smoke: a pass replayed whole in later frames with the buffers of its frame table taking turns, byte for byte
    against its draws with a pass that refuses a whole replay after a draw.
 6. Checks: gpu_smoke on Vulkan with the validation layer and on Metal, D1 on the Mac, captures of D1 and the walk byte

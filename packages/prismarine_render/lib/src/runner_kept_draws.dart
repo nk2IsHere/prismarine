@@ -26,11 +26,9 @@ const _entriesPerDraw = 6;
 /// sent again.
 final _keptTally = _keptMode == 'log';
 
-/// `PRISMARINE_KEPT_PASSES`: `off` sends the records of a pass whose every
-/// draw is sent again as replays. By default such a pass of at least
-/// [_wholeMin] records is sent as one kept unit where the engine keeps them.
-final _wholePasses =
-    envVar('KEPT_PASSES') != 'off' && gpu.prismarinePassRecordsSupported;
+/// True when a pass whose every draw is sent again, of at least [_wholeMin]
+/// records, is sent as one kept unit of the engine.
+final _wholePasses = gpu.prismarinePassRecordsSupported;
 
 /// The fewest records of a pass sent as one kept unit.
 const _wholeMin = 16;
