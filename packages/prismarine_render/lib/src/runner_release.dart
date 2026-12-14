@@ -30,6 +30,11 @@ extension RunnerRelease on FrameRunner {
       }
       gone.forEach(_warm._cooked.remove);
     }
+    // A pass that no run prepared for a while, such as the shadow pass of a
+    // light of a closed scene, lets go of its draws and rows.
+    for (final f in _pulledFrames.values) {
+      if (f.table.lastRun < _runs - 64) f.forget();
+    }
     final pipelines = _pipelines.loosen(since, keepOwners: keepOwners);
     final named = _ensured;
     var dropped = 0, bytes = 0;

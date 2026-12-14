@@ -23,14 +23,15 @@ final class _Slot {
 }
 
 /// A row of a block that draws share, an object row or a material row, with
-/// the block or role that it holds.
+/// the block or role that it holds. A place that is let go is taken again
+/// by the next block new to its pass.
 final class _BlockPlace {
-  // alloc-cold: a block new to the pass.
-  _BlockPlace(this.source, this.at, this.bytes);
-  final Uint8List source;
+  // alloc-cold: more blocks in a pass than before.
+  _BlockPlace();
+  Uint8List source = _emptyObject;
 
   /// The offset and size of the row in bytes.
-  final int at, bytes;
+  int at = 0, bytes = 0;
   int refs = 0;
 
   /// The place of the row in its list of the table.
@@ -57,6 +58,7 @@ final class _PassTable {
   final materialAt = KeptMap<Uint8List, _BlockPlace>.identity();
   final objectPlaces = KeptList<_BlockPlace>();
   final materialPlaces = KeptList<_BlockPlace>();
+  final freePlaces = KeptList<_BlockPlace>();
   final freeObjects = KeptList<int>();
   final space = RowSpace();
   int objectRows = 0;
@@ -66,8 +68,8 @@ final class _PassTable {
   final roleObjects = KeptList<_BlockPlace>();
   final roleMaterials = KeptList<_BlockPlace>();
 
-  /// The count of walks and of prepares.
-  int walk = 0, prepares = 0;
+  /// The counts of walks and of prepares with the run of the last prepare.
+  int walk = 0, prepares = 0, lastRun = 0;
 
   /// The pass as last walked with its draws and the count of cooked scenes
   /// let go then.
@@ -89,11 +91,29 @@ final class _PassTable {
 
   /// Lets go of every place. The next prepare walks every draw again.
   void reset() {
-    slots.clear();
+    // The slots stay for the next walk, the first slot taken first.
     freeSlots.clear();
+    for (var i = slots.length - 1; i >= 0; i--) {
+      slots[i]
+        ..draw = null
+        ..form = null
+        ..object = null
+        ..base = null
+        ..main = null
+        ..layerBytes = 0
+        ..role = null
+        ..roleBytes = null;
+      freeSlots.add(i);
+    }
     slotOf.clear();
     objectAt.clear();
     materialAt.clear();
+    for (var i = 0; i < objectPlaces.length; i++) {
+      _givePlace(objectPlaces[i]);
+    }
+    for (var i = 0; i < materialPlaces.length; i++) {
+      _givePlace(materialPlaces[i]);
+    }
     objectPlaces.clear();
     materialPlaces.clear();
     freeObjects.clear();
@@ -168,8 +188,7 @@ final class _PassTable {
       final row = freeObjects.isNotEmpty
           ? freeObjects.removeLast()
           : objectRows++;
-      // alloc: an object block new to the pass
-      p = objectAt[source] = _BlockPlace(source, row * stride, stride)
+      p = objectAt[source] = _place(source, row * stride, stride)
         ..index = objectPlaces.length;
       objectPlaces.add(p);
       objects.ensure(p.at + stride);
@@ -196,8 +215,7 @@ final class _PassTable {
     var p = materialAt[source];
     if (p == null) {
       final size = _rowSize(bytes.length);
-      // alloc: a material block new to the pass
-      p = materialAt[source] = _BlockPlace(source, space.take(size), size)
+      p = materialAt[source] = _place(source, space.take(size), size)
         ..index = materialPlaces.length;
       materialPlaces.add(p);
       materials.ensure(space.length);
@@ -216,12 +234,26 @@ final class _PassTable {
     materialRanges.add(p.at, p.at + p.bytes);
   }
 
+  /// Returns a place for [source] at byte [at] of [bytes], one let go before
+  /// where there is one.
+  _BlockPlace _place(Uint8List source, int at, int bytes) =>
+      (freePlaces.isNotEmpty
+            ? freePlaces.removeLast()
+            // alloc: more blocks in a pass than before
+            : _BlockPlace())
+        ..source = source
+        ..at = at
+        ..bytes = bytes
+        ..refs = 0
+        ..written = null;
+
   /// Lets go of a reference to the object row [p].
   void dropObject(_BlockPlace p) {
     if (--p.refs > 0) return;
     objectAt.remove(p.source);
     _removePlace(objectPlaces, p);
     freeObjects.add(p.at ~/ p.bytes);
+    _givePlace(p);
   }
 
   /// Lets go of a reference to the material row [p].
@@ -230,6 +262,14 @@ final class _PassTable {
     materialAt.remove(p.source);
     _removePlace(materialPlaces, p);
     space.give(p.at, p.bytes);
+    _givePlace(p);
+  }
+
+  void _givePlace(_BlockPlace p) {
+    p
+      ..source = _emptyObject
+      ..written = null;
+    freePlaces.add(p);
   }
 
   static void _removePlace(List<_BlockPlace> list, _BlockPlace p) {

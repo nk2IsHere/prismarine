@@ -61,6 +61,22 @@ class _PulledFrame {
 
   var words = Uint32List(0);
   var wordBytes = Uint8List(0);
+
+  /// Lets go of the draws and rows of the pass. Its next prepare walks every
+  /// draw anew.
+  void forget() {
+    table.reset();
+    rest.clear();
+    restAfter.clear();
+    why.clear();
+    buckets.clear();
+    tableKeys.clear();
+    bucketPool.clear();
+    ranges.clear();
+    lastForm = null;
+    lastRun = null;
+    cameraSource = null;
+  }
 }
 
 /// Counts the cooked scenes let go. A draw makes its pulled form again only
@@ -531,7 +547,9 @@ extension _RunnerPulled on FrameRunner {
 
     // alloc: a pulled pass's first run
     final f = _pulledFrames[pass] ??= _PulledFrame();
-    final t = f.table..begin();
+    final t = f.table
+      ..begin()
+      ..lastRun = _runs;
     // A form made again after its cooked scene was let go, or a material
     // role that no longer fits its row, gives every draw its places again.
     if (t.freed != _pulledScenesFreed || !t.rolesFit(_frameBlocks)) {
