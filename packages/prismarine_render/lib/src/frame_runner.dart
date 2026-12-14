@@ -571,6 +571,7 @@ class FrameRunner {
     UniformRing host, {
     bool store = true,
   }) {
+    if (_keptTally) _kept.passAt = _kept.clock.elapsedTicks;
     // alloc: PRISMARINE_RENDER_PASS_LOG runs only
     _passLog?.add('render ${r.name} ${r.allDraws.length}');
     _uses?.passName = r.name;
@@ -588,6 +589,7 @@ class FrameRunner {
     final pass = cb.createRenderPass(_renderTarget(p, r, store));
     _warm.shape = p.shape;
     final state = _passState..reset();
+    if (_keptTally) _keptTallyDraws();
     final kept = _keptBegin(pass, p, prepared, r.name);
     _renderDraws(pass, r, d, prepared, host, state, kept);
     if (kept != null) _keptEnd(pass, kept, host);

@@ -22,6 +22,10 @@ final _tableMax = gpu.prismarineFrameTableVersionsSupported ? 4096 : 512;
 /// The passes of a draw whose records it keeps.
 const _entriesPerDraw = 6;
 
+/// True when the log of kept draws counts the passes whose every draw was
+/// sent again.
+final _keptTally = _keptMode == 'log';
+
 /// The runs between two log lines of the modes `check` and `log`.
 const _logRuns = 240;
 
@@ -122,6 +126,20 @@ final class _KeptState {
   /// The moves of each part of the stamp: targets, reused table places, block
   /// store, role places, cooked scenes let go and cooked scenes closed.
   final moves = Int32List(6);
+
+  /// For the log, the render passes that kept records, those whose every
+  /// draw was sent again and the draws sent again in those.
+  int passes = 0, passesWhole = 0, sentWhole = 0;
+
+  /// For the log, the ticks of the passes and of their draws, of all passes
+  /// and of the whole ones.
+  int passTicks = 0, passWholeTicks = 0, drawTicks = 0, drawWholeTicks = 0;
+
+  /// The ticks at the start of the pass being recorded and of its draws.
+  int passAt = 0, drawsAt = 0;
+
+  /// The first three [counts] at the start of the draws of the pass.
+  final countsAt = Int32List(3);
 }
 
 /// The records of a render pass: the list of the last run, which draws are
@@ -222,8 +240,23 @@ extension _RunnerKeptDraws on FrameRunner {
       'kind ${_kept.unsteadyWhy.join(' ')}; the table holds '
       '${_kept.tablePlaced} plan buffers, unplaced '
       '${_kept.tablePlanBuffers.entries.where((e) => e.value < 0).map((e) => e.key).take(12).join(' ')}; '
-      'GPU objects made: ${gpu.GpuMemory.takeMade()}',
+      'GPU objects made: ${gpu.GpuMemory.takeMade()}; passes a run: '
+      '${(_kept.passes / _logRuns).toStringAsFixed(1)}, every draw sent '
+      'again in ${(_kept.passesWhole / _logRuns).toStringAsFixed(1)} with '
+      '${(_kept.sentWhole / _logRuns).toStringAsFixed(0)} draws; '
+      '${_keptMs(_kept.passTicks)} ms in passes, '
+      '${_keptMs(_kept.passWholeTicks)} ms in whole ones, '
+      '${_keptMs(_kept.drawTicks)} ms in their draws, '
+      '${_keptMs(_kept.drawWholeTicks)} ms in those of whole ones',
     );
+    _kept
+      ..passes = 0
+      ..passesWhole = 0
+      ..sentWhole = 0
+      ..passTicks = 0
+      ..passWholeTicks = 0
+      ..drawTicks = 0
+      ..drawWholeTicks = 0;
     _kept.unsteadyWhy.fillRange(0, _kept.unsteadyWhy.length, 0);
     _kept
       ..sent = 0
@@ -241,6 +274,34 @@ extension _RunnerKeptDraws on FrameRunner {
       ..recordTicks = 0
       ..placeTicks = 0
       ..moves.fillRange(0, 6, 0);
+  }
+
+  /// Notes the start of the draws of a render pass for the log.
+  void _keptTallyDraws() {
+    final c = _kept.counts;
+    _kept
+      ..drawsAt = _kept.clock.elapsedTicks
+      ..countsAt[0] = c[0]
+      ..countsAt[1] = c[1]
+      ..countsAt[2] = c[2];
+  }
+
+  /// Counts a render pass with kept records for the log. A pass is whole
+  /// when every draw that it sent was sent again.
+  void _keptTallyPass() {
+    final now = _kept.clock.elapsedTicks;
+    final c = _kept.counts, at = _kept.countsAt;
+    _kept
+      ..passes += 1
+      ..passTicks += now - _kept.passAt
+      ..drawTicks += now - _kept.drawsAt;
+    if (c[0] > at[0] && c[1] == at[1] && c[2] == at[2]) {
+      _kept
+        ..passesWhole += 1
+        ..sentWhole += c[0] - at[0]
+        ..passWholeTicks += now - _kept.passAt
+        ..drawWholeTicks += now - _kept.drawsAt;
+    }
   }
 
   /// Returns the frame stamp, raised whenever a draw that is the same object
@@ -457,6 +518,7 @@ extension _RunnerKeptDraws on FrameRunner {
     _kept.recording = null;
     pass.stopRecording();
     k.on = false;
+    if (_keptTally) _keptTallyPass();
     final made = k.next;
     k
       ..next = k.kept
