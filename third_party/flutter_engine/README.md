@@ -403,7 +403,7 @@ first release with the patch.
   present draws the backing store with the SPIR-V of `mcsm_vulkan_present.vert` and `.frag`: extended sRGB decoded to
   linear, scaled by paper white over 80 nits and, for HDR10, converted to BT.2020 under the PQ curve. The peak goes to
   the display as HDR metadata. The compositor asks for a backing store every frame and the device keeps released ones
-  for reuse. A display without an HDR colour space stays SDR. With HDR off the copy path of patch 0015 stays.
+  for reuse, until patch 0053 lets the engine keep them. A display without an HDR colour space stays SDR. With HDR off the copy path of patch 0015 stays.
 - `0034-linux-hdr-wayland-subsurface.patch` adds `fl_view_set_prismarine_hdr(view, hdr, paper white nits, peak nits)`.
   On Wayland a desynchronized subsurface of the toplevel's surface, with an empty input region, takes the swapchain
   of 0033 with an HDR colour space where the compositor offers one through its colour management. The view under it
@@ -573,6 +573,25 @@ first release with the patch.
   index by address before, for each of about 85 passes a frame. In a heavy scene on the RTX 4060 Ti under
   Linux that was about 8 % of the UI thread. The table lives on the UI thread, which records every pass. The export
   `RenderPass_PrismarineSetFrameTable` stays and makes a table for its pass alone.
+- `0053-vulkan-kept-backing-stores.patch` lets the engine keep the Vulkan backing stores of the Linux and Windows
+  embedders across frames. Since 0033 and 0034 the engine asked for a backing store every frame and wrapped it in a new
+  render target. Each frame then made the root layer's MSAA colour and depth-stencil textures, a view of the
+  embedder's image, a framebuffer and a render pass on the raster thread. At 3840 x 2160 and 4x MSAA the two textures
+  are dedicated allocations of 133 MB each. On the RTX 4060 Ti under Linux the raster thread spent about 180 µs in
+  each `vkAllocateMemory`, twice a frame. A new optional compositor callback,
+  `prismarine_reuse_backing_store_callback`, receives a kept backing store before the engine renders a frame into it.
+  The engine collects a refused one after the frame is presented and renders the frame into a new backing store. The
+  Linux and Windows embedders refuse a backing store whose format is not the device's backing format, which a switch
+  of HDR changes. `McsmVulkanDevice` keeps no released images. It destroys a backing store when the engine collects
+  it, after a change of size, format or root sample count. In a game's free walk on the RTX the raster thread's time
+  a frame fell from about 0.8 to 0.26 ms. An app that renders no frames for a while holds the two textures, as the
+  stock engine does.
+- `0054-snapshot-scratch-textures.patch` lets a picture snapshot, such as `Picture.toImage` or `Scene.toImage`,
+  render into the MSAA colour and depth-stencil textures of the snapshot before it where size and format fit. Neither
+  texture leaves the snapshot, which returns its resolve texture. An app that takes a snapshot every frame made both
+  every frame on the raster thread, and on the RTX each was a dedicated allocation of about 140 µs at 640 x 360. The
+  textures are released after four frames without a snapshot. The resolve texture with its mipmaps stays new for each
+  snapshot. A backend that resolves MSAA implicitly keeps nothing.
 
 ## Checks of the current release
 

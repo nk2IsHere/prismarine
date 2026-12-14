@@ -1,0 +1,414 @@
+From 92d91cfe2f85797b8af54f0017a7c892ab6b42a8 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Mon, 14 Dec 2026 04:26:48 +0100
+Subject: [PATCH] embedder, linux, windows (prismarine): the Vulkan backing
+ stores are kept across frames
+
+The Linux and Windows compositors set avoid_backing_store_cache for Vulkan
+since their HDR patches, so a change of the backing format reached the next
+frame. The engine then asked for a backing store every frame and wrapped it
+in a new Impeller render target. Each frame made the root layer's MSAA
+colour and depth-stencil textures, a view of the embedder's image, a
+framebuffer and a render pass on the raster thread, and the resource
+manager freed the textures of the frame before. At 3840 x 2160 and 4x MSAA
+the two textures are dedicated allocations of 133 MB each. On the RTX 4060
+Ti under Linux the raster thread spent about 190 us in each of these
+vkAllocateMemory calls, twice a frame.
+
+The engine keeps the render targets of its backing stores again, as the
+stock engine does. A new optional compositor callback,
+prismarine_reuse_backing_store_callback, receives a kept backing store
+before the engine renders a frame into it. The engine collects a refused
+one after the frame is presented and the frame renders into a new backing
+store. The Linux and Windows engines refuse a Vulkan backing store whose
+format is not the device's backing format, which a switch of HDR changes.
+A steady frame now makes no image, memory, view, framebuffer or render
+pass for the root layer.
+
+McsmVulkanDevice no longer keeps released images for reuse. The engine
+releases a backing store only when its size or format no longer fits or the
+root sample count changes, and the device destroys it then.
+---
+ .../platform/common/mcsm_vulkan_device.cc     | 87 ++++---------------
+ .../platform/common/mcsm_vulkan_device.h      | 12 +--
+ .../shell/platform/embedder/embedder.cc       | 12 ++-
+ .../shell/platform/embedder/embedder.h        | 14 +++
+ .../embedder_external_view_embedder.cc        |  3 +-
+ .../embedder_external_view_embedder.h         |  8 ++
+ .../embedder/embedder_render_target_cache.cc  |  6 +-
+ .../embedder/embedder_render_target_cache.h   |  8 +-
+ .../flutter/shell/platform/linux/fl_engine.cc | 16 +++-
+ .../windows/flutter_windows_engine.cc         | 12 ++-
+ 10 files changed, 89 insertions(+), 89 deletions(-)
+
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
+index 079774cc3e9..6141c6eadeb 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.cc
+@@ -687,11 +687,6 @@ McsmVulkanDevice::~McsmVulkanDevice() {
+       std::scoped_lock lock(queue_mutex_);
+       procs_->DeviceWaitIdle(device_);
+     }
+-    for (Image* image : free_images_) {
+-      procs_->DestroyImage(device_, image->image, nullptr);
+-      procs_->FreeMemory(device_, image->memory, nullptr);
+-      delete image;
+-    }
+     if (readback_map_ != nullptr) {
+       procs_->UnmapMemory(device_, readback_memory_);
+     }
+@@ -820,31 +815,14 @@ bool McsmVulkanDevice::CreateBackingStore(
+     FlutterBackingStore* out) {
+   const auto width = static_cast<uint32_t>(config.size.width);
+   const auto height = static_cast<uint32_t>(config.size.height);
+-  const VkFormat format = backing_format_;
+-  Image* image = nullptr;
+-  {
+-    std::scoped_lock lock(free_mutex_);
+-    for (auto it = free_images_.begin(); it != free_images_.end(); ++it) {
+-      if ((*it)->width == width && (*it)->height == height &&
+-          (*it)->format == format) {
+-        image = *it;
+-        free_images_.erase(it);
+-        break;
+-      }
+-    }
+-  }
+-  if (image != nullptr) {
+-    image->refs = 2;
+-  } else {
+-    image = new Image();
+-    image->device = this;
+-    image->width = width;
+-    image->height = height;
+-    image->format = format;
+-    if (!MakeImage(image)) {
+-      delete image;
+-      return false;
+-    }
++  auto* image = new Image();
++  image->device = this;
++  image->width = width;
++  image->height = height;
++  image->format = backing_format_;
++  if (!MakeImage(image)) {
++    delete image;
++    return false;
+   }
+   out->struct_size = sizeof(FlutterBackingStore);
+   out->type = kFlutterBackingStoreTypeVulkan;
+@@ -908,52 +886,23 @@ void McsmVulkanDevice::CollectBackingStore(const FlutterBackingStore* store) {
+   image->device->ReleaseImage(image);
+ }
+ 
+-void McsmVulkanDevice::ReleaseImage(Image* image) {
+-  if (image->refs.fetch_sub(1) != 1) {
+-    return;
+-  }
+-  // A free image that no frame took in the next eight releases has a size
+-  // that no view draws at any more, such as the size of a view before its
+-  // resize. It goes, and the free list holds the sizes in use.
+-  constexpr uint64_t kUnusedReleases = 8;
+-  std::vector<Image*> stale;
+-  {
+-    // The queue orders the next frame's use of a kept image after this
+-    // one's.
+-    std::scoped_lock lock(free_mutex_);
+-    const uint64_t now = ++released_;
+-    for (auto it = free_images_.begin(); it != free_images_.end();) {
+-      if (now - (*it)->freed_at > kUnusedReleases) {
+-        stale.push_back(*it);
+-        it = free_images_.erase(it);
+-      } else {
+-        ++it;
+-      }
+-    }
+-    if (image->format == backing_format_ && free_images_.size() < 4) {
+-      image->freed_at = now;
+-      free_images_.push_back(image);
+-      image = nullptr;
+-    }
+-  }
+-  for (Image* s : stale) {
+-    DestroyImage(s);
++bool McsmVulkanDevice::ReusesBackingStore(
++    const FlutterBackingStore* store) const {
++  if (store == nullptr || store->type != kFlutterBackingStoreTypeVulkan) {
++    return true;
+   }
+-  if (image != nullptr) {
++  const auto* image = static_cast<const Image*>(store->vulkan.user_data);
++  return image->format == backing_format_;
++}
++
++void McsmVulkanDevice::ReleaseImage(Image* image) {
++  if (image->refs.fetch_sub(1) == 1) {
+     DestroyImage(image);
+   }
+ }
+ 
+ void McsmVulkanDevice::SetBackingFormat(VkFormat format) {
+   backing_format_ = format;
+-  std::vector<Image*> stale;
+-  {
+-    std::scoped_lock lock(free_mutex_);
+-    stale.swap(free_images_);
+-  }
+-  for (Image* image : stale) {
+-    DestroyImage(image);
+-  }
+ }
+ 
+ void McsmVulkanDevice::DestroyImage(Image* image) {
+diff --git a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
+index 7f199d68489..5eb406a2646 100644
+--- a/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
++++ b/engine/src/flutter/shell/platform/common/mcsm_vulkan_device.h
+@@ -51,8 +51,6 @@ class McsmVulkanDevice {
+     uint32_t height = 0;
+     VkFormat format = VK_FORMAT_B8G8R8A8_UNORM;
+     std::atomic<int> refs{2};
+-    // The count of released images when this one went into the free list.
+-    uint64_t freed_at = 0;
+   };
+ 
+   // Null with [error] set when there is no usable Vulkan (no loader, no
+@@ -76,6 +74,9 @@ class McsmVulkanDevice {
+   // The compositor's collect (the engine's destruction callback is the
+   // other release).
+   static void CollectBackingStore(const FlutterBackingStore* store);
++  // prismarine: whether the engine may render another frame into [store], a
++  // backing store that it kept. False after a change of the backing format.
++  bool ReusesBackingStore(const FlutterBackingStore* store) const;
+ 
+   // Copies [image] (in VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, as the
+   // engine leaves a rendered backing store) into [out] with [row_bytes] per
+@@ -83,8 +84,7 @@ class McsmVulkanDevice {
+   bool ReadImage(Image* image, uint8_t* out, size_t row_bytes);
+ 
+   // prismarine: the format of the backing stores made from now on,
+-  // B8G8R8A8_UNORM by default and R16G16B16A16_SFLOAT for HDR. A released
+-  // backing store of the current format and size is kept for the next one.
++  // B8G8R8A8_UNORM by default and R16G16B16A16_SFLOAT for HDR.
+   void SetBackingFormat(VkFormat format);
+   VkFormat backing_format() const { return backing_format_; }
+   // Whether the instance has VK_EXT_swapchain_colorspace and the device
+@@ -146,10 +146,6 @@ class McsmVulkanDevice {
+   bool swapchain_colorspace_ = false;
+   bool hdr_metadata_ = false;
+   std::atomic<VkFormat> backing_format_{VK_FORMAT_B8G8R8A8_UNORM};
+-  std::mutex free_mutex_;
+-  std::vector<Image*> free_images_;
+-  // The images released into the free list so far.
+-  uint64_t released_ = 0;
+   std::array<uint8_t, 16> device_uuid_ = {};
+   VkPhysicalDeviceProperties properties_ = {};
+   VkPhysicalDeviceMemoryProperties memory_properties_ = {};
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder.cc b/engine/src/flutter/shell/platform/embedder/embedder.cc
+index 2102641c97d..d8abe56263d 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder.cc
++++ b/engine/src/flutter/shell/platform/embedder/embedder.cc
+@@ -1829,9 +1829,19 @@ InferExternalViewEmbedderFromArgs(const FlutterCompositor* compositor,
+     };
+   }
+ 
+-  return std::make_unique<flutter::EmbedderExternalViewEmbedder>(
++  auto embedder = std::make_unique<flutter::EmbedderExternalViewEmbedder>(
+       avoid_backing_store_cache, create_render_target_callback,
+       present_callback);
++  // prismarine: the embedder may refuse a kept backing store.
++  if (auto c_reuse_callback = SAFE_ACCESS(
++          compositor, prismarine_reuse_backing_store_callback, nullptr)) {
++    embedder->SetPrismarineReuseCallback(
++        [c_reuse_callback, user_data = compositor->user_data](
++            const FlutterBackingStore& backing_store) {
++          return c_reuse_callback(&backing_store, user_data);
++        });
++  }
++  return embedder;
+ }
+ 
+ // Translates embedder metrics to engine metrics, or returns a string on error.
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder.h b/engine/src/flutter/shell/platform/embedder/embedder.h
+index e9f3769963b..4f5504ffb34 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder.h
++++ b/engine/src/flutter/shell/platform/embedder/embedder.h
+@@ -2237,6 +2237,13 @@ typedef bool (*FlutterBackingStoreCollectCallback)(
+     const FlutterBackingStore* renderer,
+     void* user_data);
+ 
++/// prismarine: receives a backing store that the engine kept from an earlier
++/// frame of the same size. Returns false when the embedder wants a new backing
++/// store for the next frame, as after a change of its format.
++typedef bool (*FlutterPrismarineBackingStoreReuseCallback)(
++    const FlutterBackingStore* backing_store,
++    void* user_data);
++
+ typedef bool (*FlutterLayersPresentCallback)(const FlutterLayer** layers,
+                                              size_t layers_count,
+                                              void* user_data);
+@@ -2303,6 +2310,13 @@ typedef struct {
+   ///
+   /// The callback should return true if the operation was successful.
+   FlutterPresentViewCallback present_view_callback;
++  /// prismarine: optional. The engine calls it on the raster thread before it
++  /// renders a frame into a kept backing store. A backing store that it
++  /// refuses is collected after the frame is presented and the frame renders
++  /// into a new one. Without it the engine reuses every kept backing store of
++  /// the frame's size. It has no effect with `avoid_backing_store_cache`.
++  FlutterPrismarineBackingStoreReuseCallback
++      prismarine_reuse_backing_store_callback;
+ } FlutterCompositor;
+ 
+ typedef struct {
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder_external_view_embedder.cc b/engine/src/flutter/shell/platform/embedder/embedder_external_view_embedder.cc
+index f8e06242ba6..6b7d7ead473 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder_external_view_embedder.cc
++++ b/engine/src/flutter/shell/platform/embedder/embedder_external_view_embedder.cc
+@@ -563,7 +563,8 @@ void EmbedderExternalViewEmbedder::SubmitFlutterView(
+     if (!avoid_backing_store_cache_) {
+       std::unique_ptr<EmbedderRenderTarget> target =
+           render_target_cache.GetRenderTarget(
+-              EmbedderExternalView::RenderTargetDescriptor(frame_size));
++              EmbedderExternalView::RenderTargetDescriptor(frame_size),
++              reuse_callback_);
+       if (target != nullptr) {
+         return target;
+       }
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder_external_view_embedder.h b/engine/src/flutter/shell/platform/embedder/embedder_external_view_embedder.h
+index 91953a1f7c6..588e39fdc55 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder_external_view_embedder.h
++++ b/engine/src/flutter/shell/platform/embedder/embedder_external_view_embedder.h
+@@ -80,6 +80,13 @@ class EmbedderExternalViewEmbedder final : public ExternalViewEmbedder {
+   void SetSurfaceTransformationCallback(
+       SurfaceTransformationCallback surface_transformation_callback);
+ 
++  /// prismarine: lets the embedder refuse a kept render target before a frame
++  /// renders into it.
++  void SetPrismarineReuseCallback(
++      EmbedderRenderTargetCache::ReuseCallback reuse) {
++    reuse_callback_ = std::move(reuse);
++  }
++
+  private:
+   // |ExternalViewEmbedder|
+   void CancelFrame() override;
+@@ -115,6 +122,7 @@ class EmbedderExternalViewEmbedder final : public ExternalViewEmbedder {
+   const bool avoid_backing_store_cache_;
+   const CreateRenderTargetCallback create_render_target_callback_;
+   const PresentCallback present_callback_;
++  EmbedderRenderTargetCache::ReuseCallback reuse_callback_;
+   SurfaceTransformationCallback surface_transformation_callback_;
+   DlISize pending_frame_size_;
+   double pending_device_pixel_ratio_ = 1.0;
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.cc b/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.cc
+index 68d192ab015..db7cd662c77 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.cc
++++ b/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.cc
+@@ -16,7 +16,8 @@ EmbedderRenderTargetCache::~EmbedderRenderTargetCache() = default;
+ 
+ std::unique_ptr<EmbedderRenderTarget>
+ EmbedderRenderTargetCache::GetRenderTarget(
+-    const EmbedderExternalView::RenderTargetDescriptor& descriptor) {
++    const EmbedderExternalView::RenderTargetDescriptor& descriptor,
++    const ReuseCallback& reuse) {
+   auto compatible_target = cached_render_targets_.find(descriptor);
+   if (compatible_target == cached_render_targets_.end()) {
+     return nullptr;
+@@ -30,6 +31,9 @@ EmbedderRenderTargetCache::GetRenderTarget(
+     return nullptr;
+   }
+ #endif
++  if (reuse && !reuse(*compatible_target->second->GetBackingStore())) {
++    return nullptr;
++  }
+   auto target = std::move(compatible_target->second);
+   cached_render_targets_.erase(compatible_target);
+   return target;
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.h b/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.h
+index 04dd9de7278..44952bfb688 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.h
++++ b/engine/src/flutter/shell/platform/embedder/embedder_render_target_cache.h
+@@ -5,6 +5,7 @@
+ #ifndef FLUTTER_SHELL_PLATFORM_EMBEDDER_EMBEDDER_RENDER_TARGET_CACHE_H_
+ #define FLUTTER_SHELL_PLATFORM_EMBEDDER_EMBEDDER_RENDER_TARGET_CACHE_H_
+ 
++#include <functional>
+ #include <set>
+ #include <stack>
+ #include <tuple>
+@@ -29,8 +30,13 @@ class EmbedderRenderTargetCache {
+ 
+   ~EmbedderRenderTargetCache();
+ 
++  /// prismarine: [reuse], when set, may refuse a kept target. A refused
++  /// target stays in the cache until the next ClearAllRenderTargetsInCache.
++  using ReuseCallback = std::function<bool(const FlutterBackingStore&)>;
++
+   std::unique_ptr<EmbedderRenderTarget> GetRenderTarget(
+-      const EmbedderExternalView::RenderTargetDescriptor& descriptor);
++      const EmbedderExternalView::RenderTargetDescriptor& descriptor,
++      const ReuseCallback& reuse = nullptr);
+ 
+   std::set<std::unique_ptr<EmbedderRenderTarget>>
+   ClearAllRenderTargetsInCache();
+diff --git a/engine/src/flutter/shell/platform/linux/fl_engine.cc b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+index 2b23f87737c..c346e1d7928 100644
+--- a/engine/src/flutter/shell/platform/linux/fl_engine.cc
++++ b/engine/src/flutter/shell/platform/linux/fl_engine.cc
+@@ -416,6 +416,16 @@ static bool compositor_collect_backing_store_callback(
+   }
+ }
+ 
++// prismarine: the engine renders into a kept Vulkan backing store only while
++// it has the device's backing format.
++static bool compositor_reuse_backing_store_callback(
++    const FlutterBackingStore* backing_store,
++    void* user_data) {
++  FlEngine* self = static_cast<FlEngine*>(user_data);
++  return self->renderer_type != kVulkan ||
++         self->vulkan_device->ReusesBackingStore(backing_store);
++}
++
+ // Called when embedder should composite contents of each layer onto the screen.
+ static bool compositor_present_view_callback(
+     const FlutterPresentViewInfo* info) {
+@@ -1017,10 +1027,8 @@ gboolean fl_engine_start(FlEngine* self, GError** error) {
+   compositor.collect_backing_store_callback =
+       compositor_collect_backing_store_callback;
+   compositor.present_view_callback = compositor_present_view_callback;
+-  // prismarine: a backing store is asked for every frame, so a change of the
+-  // backing format (HDR) reaches the next frame. The Vulkan device keeps
+-  // released backing stores for reuse.
+-  compositor.avoid_backing_store_cache = self->renderer_type == kVulkan;
++  compositor.prismarine_reuse_backing_store_callback =
++      compositor_reuse_backing_store_callback;
+   args.compositor = &compositor;
+ 
+   if (self->embedder_api.RunsAOTCompiledDartCode()) {
+diff --git a/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc b/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc
+index 174b84eba49..682c09c93b4 100644
+--- a/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc
++++ b/engine/src/flutter/shell/platform/windows/flutter_windows_engine.cc
+@@ -541,10 +541,14 @@ bool FlutterWindowsEngine::Run(std::string_view entrypoint) {
+ 
+     return host->Present(info);
+   };
+-  // prismarine: a backing store is asked for every frame, so a change of
+-  // the backing format (HDR) reaches the next frame. The Vulkan device keeps
+-  // released backing stores for reuse.
+-  compositor.avoid_backing_store_cache = vulkan_device_ != nullptr;
++  // prismarine: the engine renders into a kept Vulkan backing store only
++  // while it has the device's backing format.
++  compositor.prismarine_reuse_backing_store_callback =
++      [](const FlutterBackingStore* backing_store, void* user_data) -> bool {
++    McsmVulkanDevice* device =
++        static_cast<FlutterWindowsEngine*>(user_data)->vulkan_device();
++    return device == nullptr || device->ReusesBackingStore(backing_store);
++  };
+   args.compositor = &compositor;
+ 
+   if (aot_data_) {
+-- 
+2.54.0 (Apple Git-157)
+

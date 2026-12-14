@@ -1,0 +1,196 @@
+From 29f0427c28db68de25771b6add344654614e1f43 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Mon, 14 Dec 2026 04:38:17 +0100
+Subject: [PATCH] impeller (prismarine): a picture snapshot reuses the
+ multisample textures of the one before
+
+DisplayListToTexture made a 4x MSAA colour texture for each snapshot and
+Canvas a 4x depth-stencil texture for its root pass. Neither leaves the
+snapshot, which returns only its resolve texture. An app that takes a
+snapshot every frame, such as a game that keeps the frames it showed for a
+replay, made both every frame on the raster thread. On the RTX 4060 Ti
+under Linux the driver gives each of them a dedicated allocation. At
+640 x 360 these took about 140 us each, two a frame.
+
+ContentContext keeps the MSAA colour and depth-stencil textures of the last
+snapshot. A snapshot of the same size and format renders into them again,
+with the depth-stencil configuration that Canvas gives a root pass. The
+resolve texture stays new for each snapshot. RenderToTarget counts the
+frames and the textures are released after four frames without a
+snapshot. A backend that resolves MSAA implicitly keeps nothing, since
+its multisample texture is the snapshot.
+---
+ .../impeller/display_list/dl_dispatcher.cc    | 43 +++++++++++++++++--
+ .../entity/contents/content_context.cc        | 22 ++++++++++
+ .../entity/contents/content_context.h         | 22 ++++++++++
+ 3 files changed, 84 insertions(+), 3 deletions(-)
+
+diff --git a/engine/src/flutter/impeller/display_list/dl_dispatcher.cc b/engine/src/flutter/impeller/display_list/dl_dispatcher.cc
+index f6501c050c7..afcd0af6cd0 100644
+--- a/engine/src/flutter/impeller/display_list/dl_dispatcher.cc
++++ b/engine/src/flutter/impeller/display_list/dl_dispatcher.cc
+@@ -1225,6 +1225,14 @@ FirstPassDispatcher::TakeBackdropData() {
+   return std::make_pair(temp, backdrop_count_);
+ }
+ 
++// prismarine: the depth-stencil configuration that Canvas gives a root pass
++// without one.
++static constexpr RenderTarget::AttachmentConfig kSnapshotStencilConfig = {
++    .storage_mode = StorageMode::kDeviceTransient,
++    .load_action = LoadAction::kDontCare,
++    .store_action = StoreAction::kDontCare,
++};
++
+ std::shared_ptr<Texture> DisplayListToTexture(
+     const sk_sp<flutter::DisplayList>& display_list,
+     ISize size,
+@@ -1242,8 +1250,24 @@ std::shared_ptr<Texture> DisplayListToTexture(
+       impeller::RenderTargetAllocator(
+           context.GetContext()->GetResourceAllocator());
+   impeller::RenderTarget target;
+-  if (context.GetContext()->GetCapabilities()->SupportsOffscreenMSAA() &&
+-      PixelFormatSupportsMSAA(target_pixel_format)) {
++  const auto& caps = context.GetContext()->GetCapabilities();
++  const bool msaa = caps->SupportsOffscreenMSAA() &&
++                    PixelFormatSupportsMSAA(target_pixel_format);
++  // prismarine: the snapshot renders into the multisample colour and
++  // depth-stencil textures of the snapshot before it where they fit.
++  const bool keeps_scratch = msaa && !caps->SupportsImplicitResolvingMSAA();
++  ContentContext::PrismarineSnapshotScratch scratch;
++  if (keeps_scratch) {
++    scratch = context.GetContentContext().TakePrismarineSnapshotScratch();
++    const PixelFormat format =
++        target_pixel_format.value_or(caps->GetDefaultColorFormat());
++    if (!scratch.color_msaa || !scratch.depth_stencil ||
++        scratch.color_msaa->GetSize() != size ||
++        scratch.color_msaa->GetTextureDescriptor().format != format) {
++      scratch = {};
++    }
++  }
++  if (msaa) {
+     target = render_target_allocator.CreateOffscreenMSAA(
+         *context.GetContext(),  // context
+         size,                   // size
+@@ -1252,11 +1276,17 @@ std::shared_ptr<Texture> DisplayListToTexture(
+         impeller::RenderTarget::
+             kDefaultColorAttachmentConfigMSAA,  // color_attachment_config
+         std::nullopt,                           // stencil_attachment_config
+-        nullptr,                                // existing_color_msaa_texture
++        scratch.color_msaa,  // existing_color_msaa_texture
+         nullptr,             // existing_color_resolve_texture
+         nullptr,             // existing_depth_stencil_texture
+         target_pixel_format  // target_format
+     );
++    if (keeps_scratch && target.IsValid()) {
++      target.SetupDepthStencilAttachments(
++          *context.GetContext(), *context.GetContext()->GetResourceAllocator(),
++          size, /*msaa=*/true, "Picture Snapshot", kSnapshotStencilConfig,
++          scratch.depth_stencil);
++    }
+   } else {
+     target = render_target_allocator.CreateOffscreen(
+         *context.GetContext(),  // context
+@@ -1303,6 +1333,12 @@ std::shared_ptr<Texture> DisplayListToTexture(
+   display_list->Dispatch(impeller_dispatcher, cull_rect);
+   impeller_dispatcher.FinishRecording();
+ 
++  if (keeps_scratch && target.GetDepthAttachment().has_value()) {
++    context.GetContentContext().PutPrismarineSnapshotScratch({
++        .color_msaa = target.GetColorAttachment(0).texture,
++        .depth_stencil = target.GetDepthAttachment()->texture,
++    });
++  }
+   return target.GetRenderTargetTexture();
+ }
+ 
+@@ -1312,6 +1348,7 @@ bool RenderToTarget(ContentContext& context,
+                     Rect cull_rect,
+                     bool reset_host_buffer,
+                     bool is_onscreen) {
++  context.AgePrismarineSnapshotScratch();
+   FirstPassDispatcher collector(context, impeller::Matrix(), cull_rect);
+   display_list->Dispatch(collector, cull_rect);
+ 
+diff --git a/engine/src/flutter/impeller/entity/contents/content_context.cc b/engine/src/flutter/impeller/entity/contents/content_context.cc
+index f16ddc2e1f3..fd4c9594d44 100644
+--- a/engine/src/flutter/impeller/entity/contents/content_context.cc
++++ b/engine/src/flutter/impeller/entity/contents/content_context.cc
+@@ -881,6 +881,28 @@ ContentContext::ContentContext(
+ 
+ ContentContext::~ContentContext() = default;
+ 
++ContentContext::PrismarineSnapshotScratch
++ContentContext::TakePrismarineSnapshotScratch() const {
++  std::scoped_lock lock(prismarine_snapshot_mutex_);
++  return std::exchange(prismarine_snapshot_scratch_, {});
++}
++
++void ContentContext::PutPrismarineSnapshotScratch(
++    PrismarineSnapshotScratch scratch) const {
++  scratch.frames_unused = 0;
++  std::scoped_lock lock(prismarine_snapshot_mutex_);
++  prismarine_snapshot_scratch_ = std::move(scratch);
++}
++
++void ContentContext::AgePrismarineSnapshotScratch() const {
++  PrismarineSnapshotScratch released;
++  std::scoped_lock lock(prismarine_snapshot_mutex_);
++  if (prismarine_snapshot_scratch_.color_msaa &&
++      ++prismarine_snapshot_scratch_.frames_unused > 4) {
++    released = std::exchange(prismarine_snapshot_scratch_, {});
++  }
++}
++
+ bool ContentContext::IsValid() const {
+   return is_valid_;
+ }
+diff --git a/engine/src/flutter/impeller/entity/contents/content_context.h b/engine/src/flutter/impeller/entity/contents/content_context.h
+index fe675077c23..b557e44e02b 100644
+--- a/engine/src/flutter/impeller/entity/contents/content_context.h
++++ b/engine/src/flutter/impeller/entity/contents/content_context.h
+@@ -7,6 +7,7 @@
+ 
+ #include <initializer_list>
+ #include <memory>
++#include <mutex>
+ #include <optional>
+ #include <unordered_map>
+ #include <utility>
+@@ -262,6 +263,25 @@ class ContentContext {
+     return render_target_cache_;
+   }
+ 
++  /// prismarine: the multisample colour and depth-stencil textures of the
++  /// last picture snapshot. A snapshot of the same size and format renders
++  /// into them again.
++  struct PrismarineSnapshotScratch {
++    std::shared_ptr<Texture> color_msaa;
++    std::shared_ptr<Texture> depth_stencil;
++    int frames_unused = 0;
++  };
++
++  /// prismarine: the scratch textures of the next snapshot. The context holds
++  /// none until PutPrismarineSnapshotScratch.
++  PrismarineSnapshotScratch TakePrismarineSnapshotScratch() const;
++
++  void PutPrismarineSnapshotScratch(PrismarineSnapshotScratch scratch) const;
++
++  /// prismarine: counts a rendered frame. The scratch textures are released
++  /// after four frames without a snapshot.
++  void AgePrismarineSnapshotScratch() const;
++
+   /// RuntimeEffect pipelines must be obtained via this method to avoid
+   /// re-creating them every frame.
+   ///
+@@ -378,6 +398,8 @@ class ContentContext {
+   bool is_valid_ = false;
+   std::shared_ptr<Tessellator> tessellator_;
+   std::shared_ptr<RenderTargetAllocator> render_target_cache_;
++  mutable std::mutex prismarine_snapshot_mutex_;
++  mutable PrismarineSnapshotScratch prismarine_snapshot_scratch_;
+   std::shared_ptr<HostBuffer> data_host_buffer_;
+   std::shared_ptr<HostBuffer> indexes_host_buffer_;
+   std::shared_ptr<Texture> empty_texture_;
+-- 
+2.54.0 (Apple Git-157)
+
