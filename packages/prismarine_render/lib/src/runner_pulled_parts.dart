@@ -184,15 +184,19 @@ extension _RunnerPulledAdd on FrameRunner {
     f.restSlots.clear();
     f.restKeys.clear();
     final rows = plan.rows;
+    final marks = _marksPlan(plan) ? f.marks : null;
+    f.marks.walk = marks == null ? -1 : t.walk;
     var m = 0;
     for (var i = 0; i < draws.length; i++) {
       if (i == rowCount && rows != null) _markRows(f, rows, m);
+      marks?.put(i, f, m);
       if (_pulledAdd(f, draws, i, bounds, rowCount, m)) m++;
     }
     if (draws.length == rowCount && rows != null) _markRows(f, rows, m);
+    marks?.put(draws.length, f, m);
     t
       ..memberCount = m
-      ..leaveUnseen(_sharedRows)
+      ..leaveUnseen(_sharedRows, keep: marks == null ? 0 : _keptSlotWalks)
       ..walked(plan, draws);
   }
 
@@ -259,6 +263,13 @@ extension _RunnerPulledAdd on FrameRunner {
       key = f.tableKeys[c.key!] ?? c.key!;
     }
     var bucket = buckets[key];
+    // The marks hold the last bucket alone. A draw that the pass holds twice
+    // can add to an earlier one.
+    if (inOrder &&
+        bucket != null &&
+        !identical(bucket, f.ranges[f.ranges.length - 1])) {
+      f.marks.walk = -1;
+    }
     // A draw whose arrays do not fit the table of its bucket starts a bucket:
     // a run of its own in the plan's order, else the next bucket of its key.
     while (bucket != null && c.tableSize > 0 && !_tableFits(bucket, c)) {

@@ -63,6 +63,9 @@ class _PulledFrame {
   /// slots of the draws after the rows, a spare list for them and the keys
   /// of the buckets that those draws made.
   final mark = _RowsMark();
+
+  /// The state of the last walk before each draw (runner_pulled_marks.dart).
+  final marks = _WalkMarks();
   var restSlots = KeptList<_Slot>(), spareSlots = KeptList<_Slot>();
   final restKeys = KeptList<Object>();
 
@@ -86,6 +89,7 @@ class _PulledFrame {
     mark.rows = null;
     restSlots.clear();
     restKeys.clear();
+    marks.walk = -1;
   }
 }
 
@@ -580,18 +584,25 @@ extension _RunnerPulled on FrameRunner {
         ..sharedEpoch = shared.epoch;
     }
     final walk = !t.same(plan, draws);
-    // A pass whose rows hold walks only the draws after them.
+    // A pass whose rows hold walks only the draws after them. A pass with
+    // marks walks only the draws from the first that changed.
     final rest = walk && _restWalks(f, plan);
+    var walked = 0;
     if (rest) {
       _pulledWalkRest(f, plan, draws, bounds, rowCount);
+      walked = draws.length - rowCount;
     } else if (walk) {
-      _pulledWalk(f, plan, draws, bounds, rowCount);
+      walked = _pulledWalkFrom(f, plan, draws);
+      if (walked < 0) {
+        _pulledWalk(f, plan, draws, bounds, rowCount);
+        walked = draws.length;
+      }
     }
     _pulledRoles(f, !_fixedBlocks);
     final counts = _pulledCounts;
     if (walk) {
       counts[0]++;
-      counts[1] += rest ? draws.length - rowCount : draws.length;
+      counts[1] += walked;
     }
     final source = f.cameraSource;
     final camera = source == null ? null : _frameBlocks[source] ?? source;

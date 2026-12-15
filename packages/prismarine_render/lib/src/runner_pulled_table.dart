@@ -173,21 +173,25 @@ final class _PassTable {
   }
 
   /// Lets go of the slots that the walk did not find, then lists the slots
-  /// that hold a role.
-  void leaveUnseen(_SharedRows shared) {
+  /// that hold a role. With [keep] a slot stays for that many walks after
+  /// the last walk that found its draw. A draw that comes back into the pass
+  /// meanwhile takes its places again without writing its rows.
+  void leaveUnseen(_SharedRows shared, {int keep = 0}) {
     for (var i = 0; i < slots.length; i++) {
       final s = slots[i];
-      if (s.draw != null && s.seen != walk) leave(s, shared);
+      if (s.draw != null && s.seen != walk && walk - s.seen > keep) {
+        leave(s, shared);
+      }
     }
     rolesAgain();
   }
 
-  /// Lists the slots that hold a role.
+  /// Lists the slots of the last walk's draws that hold a role.
   void rolesAgain() {
     roleSlots.clear();
     for (var i = 0; i < slots.length; i++) {
       final s = slots[i];
-      if (s.draw != null && s.role != null) roleSlots.add(s);
+      if (s.draw != null && s.role != null && s.seen == walk) roleSlots.add(s);
     }
   }
 

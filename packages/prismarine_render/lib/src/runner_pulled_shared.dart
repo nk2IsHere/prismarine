@@ -86,13 +86,14 @@ final class _SharedRows {
   }
 
   /// Returns true when each material row bound by role still has room for
-  /// the bytes of its role in [frameBlocks].
+  /// the bytes of its role in [frameBlocks]. A role that the frame does not
+  /// give belongs to draws that left their passes, whose places a pass keeps
+  /// for a while. Its row keeps its size.
   bool rolesFit(Map<Uint8List, Uint8List> frameBlocks) {
     for (var k = 0; k < roleMaterials.length; k++) {
       final p = roleMaterials[k];
-      if (_rowSize((frameBlocks[p.source] ?? p.source).length) != p.bytes) {
-        return false;
-      }
+      final bytes = frameBlocks[p.source];
+      if (bytes != null && _rowSize(bytes.length) != p.bytes) return false;
     }
     return true;
   }
