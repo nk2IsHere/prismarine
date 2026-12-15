@@ -22,6 +22,16 @@ Every text that a person reads follows the [writing rules](writing.md).
 - `state.md` stays one page. A merge that changes what is live or in progress rewrites it.
 - A package that moves here gets an area page written for prismarine.
 
+## Verification
+
+- Verification has a budget. While working, run only the narrow check that covers the change or the failure: one
+  test, one case, one capture. Run the full verification the brief gives (suites, captures, benchmarks, measurement
+  rounds) once, after the last code change. A failed full pass is debugged with the narrow check and runs once more
+  at most. If the second full pass still fails, hand back with what fails and its first difference; do not loop. A
+  suspected flake gets one repeat of the failing item alone.
+- Measurement follows the same budget: two or three back-to-back pairs, stopped as soon as the direction is clear, and
+  no new rounds after a fix unless the fix is what is measured.
+
 ## Engineering
 
 - Code is generic. The repository holds no game data except the logo. Code, identifiers and package names hold no
