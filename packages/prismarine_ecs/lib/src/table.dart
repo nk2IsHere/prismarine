@@ -77,6 +77,9 @@ abstract base class Table extends TableBase {
   /// archetype's entry that the generator computed.
   Table(FrameStore store, int component, {required int entryWords})
     : _e = store._e,
+      _hdr = store._hdr0 + component,
+      _chunkPage = store._chunkPage,
+      _pages = store._pages,
       _vo =
           store.layout.slots.columnsAt +
           store.layout.slots.versionSlot[component],
@@ -97,6 +100,12 @@ abstract base class Table extends TableBase {
   }
 
   final int _e;
+
+  /// The word of the chunk version of the component in chunk 0, the page of
+  /// chunk 0 and the frames of the pages on the writer.
+  final int _hdr;
+  final int _chunkPage;
+  final Uint32List _pages;
 
   /// The word of an archetype's entry that holds the version column.
   final int _vo;
@@ -168,7 +177,7 @@ abstract base class Table extends TableBase {
   void changedIn(int e, int l, int id) {
     final vi = (l & 0xFFFFFFFF) + archetypeInfo[e + _vo];
     if (rawU32[vi] != frame) {
-      store._mark(component, vi, (l >>> rowBits) & (maxChunks - 1), id);
+      _markRow(vi, (l >>> rowBits) & (maxChunks - 1), id);
     }
   }
 
@@ -176,9 +185,20 @@ abstract base class Table extends TableBase {
   @pragma('vm:prefer-inline')
   void changedRow(int row) {
     final vi = versionBase + row;
-    if (rawU32[vi] != frame) {
-      store._mark(component, vi, viewChunk, rawU32[idBase + row]);
-    }
+    if (rawU32[vi] != frame) _markRow(vi, viewChunk, rawU32[idBase + row]);
+  }
+
+  /// Stamps the row version at word [vi] in [chunk], the chunk's version of
+  /// the component and its page with the frame. Logs [id].
+  @pragma('vm:never-inline')
+  void _markRow(int vi, int chunk, int id) {
+    final f = frame;
+    if (f < 0) _readOnly(component, id);
+    final w = rawU32;
+    w[vi] = f;
+    w[_hdr + (chunk << rowBits)] = f;
+    _pages[_chunkPage + chunk] = f;
+    track._add(id);
   }
 
   /// Marks the component of [id] changed and the pool page of [byte].

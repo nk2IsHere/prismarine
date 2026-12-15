@@ -4,16 +4,13 @@ part of 'store.dart';
 /// every component of `all` and none of `none`, by archetype in the order
 /// they were made, then by chunk and row in ascending entity order. With
 /// `changed`, it visits the rows whose component `changed` changed after a
-/// given frame and skips the chunks whose version of it is not above that
-/// frame. Unless `all` lists `changed`, the walk by id then visits the
-/// entities that lost `changed` after that frame, by ascending id. A walk
-/// from the frame that the bound slot was copied from or later reads the
-/// change log in the same order. Its cost follows what changed.
+/// given frame, from the change log or from the versions of chunks and rows.
+/// Unless `all` lists `changed`, the walk by id then visits the entities that
+/// lost `changed` after that frame, by ascending id.
 ///
 /// A query keeps one cursor and walks by id with [first] and [next] or by
 /// chunk with [firstChunk], [nextChunk], [firstRow] and [nextRow]. A move of
-/// an entity between archetypes ends a walk, which a build with asserts
-/// checks.
+/// an entity between archetypes ends a walk, which asserts check.
 final class Query {
   Query(
     this.store, {
@@ -57,6 +54,9 @@ final class Query {
   int _since = 0;
   bool _filter = false;
   bool _byLog = false;
+
+  /// True for a walk that visits every row, without a filter or the log.
+  bool _plain = false;
   int _structure = 0;
 
   /// The cursor of a walk of the chunks of the matching archetypes.
@@ -106,6 +106,7 @@ final class Query {
     _rows = 0;
     _row = -1;
     _byLog = false;
+    _plain = !_filter;
     if (!_filter) return true;
     if (since >= store.frame) return false;
     if (since < store.prevFrame) return true;
@@ -217,6 +218,12 @@ final class Query {
   /// not change after the frame of the walk.
   @pragma('vm:prefer-inline')
   int nextRow() {
+    final r = _row + 1;
+    if (_plain && r < _rows) return _row = r;
+    return _nextRow();
+  }
+
+  int _nextRow() {
     assert(_structure == store.structure, 'An entity moved during the walk.');
     if (_byLog) return _nextLogRow();
     var r = _row + 1;
