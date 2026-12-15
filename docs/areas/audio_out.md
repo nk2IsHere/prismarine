@@ -39,12 +39,13 @@ device has taken. A paused stream takes nothing, a muted one plays silence and a
 50 ms are queued again. The output fades in and out over 10 ms.
 
 The output plays through Core Audio on macOS and WASAPI on Windows. On Linux it plays through the PulseAudio protocol,
-which PipeWire's pulse server also speaks, with the pure Rust client of cpal's `pulseaudio` feature. Linux falls back
-to ALSA when no PulseAudio server answers within 2 s. ALSA then offers its default device alone. A list of every ALSA
-device would open each one and load its plugins, such as JACK and OSS. libjack takes three thread-local storage keys
-on each load and does not give them back, and a process that runs out of its 1,024 keys aborts when a new Rust thread
-starts. One host serves the whole process. An open that fails on Linux connects to the server again and tries once
-more.
+which PipeWire's pulse server also speaks, with the pure Rust client of cpal's `pulseaudio` feature. Linux falls back to
+ALSA when no PulseAudio server answers within 2 s. The client finds the server's socket only through `PULSE_SERVER`,
+`PULSE_RUNTIME_PATH` or `XDG_RUNTIME_DIR`. A server outside these paths counts as no server. ALSA then offers its
+default device alone. A list of every ALSA device would open each one and load its plugins, such as JACK and OSS.
+libjack takes three thread-local storage keys on each load and does not give them back, and a process that runs out of
+its 1,024 keys aborts when a new Rust thread starts. One host serves the whole process. An open that fails on Linux
+connects to the server again and tries once more.
 
 `AudioDevices.list` gives each output device with its id, its name, its name without the adapter that Windows adds,
 whether it is the system default, its default format and the layouts that it opens. Under PulseAudio the devices are

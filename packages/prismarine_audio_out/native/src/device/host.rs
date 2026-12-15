@@ -108,13 +108,15 @@ impl Host {
 
     /// Returns the output device with [id] when the host offers it.
     pub fn find(&self, id: &str) -> Option<cpal::Device> {
+        let parsed = id.parse().ok()?;
         if self.foreign(id) {
             return None;
         }
+        // An id of this host that is not foreign is the default id here.
         if self.default_only() {
             return self.cpal.default_output_device();
         }
-        self.cpal.device_by_id(&id.parse().ok()?)
+        self.cpal.device_by_id(&parsed)
     }
 
     /// Returns the index that the sound server gives the output device with
@@ -197,6 +199,22 @@ mod tests {
         assert!(!foreign_id("nohost", host, false, None));
         let own = format!("{host}:x");
         assert!(!foreign_id(&own, host, false, None));
+    }
+
+    #[test]
+    fn ids_that_do_not_parse_find_no_device_on_any_host() {
+        for id in cpal::available_hosts() {
+            let Ok(cpal) = cpal::host_from_id(id) else {
+                continue;
+            };
+            let h = Host {
+                cpal,
+                #[cfg(target_os = "linux")]
+                pulse: Mutex::new(None),
+            };
+            assert!(h.find("missing:device").is_none(), "{id:?}");
+            assert!(h.find("nohost").is_none(), "{id:?}");
+        }
     }
 
     #[cfg(target_os = "linux")]
