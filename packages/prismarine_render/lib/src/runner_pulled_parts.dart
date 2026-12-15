@@ -180,10 +180,16 @@ extension _RunnerPulledAdd on FrameRunner {
       ..lastRun = null
       ..ordered = false
       ..cameraSource = null;
+    f.mark.rows = null;
+    f.restSlots.clear();
+    f.restKeys.clear();
+    final rows = plan.rows;
     var m = 0;
     for (var i = 0; i < draws.length; i++) {
+      if (i == rowCount && rows != null) _markRows(f, rows, m);
       if (_pulledAdd(f, draws, i, bounds, rowCount, m)) m++;
     }
+    if (draws.length == rowCount && rows != null) _markRows(f, rows, m);
     t
       ..memberCount = m
       ..leaveUnseen(_sharedRows)
@@ -297,6 +303,7 @@ extension _RunnerPulledAdd on FrameRunner {
       }
       buckets[key] = bucket;
       f.ranges.add(bucket);
+      if (i >= rowCount) f.restKeys.add(key);
     }
     f.cameraSource ??= c.blocks.camera;
     final t = f.table;
@@ -311,6 +318,7 @@ extension _RunnerPulledAdd on FrameRunner {
     } else {
       slot.seen = t.walk;
     }
+    if (i >= rowCount) f.restSlots.add(slot);
     if (c.tableSize > 0) _tablePlace(bucket, c, _sharedRows, slot.layers);
     t.member(
       m,

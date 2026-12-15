@@ -59,6 +59,13 @@ class _PulledFrame {
   /// their clusters and first cluster of this frame.
   final ranges = KeptList<_PulledBucket>();
 
+  /// The state of the last walk after the rows ([_RunnerPulledRest]), the
+  /// slots of the draws after the rows, a spare list for them and the keys
+  /// of the buckets that those draws made.
+  final mark = _RowsMark();
+  var restSlots = KeptList<_Slot>(), spareSlots = KeptList<_Slot>();
+  final restKeys = KeptList<Object>();
+
   var words = Uint32List(0);
   var wordBytes = Uint8List(0);
 
@@ -76,6 +83,9 @@ class _PulledFrame {
     lastForm = null;
     lastRun = null;
     cameraSource = null;
+    mark.rows = null;
+    restSlots.clear();
+    restKeys.clear();
   }
 }
 
@@ -570,12 +580,18 @@ extension _RunnerPulled on FrameRunner {
         ..sharedEpoch = shared.epoch;
     }
     final walk = !t.same(plan, draws);
-    if (walk) _pulledWalk(f, plan, draws, bounds, rowCount);
+    // A pass whose rows hold walks only the draws after them.
+    final rest = walk && _restWalks(f, plan);
+    if (rest) {
+      _pulledWalkRest(f, plan, draws, bounds, rowCount);
+    } else if (walk) {
+      _pulledWalk(f, plan, draws, bounds, rowCount);
+    }
     _pulledRoles(f, !_fixedBlocks);
     final counts = _pulledCounts;
     if (walk) {
       counts[0]++;
-      counts[1] += draws.length;
+      counts[1] += rest ? draws.length - rowCount : draws.length;
     }
     final source = f.cameraSource;
     final camera = source == null ? null : _frameBlocks[source] ?? source;

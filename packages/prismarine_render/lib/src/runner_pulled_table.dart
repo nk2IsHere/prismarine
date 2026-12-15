@@ -179,6 +179,11 @@ final class _PassTable {
       final s = slots[i];
       if (s.draw != null && s.seen != walk) leave(s, shared);
     }
+    rolesAgain();
+  }
+
+  /// Lists the slots that hold a role.
+  void rolesAgain() {
     roleSlots.clear();
     for (var i = 0; i < slots.length; i++) {
       final s = slots[i];
