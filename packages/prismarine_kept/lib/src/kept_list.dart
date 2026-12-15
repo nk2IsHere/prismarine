@@ -67,6 +67,7 @@ final class KeptList<E> extends ListBase<E> {
       }
       return;
     }
+    // alloc: an iterable that is not a list; frame paths pass lists
     for (final e in iterable) {
       add(e);
     }
