@@ -134,3 +134,11 @@ went from 0.138/0.493 to 0.029/0.055 ms at the median/90th percentile in the hea
 no pass, writes no row of a new draw and 12 rows bound by role and copies 11 KB. The game's D1, its captures with their
 events and audio and the check mode of kept draws, 1.93 million compares, show no difference. The figures are in mcsm's
 `docs/areas/perf.md` "The pulled passes' kept rows".
+
+Step 2 in release-player rounds of mcsm on the M2 Pro at 1920 × 1080 with the pacer off, against step 1 with the game's
+builder steps between. In the courtyard of the game's other renderer, whose material blocks are roles in each of its
+pulled passes, the role rows written a frame went from 4 (37) to 2 (13) at the median (mean), the bytes copied from 50
+(110) to 23 (61) KB and a run's pulled prepares from 0.27/0.51/1.99 to 0.24/0.44/1.77 ms at the median/90th/99th
+percentile. In the two towns most role rows are instance rows of one pass and stay as they were. The game's captures of
+three windows with their events and audio, its D1 and the check mode of kept draws, 2.09 million compares, show no
+difference. The figures are in mcsm's `docs/areas/perf.md` "The skin tables and the shared rows".
