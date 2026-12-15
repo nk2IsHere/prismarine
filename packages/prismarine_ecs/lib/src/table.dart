@@ -2,8 +2,8 @@ part of 'store.dart';
 
 /// The base of the tables that `prismarine_ecs:gen` writes, one per component.
 /// A table reads and writes the component in the slot that its store has
-/// bound. It keeps its object across frames, and the store points it to each
-/// slot that it binds.
+/// bound. A table lasts as long as its store. The store points it to each slot
+/// that it binds.
 abstract base class Table {
   // alloc-cold: a table is made once per store
   Table(FrameStore store, int component)

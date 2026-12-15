@@ -82,9 +82,9 @@ packages/prismarine_loop/lib/src/line_writer.dart#JsonLineWriter  a profiled fra
 #
 # The ECS store is reached from an app's frame: a writer's frame from begin to
 # publish with its entities and components, the reads and writes of the
-# tables, queries and schedules, and the messages of the slots on the ports of
-# the writer and the readers. The generated tables of the test schema stand
-# for the tables of every schema.
+# tables, queries, schedules and the messages of the slots on the ports of the
+# writer and the readers. The generated tables of the test schema stand for
+# the tables of every schema.
 packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.begin  an app's frame, at its start
 packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.publish  an app's frame, at its end
 packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.spawn  an app's frame, an entity

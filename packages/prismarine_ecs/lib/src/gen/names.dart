@@ -1,7 +1,7 @@
 import '../schema.dart';
 
-/// The members of a generated table and ref that are not fields, and the
-/// reserved words and built-in identifiers of Dart.
+/// The names that a field cannot take. These are the members of a generated
+/// table or ref and the reserved words and built-in identifiers of Dart.
 final reservedNames = {
   ...'add bindColumns bits changed closeRefs component frame has hashCode id '
           'index noSuchMethod ref remove runtimeType scratchF scratchU store '

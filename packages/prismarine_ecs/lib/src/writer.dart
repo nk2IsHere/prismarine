@@ -289,8 +289,8 @@ final class FrameWriter extends FrameStore implements Finalizable {
   }
 
   // alloc-cold: the end of a store
-  /// Frees the slots, after every reader has detached. Throws a [StateError]
-  /// when a reader is still attached after [timeout], and the slots stay
+  /// Frees the slots once every reader has detached. Throws a [StateError]
+  /// when a reader is still attached after [timeout]. The slots then stay
   /// allocated.
   Future<void> close({Duration timeout = const Duration(seconds: 5)}) async {
     if (_closed) return;

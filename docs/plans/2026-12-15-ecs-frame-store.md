@@ -10,9 +10,9 @@ thousands of frames and the benchmark run on the workstation, in its container.
    lints of `tools/lint/analysis/dart.yaml`, a README with its example and `docs/areas/ecs.md`.
 2. `schema.dart`: field types `f32`, `i32`, `u32`, `u16`, `u8` and `bool`, fixed arrays such as `f32[16]`, pools such
    as `pool f32[4]`, components and the schema with its hash.
-3. `layout.dart`: the arena of one slot from a schema, an entity capacity and the pool capacities. The header, the
-   generations and live bits of the entities, and per component its presence bits, versions, change log and columns,
-   each region aligned to 64 bytes.
+3. `layout.dart`: the arena of one slot from a schema, an entity capacity and the pool capacities. It holds the
+   header, the generations and live bits of the entities and per component its presence bits, versions, change log
+   and columns. Each region is aligned to 64 bytes.
 4. Checks: unit tests of the layout against the schema.
 
 ## Part 2: the writer and its tables
@@ -29,14 +29,15 @@ thousands of frames and the benchmark run on the workstation, in its container.
 1. `gen/parse.dart` reads the schema file, which is YAML. `gen/generate.dart` writes per component a table class with
    typed getters and setters by id, an extension type over the id and the field layout as constants. A setter marks
    the entity changed only when the stored bits differ. `bin/gen.dart` writes the file and formats it.
-2. `test/schema/shapes.yaml` with matrix, float, integer, bool and pool fields, and its generated file in `test/gen`.
+2. `test/schema/shapes.yaml` with matrix, float, integer, bool and pool fields. Its generated file is in `test/gen`.
 3. Checks: the generated file equals the generator's output, `dart analyze` and `dart format` are clean.
 
 ## Part 4: queries, systems and the schedule
 
 1. `query.dart`: components that an entity must have and must not have and one component that must have changed since
    a frame, iterated in ascending id order through a kept cursor. The change filter walks the sorted change log when
-   the frame given is at least the frame before the slot's, and scans the versions otherwise.
+   the frame given is at least the frame of the slot that the bound slot was copied from. Otherwise it scans the
+   versions.
 2. `schedule.dart`: systems with the frame of their last run, run in a fixed order, with their time.
 3. Checks: unit tests of queries with and without the change filter, through both paths.
 

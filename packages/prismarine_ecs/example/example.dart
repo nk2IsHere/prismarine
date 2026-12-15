@@ -23,13 +23,14 @@ final class Move extends System {
   }
 }
 
-/// Prints the particles that moved in each frame, on its own isolate.
+/// Prints the particles that moved in each frame, on its own isolate. Sends
+/// true once it listens and false once the store has closed.
 void reader((StoreDescriptor, SendPort) args) {
   final store = FrameReader.attach(particlesSchema, args.$1);
   final t = ParticlesTables(store);
   final moved = Query(store, all: [t.motion], changed: t.motion);
   store
-    ..onClose = (() => args.$2.send(null))
+    ..onClose = (() => args.$2.send(false))
     ..listen((frame) {
       final xs = [
         for (var id = moved.first(since: frame - 1); id >= 0; id = moved.next())
@@ -38,15 +39,17 @@ void reader((StoreDescriptor, SendPort) args) {
       print('frame $frame moved $xs');
       store.release();
     });
+  args.$2.send(true);
 }
 
 Future<void> main() async {
   final store = FrameWriter.create(particlesSchema, capacity: 64);
   final t = ParticlesTables(store);
   final schedule = Schedule(store, [Move(t)]);
-  final done = ReceivePort();
-  await Isolate.spawn(reader, (store.describe(), done.sendPort));
-  await Future<void>.delayed(const Duration(milliseconds: 100));
+  final port = ReceivePort();
+  final events = StreamIterator(port);
+  await Isolate.spawn(reader, (store.describe(), port.sendPort));
+  await events.moveNext();
   for (var frame = 1; frame <= 3; frame++) {
     while (!store.begin(frame)) {
       await store.waitForSlot(const Duration(seconds: 1));
@@ -61,8 +64,9 @@ Future<void> main() async {
     }
     schedule.run();
     store.publish();
-    await Future<void>.delayed(const Duration(milliseconds: 10));
+    await Future<void>.delayed(Duration.zero);
   }
   await store.close();
-  await done.first;
+  await events.moveNext();
+  await events.cancel();
 }

@@ -8,7 +8,7 @@ import 'store.dart';
 /// after a given frame, present or removed. Add it to `all` to leave out the
 /// removed ones.
 ///
-/// A query keeps one cursor. Make it once and walk it each frame:
+/// A query keeps one cursor. Make it once and walk it each frame, as below.
 ///
 /// ```dart
 /// for (var id = q.first(); id >= 0; id = q.next()) { ... }

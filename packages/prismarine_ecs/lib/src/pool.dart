@@ -23,7 +23,7 @@ final class _PoolRanges {
   final int stride;
   final int bytes;
 
-  /// The word index of the offset and the length column in a slot, and the
+  /// The word indices of the offset and the length column in a slot and the
   /// byte offset of the data.
   final int offsets;
   final int lengths;

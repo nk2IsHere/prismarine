@@ -35,6 +35,7 @@ The README of each linked package gives its use, a short example and its platfor
 | [`prismarine_assets`](packages/prismarine_assets/README.md) | Readers and writers for glTF, KTX2 and PNG, with decoding of BC textures |
 | [`prismarine_jobs`](packages/prismarine_jobs/README.md) | A pool of worker isolates with priorities and cancellation, thread roles per OS and a check of free memory |
 | [`prismarine_kept`](packages/prismarine_kept/README.md) | Maps, sets and lists that keep their storage when cleared |
+| [`prismarine_ecs`](packages/prismarine_ecs/README.md) | An entity-component store in native memory that several isolates read, with tables generated from a schema |
 | [`prismarine_snap`](packages/prismarine_snap/README.md) | Binary snapshots of object graphs that preserve the references between objects |
 | [`prismarine_ui`](packages/prismarine_ui/README.md) | A UI model that the simulation owns, with deltas to a replica on the UI isolate, snapshots and recorded input |
 | [`prismarine_replay`](packages/prismarine_replay/README.md) | Recording of input, deterministic replay, snapshots with a schedule, a snapshot shadow and a corpus runner |

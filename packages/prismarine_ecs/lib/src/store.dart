@@ -26,7 +26,7 @@ extension type const Entity(int bits) {
 }
 
 /// The data a reader needs to attach to a store on another isolate. It holds
-/// only numbers and a port, and it is sent once.
+/// only numbers and a port.
 final class StoreDescriptor {
   const StoreDescriptor._(
     this.hash,
@@ -94,8 +94,8 @@ Uint32List _u32(int address, int length) =>
 /// An entity-component store whose columns are in native memory, one arena
 /// per slot. A [FrameWriter] writes it on one isolate and [FrameReader]s read
 /// it on others. Tables, queries and systems work on both. They see the slot
-/// that the store has bound: the slot being written on the writer and the
-/// slot held on a reader.
+/// that the store has bound. That is the slot being written on the writer and
+/// the slot held on a reader.
 abstract base class FrameStore {
   FrameStore._(Layout layout, bool checked, List<int> addresses)
     : this._with(layout, checked, [

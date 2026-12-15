@@ -60,8 +60,8 @@ void _bundle(StringBuffer b, Schema schema) {
   b.writeln('}');
 }
 
-/// The Dart forms of a field type: the value, the list and the [Columns]
-/// method of its views.
+/// Returns the Dart type of a value of [t], the list type of its views and
+/// the [Columns] method that makes them.
 (String, String, String) _forms(FieldType t) => switch (t) {
   FieldType.f32 => ('double', 'Float32List', 'f32'),
   FieldType.i32 => ('int', 'Int32List', 'i32'),
@@ -79,8 +79,8 @@ String _range(FieldType t, String v) => switch (t) {
   _ => '',
 };
 
-/// One view of a table: its field name, its list type and the [Columns] call
-/// that makes its views.
+/// One view of a table, as its field name, its list type and the [Columns]
+/// call that makes its views.
 typedef _View = (String, String, String);
 
 List<_View> _views(FieldDef f, int index) {
