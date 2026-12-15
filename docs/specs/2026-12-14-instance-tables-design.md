@@ -117,3 +117,14 @@ builder steps that keep the members of a pass while the agents hold.
    and the prepare's counts on the M2 Pro.
 2. One table for a frame.
 3. The table in the plan, in `prismarine_frame` and `prismarine_render`, after the game's builder steps.
+
+## Results
+
+Step 1 against the pin before it, in release-player pairs of mcsm on the M2 Pro at 1920 × 1080, at loads of 6 to 14.
+The record ms at the median/90th/99th percentile went from 3.38/5.24/9.21 and 3.17/5.14/8.98 to 2.79/4.68/8.87 and
+2.76/4.75/8.52 in the heavy town scene, from 3.47/5.04/9.81 to 3.03/4.21/6.46 in a second town and from 1.56/2.78/6.88
+and 1.64/2.35/5.02 to 1.09/1.85/3.72 and 1.07/1.83/4.88 in a courtyard of the game's other renderer. A pass's prepare
+went from 0.138/0.493 to 0.029/0.055 ms at the median/90th percentile in the heavy town. A frame there at the median walks
+no pass, writes no row of a new draw and 12 rows bound by role and copies 11 KB. The game's D1, its captures with their
+events and audio and the check mode of kept draws, 1.93 million compares, show no difference. The figures are in mcsm's
+`docs/areas/perf.md` "The pulled passes' kept rows".
