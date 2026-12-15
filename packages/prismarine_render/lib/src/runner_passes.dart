@@ -20,8 +20,9 @@ extension _RunnerPasses on FrameRunner {
     if (prepared != null) {
       // The stencil copy follows every draw of the pass, pulled or not.
       if (stencil != null) {
-        for (var i = 0; i < draws.length; i++) {
-          stencil.write(draws[i]);
+        final writes = _stencilWritesOf(r);
+        for (var i = 0; i < writes.length; i++) {
+          stencil.writeAs(writes[i]);
         }
       }
       if (prepared.restAfter case final after?) {
@@ -127,7 +128,8 @@ extension _RunnerPasses on FrameRunner {
           ..version = r.version
           ..loaded = false
           ..pulledLoaded = false
-          ..uses = null;
+          ..uses = null
+          ..stencilFound = false;
         final d = _depthOf(r);
         if (!identical(d, c.depth)) {
           c
@@ -252,6 +254,13 @@ final class _PassCache {
 
   /// The records of the draws of the pass (runner_kept_draws.dart).
   _KeptPass? kept;
+
+  /// The distinct stencil writes of the draws of the pass, as
+  /// [StencilValues.writeOf] gives them, the rows that they were found with
+  /// and whether they hold for this version of the pass.
+  KeptList<int>? stencilWrites;
+  RowSet? stencilRows;
+  bool stencilFound = false;
 }
 
 /// The targets that a pass uses in the order of first use: its colour

@@ -1,5 +1,8 @@
 part of 'frame_runner.dart';
 
+// alloc-cold: a pulled pass's first stencil writes.
+KeptList<int> _newStencilWrites() => KeptList<int>();
+
 /// Stencil reads. A plan may read a depth target's stencil through a uint
 /// view, such as a depth reduction that counts drawn pixels. The engine
 /// cannot make that view. Before a dispatch reads one, the runner therefore
@@ -18,6 +21,24 @@ extension _RunnerStencil on FrameRunner {
     final v = _stencilValues[d.target] ??= StencilValues();
     if (d.clearStencil case final clear?) v.reset(clear);
     return v;
+  }
+
+  /// Returns the distinct stencil writes of the draws of [r], kept with the
+  /// pass while its version and rows hold.
+  List<int> _stencilWritesOf(RenderPassPlan r) {
+    final c = _passOf(r);
+    final out = c.stencilWrites ??= _newStencilWrites();
+    if (c.stencilFound && identical(c.stencilRows, r.rows)) return out;
+    out.clear();
+    final draws = r.allDraws;
+    for (var i = 0; i < draws.length; i++) {
+      final w = StencilValues.writeOf(draws[i]);
+      if (w >= 0 && !out.contains(w)) out.add(w);
+    }
+    c
+      ..stencilRows = r.rows
+      ..stencilFound = true;
+    return out;
   }
 
   /// Records into [cb], before a pass of the one draw [c], the stencil

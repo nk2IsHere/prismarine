@@ -23,15 +23,26 @@ class StencilValues {
   }
 
   void write(DrawPlan d) {
-    final st = d.state.stencil;
-    if (st == null || st.passOp != 'replace') return;
-    final mask = st.writeMask & 0xff;
-    if (mask == 0) return;
+    final w = writeOf(d);
+    if (w >= 0) writeAs(w);
+  }
+
+  /// Notes the write [w] of a draw, as [writeOf] gives it.
+  void writeAs(int w) {
     // Any write changes the pixels that hold a value. The copy is then stale
     // even when the value is not new.
     stale = true;
-    final w = (d.stencilRef & 0xff) | mask << 8;
     if (!_writes.contains(w)) _writes.add(w);
+  }
+
+  /// Returns the replacing write of [d] as its reference | write mask << 8,
+  /// or -1 for a draw that replaces no value.
+  static int writeOf(DrawPlan d) {
+    final st = d.state.stencil;
+    if (st == null || st.passOp != 'replace') return -1;
+    final mask = st.writeMask & 0xff;
+    if (mask == 0) return -1;
+    return (d.stencilRef & 0xff) | mask << 8;
   }
 
   /// Returns 1 for each value that the stencil can hold.
