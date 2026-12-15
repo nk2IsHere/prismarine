@@ -1,0 +1,144 @@
+import 'dart:ffi';
+import 'dart:isolate';
+
+import 'package:prismarine_ecs/prismarine_ecs.dart';
+import 'package:test/test.dart';
+
+import 'gen/shapes.g.dart';
+
+/// Lets the port messages of this isolate through.
+Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 5));
+
+void main() {
+  late FrameWriter writer;
+  late ShapesTables w;
+
+  setUp(() {
+    writer = FrameWriter.create(
+      shapesSchema,
+      capacity: 32,
+      pools: {'Skin.joints': 8, 'Skin.weights': 8},
+      checked: true,
+    );
+    w = ShapesTables(writer);
+  });
+
+  test('a reader sees each published frame and its changes', () async {
+    final reader = FrameReader.attach(shapesSchema, writer.describe());
+    final r = ShapesTables(reader);
+    final changed = Query(reader, changed: r.body);
+    final seen = <String>[];
+    reader.listen((frame) {
+      final ids = [
+        for (
+          var id = changed.first(since: frame - 1);
+          id >= 0;
+          id = changed.next()
+        )
+          id,
+      ];
+      seen.add('$frame ${r.body.speed(0)} $ids');
+      reader.release();
+    });
+    await settle();
+    writer.begin(1);
+    for (var i = 0; i < 3; i++) {
+      w.body.add(writer.spawn());
+    }
+    w.body.setSpeed(0, 1.5);
+    writer.publish();
+    await settle();
+    writer.begin(2);
+    w.body.setSpeed(2, 4);
+    writer.publish();
+    await settle();
+    expect(seen, ['1 1.5 [0, 1, 2]', '2 1.5 [2]']);
+    expect(reader.highWater, 3);
+    await writer.close();
+    expect(() => r.body.speed(0), throwsRangeError);
+  });
+
+  test(
+    'a released slot is unbound on the reader and poisoned on the writer',
+    () async {
+      final reader = FrameReader.attach(shapesSchema, writer.describe());
+      final r = ShapesTables(reader);
+      var slot = -1;
+      reader.listen((frame) => slot = reader.slot);
+      await settle();
+      writer.begin(1);
+      w.body.add(writer.spawn());
+      writer.publish();
+      await settle();
+      expect(r.body.has(0), isTrue);
+      expect(() => r.body.setSpeed(0, 2), throwsStateError);
+      expect(() => r.body.add(0), throwsStateError);
+      final first = slot;
+      final address = writer.describe().addresses[first];
+      writer.begin(2);
+      writer.publish();
+      await settle();
+      expect(reader.slot, isNot(first));
+      final words = Pointer<Uint32>.fromAddress(address).asTypedList(8);
+      expect(words[Header.state], 0xFFFFFFFF);
+      reader.release();
+      expect(() => r.body.has(0), throwsRangeError);
+      await writer.close();
+    },
+  );
+
+  test('the writer waits while readers hold every slot', () async {
+    // A subscriber that holds every slot it gets until the test releases it.
+    final held = <int>[];
+    var index = -1;
+    final port = RawReceivePort((Object? m) {
+      if (m is int && m < 0) index = -m - 1;
+      if (m is int && m >= 0 && m < 8) held.add(m);
+    });
+    final control = writer.describe().port..send(port.sendPort);
+    await settle();
+    for (var f = 1; f <= 3; f++) {
+      expect(writer.begin(f), isTrue);
+      writer.publish();
+    }
+    expect(writer.begin(4), isFalse);
+    expect(writer.slotWaits, 1);
+    await settle();
+    expect(held, [0, 1, 2]);
+    expect(writer.describeHolds(), 'reader 0: 0 1 2');
+    expect(await writer.waitForSlot(const Duration(milliseconds: 20)), isFalse);
+    final wait = writer.waitForSlot(const Duration(seconds: 5));
+    control.send(index << 8 | 0);
+    expect(await wait, isTrue);
+    expect(writer.begin(4), isTrue);
+    writer.publish();
+    control.send(-(index + 1));
+    port.close();
+    await writer.close();
+  });
+
+  test('a reader of another schema is refused', () {
+    const other = Schema('other', [ComponentDef('Body', [])]);
+    expect(
+      () => FrameReader.attach(other, writer.describe()),
+      throwsArgumentError,
+    );
+    return writer.close();
+  });
+
+  test('close waits for the readers to detach', () async {
+    final reader = FrameReader.attach(shapesSchema, writer.describe());
+    var closed = false;
+    reader
+      ..onClose = (() => closed = true)
+      ..listen((_) {});
+    await settle();
+    writer.begin(1);
+    writer.publish();
+    await settle();
+    expect(reader.slot, isNot(-1));
+    await writer.close();
+    expect(closed, isTrue);
+    expect(reader.slot, -1);
+  });
+}

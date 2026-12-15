@@ -4,6 +4,7 @@ environment:
   sdk: ^3.10.0
 workspace:
   - packages/prismarine_kept
+  - packages/prismarine_ecs
   - packages/prismarine_snap
   - packages/prismarine_ui
   - packages/prismarine_lua

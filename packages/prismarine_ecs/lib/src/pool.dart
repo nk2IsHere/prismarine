@@ -1,0 +1,97 @@
+part of 'store.dart';
+
+/// The ranges of one pool field, kept by the writer. Each entity has one
+/// range of [reserved] records at most. Free ranges are kept in ascending
+/// order of their start and merged with their neighbours. A range is taken
+/// from the first free range that fits, else from the top.
+final class _PoolRanges {
+  _PoolRanges(this.records, int capacity, Layout l, this.component, int field)
+    : stride = l.schema.components[component].fields[field].count,
+      bytes = l.schema.components[component].fields[field].type.bytes,
+      offsets = l.components[component].poolOffsets[field] >> 2,
+      lengths = l.components[component].poolLengths[field] >> 2,
+      data = l.components[component].columns[field],
+      reserved = Uint32List(capacity),
+      _start = Uint32List(capacity + 1),
+      _size = Uint32List(capacity + 1);
+
+  /// The capacity of the pool in records.
+  final int records;
+  final int component;
+
+  /// The elements of one record and the bytes of one element.
+  final int stride;
+  final int bytes;
+
+  /// The word index of the offset and the length column in a slot, and the
+  /// byte offset of the data.
+  final int offsets;
+  final int lengths;
+  final int data;
+
+  /// The records of the range of each entity.
+  final Uint32List reserved;
+
+  final Uint32List _start;
+  final Uint32List _size;
+  int _count = 0;
+  int _top = 0;
+
+  /// Returns the first record of a new range of [n] records, or -1 when the
+  /// pool has no room.
+  int alloc(int n) {
+    for (var i = 0; i < _count; i++) {
+      final size = _size[i];
+      if (size < n) continue;
+      final at = _start[i];
+      if (size == n) {
+        _removeAt(i);
+      } else {
+        _start[i] = at + n;
+        _size[i] = size - n;
+      }
+      return at;
+    }
+    if (_top + n > records) return -1;
+    final at = _top;
+    _top += n;
+    return at;
+  }
+
+  /// Frees the range of [n] records at [at].
+  void free(int at, int n) {
+    var i = 0;
+    while (i < _count && _start[i] < at) {
+      i++;
+    }
+    final joinsPrev = i > 0 && _start[i - 1] + _size[i - 1] == at;
+    final joinsNext = i < _count && at + n == _start[i];
+    if (joinsPrev && joinsNext) {
+      _size[i - 1] += n + _size[i];
+      _removeAt(i);
+      i--;
+    } else if (joinsPrev) {
+      _size[i - 1] += n;
+      i--;
+    } else if (joinsNext) {
+      _start[i] = at;
+      _size[i] += n;
+    } else {
+      _start.setRange(i + 1, _count + 1, _start, i);
+      _size.setRange(i + 1, _count + 1, _size, i);
+      _start[i] = at;
+      _size[i] = n;
+      _count++;
+    }
+    if (_start[i] + _size[i] == _top) {
+      _top = _start[i];
+      _removeAt(i);
+    }
+  }
+
+  void _removeAt(int i) {
+    _start.setRange(i, _count - 1, _start, i + 1);
+    _size.setRange(i, _count - 1, _size, i + 1);
+    _count--;
+  }
+}

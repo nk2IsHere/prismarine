@@ -1,0 +1,18 @@
+# The schema of the tests, with a field of every kind.
+name: shapes
+components:
+  Body:
+    world: f32[16]
+    speed: f32
+    mass: f32
+  Tag:
+    kind: u16
+    layer: u8
+    count: i32
+    serial: u32
+    shown: bool
+    pinned: bool
+  Skin:
+    joints: pool f32[4]
+    weights: pool u8
+  Hidden:
