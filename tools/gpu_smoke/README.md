@@ -27,6 +27,10 @@ list.
 its target, a pass of 20 draws sent whole for three rounds while a buffer of its frame table takes turns, a whole
 replay into a recording list and a whole replay that the pass refuses after a draw.
 
+`lib/done_time.dart` checks the completion time of engine patch 0055 on Metal and Vulkan: 0 outside a completion
+callback, a time between the submit and the callback inside one, and a time before the end of 20 ms of work on the UI
+thread for a command buffer submitted before that work, whose callback runs after it.
+
 `lib/worker_group.dart` checks a worker in an isolate group of its own, made by `Isolate.spawnUri` with a `file:` URI
 from the app's own AOT snapshot. The same allocating job runs in that group, in the UI's group through `Isolate.run`
 and not at all, while the UI isolate measures the gaps of a 1 ms timer. The check passes when the worst gap with the
