@@ -56,6 +56,7 @@ void main() {
     expect(skin.lengths, [400, 300]);
     expect(skin.pools, [0, 1]);
     expect(l.components[HiddenTable.index].columns, isEmpty);
+    expect(l.components[ClockTable.index].lengths, [1000, 2000]);
   });
 
   test('the same schema and capacities give the same layout', () {

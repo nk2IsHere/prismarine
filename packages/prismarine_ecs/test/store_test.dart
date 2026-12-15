@@ -96,6 +96,31 @@ void main() {
     expect(w.tag.pinned(id), isFalse);
   });
 
+  test('an f64 field keeps a double whole and compares its bits', () {
+    store.begin(1);
+    final id = store.spawn();
+    w.clock.add(id);
+    const third = 1 / 3;
+    w.clock.setTime(id, third);
+    w.clock.setSpan(id, 1, -0.0);
+    store.publish();
+    store.begin(2);
+    expect(w.clock.time(id), third);
+    expect(w.clock.time(id), isNot(Float32List.fromList([third])[0]));
+    w.clock.setTime(id, third);
+    w.clock.setSpan(id, 1, -0.0);
+    expect(w.clock.version(id), 1);
+    w.clock.setSpan(id, 1, 0.0);
+    expect(w.clock.version(id), 2);
+    expect(w.clock.span(id, 1).isNegative, isFalse);
+    w.clock.ref(id).time = double.nan;
+    store.publish();
+    store.begin(3);
+    w.clock.setTime(id, double.nan);
+    expect(w.clock.version(id), 2);
+    expect(w.clock.time(id).isNaN, isTrue);
+  });
+
   test('the change log holds each id once, sorted at publish', () {
     store.begin(1);
     for (var i = 0; i < 40; i++) {
@@ -215,7 +240,11 @@ void main() {
     small.spawn();
     expect(small.spawn, throwsStateError);
     t.skin.add(a);
+    expect(small.fitsPool(0, a, 4), isTrue);
+    expect(small.fitsPool(0, a, 5), isFalse);
     t.skin.resizeJoints(a, 4);
+    expect(small.fitsPool(0, a, 3), isTrue);
+    expect(small.fitsPool(0, a, 5), isFalse);
     expect(() => t.skin.resizeJoints(a, 5), throwsStateError);
     expect(() => t.skin.resizeJoints(a, -1), throwsArgumentError);
     small.publish();

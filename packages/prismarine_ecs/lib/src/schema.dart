@@ -1,6 +1,7 @@
 /// The type of the elements of one field.
 enum FieldType {
   f32(4, 'f32'),
+  f64(8, 'f64'),
   i32(4, 'i32'),
   u32(4, 'u32'),
   u16(2, 'u16'),

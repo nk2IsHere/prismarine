@@ -5,11 +5,13 @@ import 'names.dart';
 
 final _lower = RegExp(r'^[a-z][A-Za-z0-9]*$');
 final _upper = RegExp(r'^[A-Z][A-Za-z0-9]*$');
-final _type = RegExp(r'^(pool\s+)?(f32|i32|u32|u16|u8|bool)(?:\[(\d+)\])?$');
+final _type = RegExp(
+  r'^(pool\s+)?(f32|f64|i32|u32|u16|u8|bool)(?:\[(\d+)\])?$',
+);
 
 /// Reads a schema file, which is YAML with a `name` and a map of
 /// `components`. Each component maps its fields to their types, such as
-/// `f32`, `f32[16]`, `bool` or `pool f32[4]`. [source] is the path of the file
+/// `f32`, `f64`, `f32[16]`, `bool` or `pool f32[4]`. [source] is the path of the file
 /// in error messages. Throws a [FormatException] for a schema that the
 /// generator cannot write.
 Schema parseSchema(String text, {String source = 'schema'}) {
@@ -62,7 +64,7 @@ FieldDef _field(String source, String component, String name, String spec) {
   final m = _type.firstMatch(spec.trim());
   if (m == null) {
     throw FormatException(
-      '$at has the type $spec. A type is f32, i32, u32, u16, u8 or bool, '
+      '$at has the type $spec. A type is f32, f64, i32, u32, u16, u8 or bool, '
       'with [n] for n elements and pool before it for a pool.',
     );
   }

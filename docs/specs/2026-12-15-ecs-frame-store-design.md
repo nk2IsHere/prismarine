@@ -58,10 +58,10 @@ skeleton's joints, is in a pool column with each entity's offset and length.
 
 ### Components and the schema
 
-A component is a named record of fields of fixed types: `f32`, `i32`, `u32`, `u16`, `u8`, `bool` (a bit), and fixed
-arrays of them, such as a 4 × 4 matrix as `f32[16]`. A pool field, such as `pool f32[4]`, holds a range of records per
-entity. The store gets each pool's size in records when it is made. A schema file is YAML with the schema's name and
-its components. `dart run prismarine_ecs:gen <schema> <out.g.dart>` writes, for each component:
+A component is a named record of fields of fixed types: `f32`, `f64`, `i32`, `u32`, `u16`, `u8`, `bool` (a bit),
+and fixed arrays of them, such as a 4 × 4 matrix as `f32[16]`. A pool field, such as `pool f32[4]`, holds a range of
+records per entity. The store gets each pool's size in records when it is made. A schema file is YAML with the schema's
+name and its components. `dart run prismarine_ecs:gen <schema> <out.g.dart>` writes, for each component:
 
 - a table class with the column views of every slot and, per field, a getter and a setter that take an entity id;
 - an extension type over an int (`TransformRef`) with the same fields as getters and setters. Code reads

@@ -23,7 +23,7 @@ void main() {
   test('a schema that the generator cannot write is refused', () {
     const bad = {
       'no name': 'components: {A: {x: f32}}',
-      'a field of no type': 'name: s\ncomponents: {A: {x: f64}}',
+      'a field of no type': 'name: s\ncomponents: {A: {x: f16}}',
       'a bool array': 'name: s\ncomponents: {A: {x: "bool[2]"}}',
       'a bool pool': 'name: s\ncomponents: {A: {x: pool bool}}',
       'a reserved field': 'name: s\ncomponents: {A: {has: f32}}',

@@ -7,11 +7,12 @@ part of 'store.dart';
 abstract base class Table {
   // alloc-cold: a table is made once per store
   Table(FrameStore store, int component)
-    : this._(store, component, Float32List(1));
+    : this._(store, component, Float32List(1), Float64List(1));
 
   // alloc-cold: a table is made once per store
-  Table._(this.store, this.component, this.scratchF)
+  Table._(this.store, this.component, this.scratchF, this.scratchD)
     : scratchU = Uint32List.view(scratchF.buffer),
+      scratchL = Int64List.view(scratchD.buffer),
       track = store._slots.last.tracks[component],
       versions = store._slots.last.tracks[component].versions,
       bits = store._slots.last.tracks[component].presence {
@@ -27,6 +28,10 @@ abstract base class Table {
   /// A float and its bits, for setters that compare the bits of a new value.
   final Float32List scratchF;
   final Uint32List scratchU;
+
+  /// A double and its bits, for setters of `f64` fields.
+  final Float64List scratchD;
+  final Int64List scratchL;
 
   /// The track of the bound slot.
   Track track;

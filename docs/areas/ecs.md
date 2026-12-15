@@ -26,9 +26,9 @@ keeps its tables for the life of the store. The store points every table to each
 
 | Member | Use |
 |---|---|
-| `x(id)`, `setX(id, v)` | A field of one value. A setter marks the entity changed when the stored bits differ |
+| `x(id)`, `setX(id, v)` | A field of one value. A setter marks the entity changed when the stored bits differ, the 64 bits of an `f64` field and the 32 of an `f32` |
 | `x(id, k)`, `setX(id, k, v)`, `readX`, `writeX` | Element `k` of an array field, or all of them |
-| `x(id, i, k)`, `setX`, `xLength`, `xOffset`, `resizeX`, `writeX` | Record `i` of a pool field. A resize keeps the records that fit and zeroes new ones |
+| `x(id, i, k)`, `setX`, `xLength`, `xOffset`, `resizeX`, `writeX` | Record `i` of a pool field. A resize keeps the records that fit and zeroes new ones. `fitsPool` on the writer returns true when a resize would find room |
 | `xColumn`, `xData`, `xStride` | The column of the bound slot and the elements of one entity or record, for bulk copies |
 | `has`, `add`, `remove`, `touch`, `version` | The presence of the component, a mark without a change and the frame of the last change |
 | `ref(id)` | A ref with the fields as getters and setters, such as `ref.x = 1` |

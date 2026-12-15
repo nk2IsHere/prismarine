@@ -12,7 +12,7 @@ component without fields is a tag.
 
 | Type | Field |
 |---|---|
-| `f32`, `i32`, `u32`, `u16`, `u8` | One number per entity |
+| `f32`, `f64`, `i32`, `u32`, `u16`, `u8` | One number per entity |
 | `bool` | One bit per entity |
 | `f32[16]` | 16 numbers per entity, such as a 4 × 4 matrix, for any number type and count |
 | `pool f32[4]` | A range of records of 4 numbers per entity in a pool, for any number type and count |

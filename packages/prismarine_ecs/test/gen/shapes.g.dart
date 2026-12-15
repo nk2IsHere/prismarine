@@ -23,6 +23,10 @@ const shapesSchema = Schema('shapes', [
     FieldDef('weights', FieldType.u8, pool: true),
   ]),
   ComponentDef('Hidden', []),
+  ComponentDef('Clock', [
+    FieldDef('time', FieldType.f64),
+    FieldDef('span', FieldType.f64, count: 2),
+  ]),
 ]);
 
 /// The tables of every component of a shapes store.
@@ -32,12 +36,14 @@ final class ShapesTables {
     : body = BodyTable(store),
       tag = TagTable(store),
       skin = SkinTable(store),
-      hidden = HiddenTable(store);
+      hidden = HiddenTable(store),
+      clock = ClockTable(store);
 
   final BodyTable body;
   final TagTable tag;
   final SkinTable skin;
   final HiddenTable hidden;
+  final ClockTable clock;
 }
 
 /// The columns of Body in the bound slot of a store.
@@ -650,4 +656,133 @@ extension type const HiddenRef._(int _bits) {
 
   @pragma('vm:prefer-inline')
   bool get has => _table.has(id);
+}
+
+/// The columns of Clock in the bound slot of a store.
+final class ClockTable extends Table {
+  // alloc-cold: a table is made once per store
+  factory ClockTable(FrameStore store) {
+    final c = store.columns(index);
+    return ClockTable._(store, c.f64(0), c.i64(0), c.f64(1), c.i64(1));
+  }
+
+  // alloc-cold: a table is made once per store
+  ClockTable._(
+    FrameStore store,
+    this._time$s,
+    this._time$u$s,
+    this._span$s,
+    this._span$u$s,
+  ) : _time = _time$s.last,
+      _time$u = _time$u$s.last,
+      _span = _span$s.last,
+      _span$u = _span$u$s.last,
+      super(store, index) {
+    _ref = _slots.open();
+    _open = RefSlots.place(_open, _ref, this);
+  }
+
+  static const index = 4;
+  static final _slots = RefSlots();
+  static var _open = const <ClockTable>[];
+  static const spanStride = 2;
+  int _ref = 0;
+  final List<Float64List> _time$s;
+  Float64List _time;
+  final List<Int64List> _time$u$s;
+  Int64List _time$u;
+  final List<Float64List> _span$s;
+  Float64List _span;
+  final List<Int64List> _span$u$s;
+  Int64List _span$u;
+
+  @override
+  void bindColumns(int slot) {
+    _time = _time$s[slot];
+    _time$u = _time$u$s[slot];
+    _span = _span$s[slot];
+    _span$u = _span$u$s[slot];
+  }
+
+  @override
+  void closeRefs() => _slots.close(_ref);
+
+  /// Returns the ref of [id], which reads and writes it by field.
+  @pragma('vm:prefer-inline')
+  ClockRef ref(int id) => ClockRef._(_ref << 20 | id);
+
+  Float64List get timeColumn => _time;
+
+  @pragma('vm:prefer-inline')
+  double time(int id) => _time[id];
+
+  @pragma('vm:prefer-inline')
+  void setTime(int id, double v) {
+    assert(has(id));
+    scratchD[0] = v;
+    final b = scratchL[0];
+    if (_time$u[id] != b) {
+      changed(id);
+      _time$u[id] = b;
+    }
+  }
+
+  Float64List get spanColumn => _span;
+
+  @pragma('vm:prefer-inline')
+  double span(int id, int k) {
+    assert(k >= 0 && k < spanStride);
+    return _span[id * spanStride + k];
+  }
+
+  @pragma('vm:prefer-inline')
+  void setSpan(int id, int k, double v) {
+    assert(has(id) && k >= 0 && k < spanStride);
+    final i = id * spanStride + k;
+    scratchD[0] = v;
+    final b = scratchL[0];
+    if (_span$u[i] != b) {
+      changed(id);
+      _span$u[i] = b;
+    }
+  }
+
+  void readSpan(int id, Float64List out, [int at = 0]) {
+    out.setRange(at, at + spanStride, _span, id * spanStride);
+  }
+
+  void writeSpan(int id, Float64List src, [int at = 0]) {
+    for (var k = 0; k < spanStride; k++) {
+      setSpan(id, k, src[at + k]);
+    }
+  }
+}
+
+/// One entity's Clock, read and written by field.
+extension type const ClockRef._(int _bits) {
+  @pragma('vm:prefer-inline')
+  ClockTable get _table => ClockTable._open[_bits >> 20];
+
+  @pragma('vm:prefer-inline')
+  int get id => _bits & 0xFFFFF;
+
+  @pragma('vm:prefer-inline')
+  bool get has => _table.has(id);
+
+  @pragma('vm:prefer-inline')
+  double get time => _table.time(id);
+
+  @pragma('vm:prefer-inline')
+  set time(double v) => _table.setTime(id, v);
+
+  @pragma('vm:prefer-inline')
+  double span(int k) => _table.span(id, k);
+
+  @pragma('vm:prefer-inline')
+  void setSpan(int k, double v) => _table.setSpan(id, k, v);
+
+  void readSpan(Float64List out, [int at = 0]) => _table.readSpan(id, out, at);
+
+  void writeSpan(Float64List src, [int at = 0]) =>
+      _table.writeSpan(id, src, at);
 }

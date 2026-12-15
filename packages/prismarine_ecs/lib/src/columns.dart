@@ -2,7 +2,8 @@ part of 'store.dart';
 
 /// The views of one component's columns in each slot of a store. Each list
 /// holds one view per slot and an empty view last, which a table uses while
-/// its store holds no slot. A float field's bits are its column as `u32`.
+/// its store holds no slot. A float field's bits are its column as `u32`, or
+/// as `i64` for an `f64` field.
 final class Columns {
   Columns._(this._store, int component)
     : _places = _store.layout.components[component];
@@ -25,6 +26,27 @@ final class Columns {
     return [
       for (var s = 0; s < a.length; s++)
         Pointer<Float>.fromAddress(a[s]).asTypedList(_length(s, n)),
+    ];
+  }
+
+  // alloc-cold: the views are made once per table
+  List<Float64List> f64(int field) {
+    final a = _addresses(_places.columns[field]);
+    final n = _places.lengths[field];
+    return [
+      for (var s = 0; s < a.length; s++)
+        Pointer<Double>.fromAddress(a[s]).asTypedList(_length(s, n)),
+    ];
+  }
+
+  // alloc-cold: the views are made once per table
+  /// The bits of a field of 64-bit elements, such as an `f64` field.
+  List<Int64List> i64(int field) {
+    final a = _addresses(_places.columns[field]);
+    final n = _places.lengths[field];
+    return [
+      for (var s = 0; s < a.length; s++)
+        Pointer<Int64>.fromAddress(a[s]).asTypedList(_length(s, n)),
     ];
   }
 

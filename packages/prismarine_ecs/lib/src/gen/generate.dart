@@ -64,6 +64,7 @@ void _bundle(StringBuffer b, Schema schema) {
 /// the [Columns] method that makes them.
 (String, String, String) _forms(FieldType t) => switch (t) {
   FieldType.f32 => ('double', 'Float32List', 'f32'),
+  FieldType.f64 => ('double', 'Float64List', 'f64'),
   FieldType.i32 => ('int', 'Int32List', 'i32'),
   FieldType.u32 => ('int', 'Uint32List', 'u32'),
   FieldType.u16 => ('int', 'Uint16List', 'u16'),
@@ -89,6 +90,7 @@ List<_View> _views(FieldDef f, int index) {
   return [
     ('_$n', list, 'c.$method($index)'),
     if (f.type == FieldType.f32) ('_$n\$u', 'Uint32List', 'c.u32($index)'),
+    if (f.type == FieldType.f64) ('_$n\$u', 'Int64List', 'c.i64($index)'),
     if (f.pool) ...[
       ('_$n\$off', 'Uint32List', 'c.poolOffsets($index)'),
       ('_$n\$len', 'Uint32List', 'c.poolLengths($index)'),
@@ -186,10 +188,13 @@ void _table(StringBuffer b, ComponentDef c, int index, int firstPool) {
 /// the entity changed when the stored bits differ.
 void _store(StringBuffer b, FieldDef f, String at, String value) {
   final n = f.name;
-  if (f.type == FieldType.f32) {
+  if (f.type == FieldType.f32 || f.type == FieldType.f64) {
+    final (scratch, bits) = f.type == FieldType.f32
+        ? ('scratchF', 'scratchU')
+        : ('scratchD', 'scratchL');
     b
-      ..writeln('    scratchF[0] = $value;')
-      ..writeln('    final b = scratchU[0];')
+      ..writeln('    $scratch[0] = $value;')
+      ..writeln('    final b = $bits[0];')
       ..writeln('    if (_$n\$u[$at] != b) {')
       ..writeln('      changed(id);')
       ..writeln('      _$n\$u[$at] = b;')

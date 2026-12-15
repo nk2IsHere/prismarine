@@ -58,6 +58,14 @@ final class _PoolRanges {
     return at;
   }
 
+  /// Returns true when [alloc] of [n] records would find a range.
+  bool fits(int n) {
+    for (var i = 0; i < _count; i++) {
+      if (_size[i] >= n) return true;
+    }
+    return _top + n <= records;
+  }
+
   /// Frees the range of [n] records at [at].
   void free(int at, int n) {
     var i = 0;

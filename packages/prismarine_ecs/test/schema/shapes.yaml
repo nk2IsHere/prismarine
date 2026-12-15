@@ -16,3 +16,6 @@ components:
     joints: pool f32[4]
     weights: pool u8
   Hidden:
+  Clock:
+    time: f64
+    span: f64[2]

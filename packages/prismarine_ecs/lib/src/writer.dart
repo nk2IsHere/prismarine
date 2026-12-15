@@ -289,6 +289,13 @@ final class FrameWriter extends FrameStore implements Finalizable {
     if (t.versions[id] != t.frame) t.mark(id);
   }
 
+  /// Returns true when [resizePool] of [id] in the pool field [pool] to
+  /// [records] would find room.
+  bool fitsPool(int pool, int id, int records) {
+    final r = _pools[pool];
+    return records <= r.reserved[id] || r.fits(records);
+  }
+
   // alloc-cold: the end of a store
   /// Frees the slots once every reader has detached. Throws a [StateError]
   /// when a reader is still attached after [timeout]. The slots then stay
