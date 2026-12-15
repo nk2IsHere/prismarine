@@ -88,6 +88,13 @@ final class FrameWriter extends FrameStore implements Finalizable {
       _keys2 = Uint64List(layout.capacity),
       _sortCounts = Uint32List(1024),
       _ce = layout.slots.columnsAt,
+      _slotShift = Int32List.fromList(layout.slots.shift),
+      _slotPer = Int32List.fromList(layout.slots.perRow),
+      _versionSlot = Int32List.fromList(layout.slots.versionSlot),
+      _slotsEnd = Int32List.fromList(layout.slots.slotsEnd),
+      _slotAt = Int32List(layout.slots.length),
+      _slotLen = Int32List(layout.slots.length),
+      _rowList = Int32List(maxRows),
       super._(
         layout,
         checked,
@@ -141,6 +148,17 @@ final class FrameWriter extends FrameStore implements Finalizable {
 
   /// The word of an archetype's entry that holds the column of slot 0.
   final int _ce;
+
+  /// The column slots of the layout as typed lists. The last three lists
+  /// hold the columns and the rows that copying forward collects for one
+  /// chunk.
+  final Int32List _slotShift;
+  final Int32List _slotPer;
+  final Int32List _versionSlot;
+  final Int32List _slotsEnd;
+  final Int32List _slotAt;
+  final Int32List _slotLen;
+  final Int32List _rowList;
 
   int _writing = -1;
   int _latest = -1;

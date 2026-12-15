@@ -1,8 +1,9 @@
 // Times the reads of the store by chunk and by id over 16,384 entities with a
 // Body and a Tag, a tenth of them with a Clock. It counts the bytes that
-// begin copies forward with 1 % and 10 % of the entities changed in each
-// frame. A reader on the same isolate reads the changed entities of each
-// published frame. Compile it with dart compile exe for the numbers of an AOT build.
+// begin copies forward with 1 %, 10 % and 30 % of the entities changed in
+// each frame. A reader on the same isolate reads the changed entities of each
+// published frame. Compile it with dart compile exe for the numbers of an AOT
+// build.
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -12,6 +13,9 @@ import '../test/gen/shapes.g.dart';
 
 const n = 16384;
 const frames = 200;
+
+/// The shares of the entities changed in each frame, in percent.
+const shares = [1, 10, 30];
 
 var sink = 0.0;
 
@@ -55,11 +59,11 @@ Future<void> main() async {
   store.publish();
   final rand = Random(3);
   final changes = [
-    for (final share in [100, 10])
+    for (final share in shares)
       [
         for (var f = 0; f < frames; f++)
           Int32List.fromList([
-            for (var i = 0; i < n ~/ share; i++) rand.nextInt(n),
+            for (var i = 0; i < n * share ~/ 100; i++) rand.nextInt(n),
           ]),
       ],
   ];
@@ -159,8 +163,8 @@ Future<void> main() async {
     return b;
   }
 
-  for (var c = 0; c < 2; c++) {
-    final share = c == 0 ? '1 %' : '10 %';
+  for (var c = 0; c < shares.length; c++) {
+    final share = '${shares[c]} %';
     copied = copyNs = begins = 0;
     final byChunk = await best3(c, 0);
     final byId = await best3(c, 1);

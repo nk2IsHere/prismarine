@@ -3,7 +3,8 @@ part of 'store.dart';
 /// Copying forward. Each write stamps its page of a slot with the frame. A
 /// slot that last held frame `f` gets the pages stamped after `f` from the
 /// last published slot. In a chunk whose rows kept their number and order,
-/// only the rows of a component whose version is above `f` are copied.
+/// only the rows of a component whose version is above `f` are copied, or
+/// its whole columns once that costs less.
 extension _Copy on FrameWriter {
   /// Copies into slot [to] what changed in the slot [from] since the frame
   /// that [to] last held. A poisoned slot gets every byte.
@@ -43,63 +44,84 @@ extension _Copy on FrameWriter {
     }
     final a = ci[c0 + ChunkWord.archetype];
     if (a == 0) return 0;
-    final s = layout.slots;
-    final n = s.components;
-    final sw = src.words, ai = src.archetypeInfo;
-    final e = a * _e, rows = ci[c0 + ChunkWord.rows];
+    final n = layout.slots.components;
+    final sw = src.words, dw = dst.words, ai = src.archetypeInfo;
+    final e = a * _e + _ce, rows = ci[c0 + ChunkWord.rows];
     final hdr = _hdr0 + (k << rowBits);
-    db.setRange(start, start + 4 * n, sb, start);
-    var copied = 4 * n;
     for (var c = 0; c < n; c++) {
-      final vs = s.versionSlot[c];
+      dw[hdr + c] = sw[hdr + c];
+    }
+    var copied = 4 * n;
+    final at = _slotAt, len = _slotLen, list = _rowList;
+    for (var c = 0; c < n; c++) {
+      final vs = _versionSlot[c];
       if (vs < 0 || sw[hdr + c] <= since) continue;
-      final vcol = ai[e + _ce + vs];
+      final vcol = ai[e + vs];
       if (vcol == 0) continue;
+      final end = _slotsEnd[c];
+      var slots = 0, rowBytes = 0;
+      for (var i = vs; i < end; i++) {
+        final col = ai[e + i], shift = _slotShift[i], per = _slotPer[i];
+        at[slots] = (k << chunkShift) + (col << shift);
+        len[slots] = (per << shift);
+        rowBytes += per == 0 ? 4 : per << shift;
+        slots++;
+      }
+      final limit =
+          (slots * _columnCost + rows * rowBytes * _columnByteCost) ~/
+          (slots * _rowSlotCost + rowBytes * _rowByteCost);
       final vb = (k << rowBits) + vcol;
       var changed = 0;
+      var dense = false;
       for (var r = 0; r < rows; r++) {
-        if (sw[vb + r] > since) changed++;
+        if (sw[vb + r] <= since) continue;
+        if (changed == limit) {
+          dense = true;
+          break;
+        }
+        list[changed++] = r;
       }
-      final end = s.slotsEnd[c];
-      if (4 * changed > rows) {
-        for (var i = vs; i < end; i++) {
-          final col = ai[e + _ce + i], shift = s.shift[i], per = s.perRow[i];
-          final bytes = per == 0
-              ? 4 * ((rows + 31) >> 5)
-              : (rows * per) << shift;
-          final at = (k << chunkShift) + (col << shift);
-          db.setRange(at, at + bytes, sb, at);
+      if (dense) {
+        for (var j = 0; j < slots; j++) {
+          final bytes = len[j] == 0 ? 4 * ((rows + 31) >> 5) : rows * len[j];
+          db.setRange(at[j], at[j] + bytes, sb, at[j]);
           copied += bytes;
         }
         continue;
       }
-      final dw = dst.words;
-      for (var r = 0; r < rows; r++) {
-        if (sw[vb + r] <= since) continue;
-        for (var i = vs; i < end; i++) {
-          final col = ai[e + _ce + i], shift = s.shift[i], per = s.perRow[i];
-          if (per == 0) {
-            final wi = (k << rowBits) + col + (r >> 5);
+      for (var i = 0; i < changed; i++) {
+        final r = list[i];
+        for (var j = 0; j < slots; j++) {
+          final bytes = len[j];
+          if (bytes == 0) {
+            final wi = (at[j] >> 2) + (r >> 5);
             dw[wi] = sw[wi];
             copied += 4;
-            continue;
-          }
-          final bytes = per << shift;
-          final at = (k << chunkShift) + (col << shift) + r * bytes;
-          if (bytes & 3 == 0) {
-            final w0 = at >> 2;
-            for (var j = 0; j < bytes >> 2; j++) {
-              dw[w0 + j] = sw[w0 + j];
+          } else if (bytes & 3 == 0) {
+            final w0 = (at[j] + r * bytes) >> 2;
+            for (var w = 0; w < bytes >> 2; w++) {
+              dw[w0 + w] = sw[w0 + w];
             }
+            copied += bytes;
           } else {
-            for (var j = 0; j < bytes; j++) {
-              db[at + j] = sb[at + j];
+            final b0 = at[j] + r * bytes;
+            for (var b = 0; b < bytes; b++) {
+              db[b0 + b] = sb[b0 + b];
             }
+            copied += bytes;
           }
-          copied += bytes;
         }
       }
     }
     return copied;
   }
 }
+
+/// The cost model that picks between copying the changed rows of a
+/// component and copying its columns whole, in hundredths of a nanosecond.
+/// A row costs [_rowSlotCost] per column and [_rowByteCost] per byte. A
+/// column costs [_columnCost] and [_columnByteCost] per byte of all rows.
+const _rowSlotCost = 600;
+const _rowByteCost = 25;
+const _columnCost = 2500;
+const _columnByteCost = 5;

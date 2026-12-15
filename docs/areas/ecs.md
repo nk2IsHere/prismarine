@@ -23,12 +23,12 @@ and the largest number of archetypes, 256 by default. A store that runs out of e
 A store has one arena per slot, three by default. The writer's `begin(frame)` takes a slot that no reader holds and
 copies into it what changed in the last published slot since the frame that the slot last held: the pages of 16 KB
 written since then and, in a chunk whose rows kept their number and order, only the changed rows of the changed
-components. `copiedBytes` gives the bytes of the last `begin`. Its writes change that slot only. `publish()` sends the
-slot's index to each reader as a port message. A reader holds one slot at a time. It binds each slot that it receives
-and releases the slot it held before. `release()` frees the slot early and points the reader's tables to empty views,
-where any read throws a `RangeError`. With three slots the writer waits only when a reader still holds the slot before
-the newest one. `begin` then returns false and `waitForSlot` waits for a release, bounded by a timeout. `slotWaits`
-counts these waits.
+components or their whole columns, whichever costs less. `copiedBytes` gives the bytes of the last `begin`. Its writes
+change that slot only. `publish()` sends the slot's index to each reader as a port message. A reader holds one slot at a
+time. It binds each slot that it receives and releases the slot it held before. `release()` frees the slot early and
+points the reader's tables to empty views, where any read throws a `RangeError`. With three slots the writer waits only
+when a reader still holds the slot before the newest one. `begin` then returns false and `waitForSlot` waits for a
+release, bounded by a timeout. `slotWaits` counts these waits.
 
 A checked store fills a slot that no one holds with the bytes `0xFF`, which reads as NaN in a float and as
 `0xFFFFFFFF` in an integer. Its next `begin` copies the whole slot into it. The store checks that each release comes
@@ -93,8 +93,13 @@ isolate reads the changed entities of each published frame. AOT on the same mach
 | The changed entities, four fields of three components, by chunk | 33.6 | 13.1 |
 | The same by id | 24.2 | 19.4 |
 | The same from the change log, with reads by id | 13.1 | 9.8 |
-| Bytes copied forward per frame, of a slot of 12.6 MB | 28,871 | 240,976 |
-| Time of `begin` in microseconds | 63 | 193 |
+
+Copying forward into a slot of 12.6 MB, of which the chunks in use are about 2.4 MB:
+
+| Entities changed in each frame | 1 % | 10 % | 30 % |
+|---|---|---|---|
+| Bytes copied by `begin` | 28,871 | 1,241,383 | 1,247,632 |
+| Time of `begin` in microseconds | 39 | 62 | 59 |
 
 A sweep of one float field takes 0.83 ns an entity by chunk with the column's base and index and 3.0 with `firstRow`
 and `nextRow`. By id it takes 1.24. A loop from 0 to `rows` is the fast walk of a chunk without a filter. Random reads

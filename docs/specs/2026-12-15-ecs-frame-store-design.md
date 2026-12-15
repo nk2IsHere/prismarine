@@ -94,9 +94,10 @@ entities a frame, and many components sit on a minority of the entities.
 - **Copying forward.** The writer keeps the frame of the last write of each page of 16 KB of a slot. Each slot records
   the frame it last held. `begin` copies into the new slot the pages written since that frame. In a chunk whose rows
   kept their number and order it copies only the components whose chunk version is above that frame. Of these it copies
-  the rows whose version is above it, or the whole columns when more than a quarter of the rows changed. A frame's
-  memory traffic follows what changed, not the store's size. The header and the change logs belong to the slot's own
-  frame and are not copied. A checked store poisons a free slot and copies all of it at its next `begin`.
+  the rows whose version is above it, or the whole columns once the changed rows pass the share at which a cost model of
+  the copies finds columns cheaper, about one row in nine for a component of 76 bytes a row. A frame's memory traffic
+  follows what changed, not the store's size. The header and the change logs belong to the slot's own frame and are not
+  copied. A checked store poisons a free slot and copies all of it at its next `begin`.
 - **Across isolates.** Chunk *k* is at the same offset in every slot. The archetype table, the chunk table and the
   location table are in the slot too, so a reader on another isolate walks the same structure that the writer built.
 
@@ -204,16 +205,20 @@ published frame, in nanoseconds per entity:
 | Sweep of one float field, by id or by chunk | 0.67 | 0.83 |
 | Random reads of two components by id | 1.26 | 4.98 |
 | Bytes copied by `begin`, 1 % changed | 2,752,896 | 28,871 |
-| Bytes copied by `begin`, 10 % changed | 2,752,896 | 240,976 |
-| Time of `begin` in microseconds, 1 % and 10 % changed | 135 and 133 | 63 and 193 |
+| Bytes copied by `begin`, 10 % changed | 2,752,896 | 1,241,383 |
+| Bytes copied by `begin`, 30 % changed | 2,752,896 | 1,247,632 |
+| Time of `begin` in microseconds, 1 %, 10 % and 30 % changed | 151, 158 and 141 | 39, 62 and 59 |
 | Bytes of a slot, reserved | 2,752,896 | 12,615,680 |
 
 Reads of changed entities with several components are about twice as fast. The fields of a row are in one chunk. Random
 reads by id are about four times slower: a location, a column of the archetype and the value against one load. `begin`
-moves a hundredth of the bytes at 1 % changed. At 10 % its copies of single rows take longer than one copy of step 1's
-whole slot. The point at which a chunk copies whole columns in place of rows is open. A float write of a new value takes
-10.7 ns against 5.9 in step 1, from the chunk version and the page that a mark stamps. The chunks reserve room for three
-times the entities in the archetype of every component. Only the chunks in use are touched.
+moves a hundredth of the bytes at 1 % changed. From about 10 % changed it copies the columns of the changed components
+whole and takes under half the time of one copy of step 1's whole slot. The share at which a chunk copies columns in
+place of rows comes from a cost model of both copies. Measured with the per-row cost scaled from a quarter to four
+times, the scales up to one kept `begin` at 10 % and 30 % changed below step 1. Of these only the scale of one kept the
+bytes at 1 % changed. A float write of a new value takes 10.7 ns against 5.9 in step 1, from the chunk version and the
+page that a mark stamps. The chunks reserve room for three times the entities in the archetype of every component. Only
+the chunks in use are touched.
 
 ## Steps
 
