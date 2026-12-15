@@ -65,11 +65,21 @@ final class FrameReader extends FrameStore {
   /// The number of slots that the reader keeps unbound.
   int get kept => _keptCount;
 
+  /// Returns true when the reader keeps the slot of [frame] unbound.
+  bool keeps(int frame) {
+    for (var i = 0; i < _keptCount; i++) {
+      if (_keptFrames[i] == frame) return true;
+    }
+    return false;
+  }
+
   // alloc-cold: a reader subscribes once
   /// Subscribes to the writer. [onFrame] runs with each slot that the writer
   /// publishes, from the last one published on. Without [keep] the slot is
   /// bound when [onFrame] runs. With [keep] the reader keeps each slot
-  /// unbound until [bindFrame] binds it or a later slot.
+  /// unbound until [bindFrame] binds it or a later slot, and it gets first
+  /// every published slot that the writer has not taken for a frame since,
+  /// oldest first.
   void listen(void Function(int frame) onFrame, {bool keep = false}) {
     if (_listening) throw StateError('The reader listens already.');
     _listening = true;
@@ -80,7 +90,8 @@ final class FrameReader extends FrameStore {
       return;
     }
     final port = _port = RawReceivePort(_onMessage, 'prismarine_ecs reader');
-    _writer.send(port.sendPort);
+    // alloc: a reader subscribes once
+    _writer.send(keep ? (port.sendPort, true) : port.sendPort);
   }
 
   /// Binds the kept slot of [frame] and releases the slot bound before and

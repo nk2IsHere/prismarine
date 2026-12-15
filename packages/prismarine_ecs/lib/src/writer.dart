@@ -512,7 +512,9 @@ final class FrameWriter extends FrameStore implements Finalizable {
 
   void _onControl(Object? m) {
     if (m is SendPort) {
-      _subscribe(m);
+      _subscribe(m, keep: false);
+    } else if (m case (final SendPort port, final bool keep)) {
+      _subscribe(port, keep: keep);
     } else if (m is int && m >= 0) {
       _releaseSlot(m >> 8, m & 0xFF);
     } else if (m is int) {
@@ -521,14 +523,16 @@ final class FrameWriter extends FrameStore implements Finalizable {
   }
 
   // alloc-cold: a reader subscribes once
-  void _subscribe(SendPort port) {
+  void _subscribe(SendPort port, {required bool keep}) {
     if (_closed || _closing != null) {
       port.send(_closeCode);
       return;
     }
-    final r = _addReader(port);
-    port.send(-(r + 1));
-    if (_latest >= 0) port.send(_latest);
+    final n = _addReader(port, keep: keep);
+    port.send(-(_index + 1));
+    for (var i = 0; i < n; i++) {
+      port.send(_given[i]);
+    }
   }
 
   // alloc-cold: a reader subscribes once
@@ -539,13 +543,19 @@ final class FrameWriter extends FrameStore implements Finalizable {
       reader._onMessage(_closeCode);
       return;
     }
-    reader._index = _addReader(reader);
-    if (_latest >= 0) reader._onMessage(_latest);
+    final n = _addReader(reader, keep: reader._keep);
+    reader._index = _index;
+    for (var i = 0; i < n; i++) {
+      reader._onMessage(_given[i]);
+    }
   }
 
-  /// Adds [reader] to the readers and holds the latest slot for it. Returns
-  /// its index.
-  int _addReader(Object reader) {
+  /// Adds [reader] to the readers as [_index] and holds the slots that it
+  /// gets first in [_given]. Returns their number. A reader that keeps its
+  /// slots gets every published slot that no frame has taken since, oldest
+  /// first, as a frame that it asks for may be older than the latest one.
+  /// Another reader gets the latest one.
+  int _addReader(Object reader, {required bool keep}) {
     var r = _readers.indexOf(null);
     if (r < 0) {
       r = _readers.length;
@@ -554,12 +564,36 @@ final class FrameWriter extends FrameStore implements Finalizable {
     }
     _readers[r] = reader;
     _held[r] = 0;
-    if (_latest >= 0) {
-      _holds[_latest]++;
-      _held[r] |= 1 << _latest;
+    _index = r;
+    var n = 0;
+    if (keep) {
+      for (var s = 0; s < slots; s++) {
+        if (s != _writing && _slotFrames[s] > 0) _given[n++] = s;
+      }
+      // By frame, oldest first.
+      for (var i = 1; i < n; i++) {
+        final x = _given[i];
+        var j = i - 1;
+        while (j >= 0 && _slotFrames[_given[j]] > _slotFrames[x]) {
+          _given[j + 1] = _given[j];
+          j--;
+        }
+        _given[j + 1] = x;
+      }
+    } else if (_latest >= 0) {
+      _given[n++] = _latest;
     }
-    return r;
+    for (var i = 0; i < n; i++) {
+      _holds[_given[i]]++;
+      _held[r] |= 1 << _given[i];
+    }
+    return n;
   }
+
+  /// The index of the reader that [_addReader] added and the slots that it
+  /// gets first.
+  int _index = -1;
+  final _given = Int32List(8);
 
   void _releaseSlot(int r, int s) {
     if (r >= _held.length || s >= slots || _held[r] & (1 << s) == 0) {

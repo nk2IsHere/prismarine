@@ -28,6 +28,9 @@ change that slot only. `publish()` sends the slot's index to each reader as a po
 isolate gets it within `publish` instead. A reader holds one slot at a time by default. It binds each slot that it
 receives and releases the slot it held before. A reader that listens with `keep: true` keeps each slot unbound.
 `bindFrame(frame)` binds the slot of that frame and releases the slot bound before and the kept slots of lower frames.
+Such a reader gets first every published slot that the writer has not taken for a frame since, oldest first, as the
+frame that it asks for may be older than the latest one when it subscribes. A checked store has poisoned those slots
+but the latest.
 `release()` frees the bound slot early and points the reader's tables to empty views, where any read throws a
 `RangeError`. With three slots the writer waits only when a reader still holds the slot before the newest one. `begin`
 then returns false and `waitForSlot` waits for a release, bounded by a timeout. `slotWaits` counts these waits.

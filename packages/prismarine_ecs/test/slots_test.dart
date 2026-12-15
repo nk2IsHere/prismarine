@@ -180,6 +180,31 @@ void main() {
     expect(reader.slot, -1);
   });
 
+  test('a reader that keeps its slots gets the slots that are still whole', () {
+    final plain = FrameWriter.create(
+      shapesSchema,
+      capacity: 32,
+      pools: {'Skin.joints': 8, 'Skin.weights': 8},
+    );
+    final p = ShapesTables(plain);
+    for (var f = 1; f <= 4; f++) {
+      plain.begin(f);
+      if (f == 1) p.body.add(plain.spawn());
+      p.body.setSpeed(0, f.toDouble());
+      plain.publish();
+    }
+    final reader = FrameReader.attach(shapesSchema, plain.describe());
+    final r = ShapesTables(reader);
+    final arrived = <int>[];
+    reader.listen(arrived.add, keep: true);
+    // Frame 1's slot was taken again for frame 4.
+    expect(arrived, [2, 3, 4]);
+    expect(reader.bindFrame(3), isTrue);
+    expect(r.body.speed(0), 3);
+    expect(plain.describeHolds(), 'reader 0: 0 2');
+    return plain.close();
+  });
+
   test('a reader of another schema is refused', () {
     const other = Schema('other', [ComponentDef('Body', [])]);
     expect(
