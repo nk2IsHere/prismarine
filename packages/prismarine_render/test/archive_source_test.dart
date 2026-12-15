@@ -34,7 +34,7 @@ void main() {
       expect(s.folders('')..sort(), ['Scene', 'shaders']);
       expect(s.files('Scene')..sort(), ['cooked.json', 'pool_0.glb']);
       expect(s.files('shaders'), ['bundle/metal/a.shaderbundle.gz']);
-      expect(s.exists('scene/pool_0.glb'), isTrue);
+      expect(s.exists('Scene/pool_0.glb'), isTrue);
       expect(s.exists('Scene/pool_1.glb'), isFalse);
       final scene = s.at('Scene');
       expect(utf8.decode(scene.read('pool_0.glb')), 'pool');
@@ -44,6 +44,10 @@ void main() {
         'pool',
       );
     }
+    // Only the archive source compares paths without case on every OS. A
+    // folder source compares them as its file system does.
+    expect(packed.exists('scene/pool_0.glb'), isTrue);
+    expect(utf8.decode(packed.read('SCENE/POOL_0.GLB')), 'pool');
     expect(() => packed.read('missing'), throwsA(isA<ArchiveException>()));
   });
 }
