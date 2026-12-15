@@ -79,3 +79,32 @@ packages/prismarine_loop/lib/src/gc_pacing.dart#GcPacing.idlePoint  an app's fra
 packages/prismarine_loop/lib/src/platform/metal_frames.dart#MetalFrameLimiter.beginFrame  an app's frame, at its start on macOS
 packages/prismarine_loop/lib/src/platform/mouse_look.dart#MouseLook  an app's frame, holding the pointer
 packages/prismarine_loop/lib/src/line_writer.dart#JsonLineWriter  a profiled frame, writing its line
+#
+# The ECS store is reached from an app's frame: a writer's frame from begin to
+# publish with its entities and components, the reads and writes of the
+# tables, queries and schedules, and the messages of the slots on the ports of
+# the writer and the readers. The generated tables of the test schema stand
+# for the tables of every schema.
+packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.begin  an app's frame, at its start
+packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.publish  an app's frame, at its end
+packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.spawn  an app's frame, an entity
+packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.despawn  an app's frame, an entity
+packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.addComponent  an app's frame, a component
+packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.removeComponent  an app's frame, a component
+packages/prismarine_ecs/lib/src/writer.dart#FrameWriter.resizePool  an app's frame, a pool range
+packages/prismarine_ecs/lib/src/writer.dart#FrameWriter._onControl  the writer's port, a release
+packages/prismarine_ecs/lib/src/reader.dart#FrameReader._onMessage  a reader's port, a slot
+packages/prismarine_ecs/lib/src/reader.dart#FrameReader.release  a reader's frame, at its end
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.isAlive  an app's frame, a check
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.entity  an app's frame, a handle
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.idOf  an app's frame, a handle
+packages/prismarine_ecs/lib/src/table.dart#Table.has  an app's frame, a component
+packages/prismarine_ecs/lib/src/table.dart#Table.add  an app's frame, a component
+packages/prismarine_ecs/lib/src/table.dart#Table.remove  an app's frame, a component
+packages/prismarine_ecs/lib/src/table.dart#Table.version  an app's frame, a component
+packages/prismarine_ecs/lib/src/table.dart#Table.touch  an app's frame, a component
+packages/prismarine_ecs/lib/src/query.dart#Query.first  a system, its walk
+packages/prismarine_ecs/lib/src/query.dart#Query.next  a system, its walk
+packages/prismarine_ecs/lib/src/query.dart#Query.count  a system, its walk
+packages/prismarine_ecs/lib/src/schedule.dart#Schedule.run  an app's frame, its systems
+packages/prismarine_ecs/test/gen/shapes.g.dart  an app's frame, the reads and writes of the tables

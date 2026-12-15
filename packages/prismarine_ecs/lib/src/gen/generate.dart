@@ -45,6 +45,7 @@ void _bundle(StringBuffer b, Schema schema) {
     ..writeln()
     ..writeln('/// The tables of every component of a ${schema.name} store.')
     ..writeln('final class $name {')
+    ..writeln('  // alloc-cold: a table is made once per store')
     ..writeln('  $name(FrameStore store)')
     ..writeln(
       '    : ${[for (final c in cs) '${lower(c.name)} = ${tableName(c.name)}(store)'].join(', ')};',
@@ -102,9 +103,12 @@ void _table(StringBuffer b, ComponentDef c, int index, int firstPool) {
     ..writeln('/// The columns of ${c.name} in the bound slot of a store.')
     ..writeln('final class $t extends Table {');
   if (views.isEmpty) {
-    b.writeln('  $t(FrameStore store) : super(store, index) {');
+    b
+      ..writeln('  // alloc-cold: a table is made once per store')
+      ..writeln('  $t(FrameStore store) : super(store, index) {');
   } else {
     b
+      ..writeln('  // alloc-cold: a table is made once per store')
       ..writeln('  factory $t(FrameStore store) {')
       ..writeln('    final c = store.columns(index);')
       ..writeln(
@@ -112,6 +116,7 @@ void _table(StringBuffer b, ComponentDef c, int index, int firstPool) {
       )
       ..writeln('  }')
       ..writeln()
+      ..writeln('  // alloc-cold: a table is made once per store')
       ..writeln(
         '  $t._(FrameStore store, ${[for (final v in views) 'this.${v.$1}\$s'].join(', ')})',
       )

@@ -161,16 +161,15 @@ final class FrameWriter extends FrameStore implements Finalizable {
       if (port == null) continue;
       _holds[s]++;
       _held[r] |= 1 << s;
-      // alloc: a port message per reader and frame, an int that the VM sends
-      // without a Dart object
+      // alloc: a port message, an int that is sent without a Dart object
       port.send(s);
     }
     if (old >= 0 && _holds[old] == 0) _freed(old);
   }
 
+  // alloc-cold: a wait while readers hold every slot
   /// Completes with true once a slot is free for [begin], or with false after
   /// [timeout].
-  // alloc-cold: a wait while readers hold every slot
   Future<bool> waitForSlot(Duration timeout) {
     if (_freeSlot() >= 0) return Future.value(true);
     final w = _waiter ??= Completer<bool>();
@@ -178,8 +177,8 @@ final class FrameWriter extends FrameStore implements Finalizable {
     return w.future;
   }
 
-  /// Returns the slots that each reader holds, as text for a report.
   // alloc-cold: a report
+  /// Returns the slots that each reader holds, as text for a report.
   String describeHolds() => [
     for (var r = 0; r < _readers.length; r++)
       if (_readers[r] != null)
@@ -289,10 +288,10 @@ final class FrameWriter extends FrameStore implements Finalizable {
     if (t.versions[id] != t.frame) t.mark(id);
   }
 
+  // alloc-cold: the end of a store
   /// Frees the slots, after every reader has detached. Throws a [StateError]
   /// when a reader is still attached after [timeout], and the slots stay
   /// allocated.
-  // alloc-cold: the end of a store
   Future<void> close({Duration timeout = const Duration(seconds: 5)}) async {
     if (_closed) return;
     final c = _closing ??= Completer<void>();
@@ -344,6 +343,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
     if (_waiter != null) _endWait(true);
   }
 
+  // alloc-cold: the end of a wait while readers held every slot
   void _endWait(bool ok) {
     _waitTimer?.cancel();
     _waitTimer = null;

@@ -153,6 +153,7 @@ abstract base class FrameStore {
     }
   }
 
+  // alloc-cold: a table is made once per store
   /// Returns the views of [component]'s columns in every slot.
   Columns columns(int component) => Columns._(this, component);
 
@@ -180,8 +181,7 @@ abstract base class FrameStore {
 
   /// Sets the record count of [id] in the pool field [pool], an index of
   /// [Schema.pools]. Keeps the records that fit and zeroes the new ones.
-  void resizePool(int pool, int id, int records) =>
-      _readOnly(schema.pools[pool].$1, id);
+  void resizePool(int pool, int id, int records) => _readOnlyPool(pool, id);
 }
 
 // alloc-cold: the error of a stale handle
@@ -193,5 +193,11 @@ Never _stale(Entity e) => throw StateError(
 // alloc-cold: the error of a write on a reader
 Never _readOnly(int component, int id) => throw StateError(
   'A reader wrote component $component of entity $id. '
+  'Only the writer of a store writes it.',
+);
+
+// alloc-cold: the error of a write on a reader
+Never _readOnlyPool(int pool, int id) => throw StateError(
+  'A reader resized pool $pool of entity $id. '
   'Only the writer of a store writes it.',
 );

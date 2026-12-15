@@ -5,9 +5,11 @@ part of 'store.dart';
 /// bound. It keeps its object across frames, and the store points it to each
 /// slot that it binds.
 abstract base class Table {
+  // alloc-cold: a table is made once per store
   Table(FrameStore store, int component)
     : this._(store, component, Float32List(1));
 
+  // alloc-cold: a table is made once per store
   Table._(this.store, this.component, this.scratchF)
     : scratchU = Uint32List.view(scratchF.buffer),
       track = store._slots.last.tracks[component],
@@ -80,8 +82,8 @@ final class RefSlots<T extends Table> {
   final tables = <T>[];
   final _free = <int>[];
 
-  /// Adds [t] and returns its index.
   // alloc-cold: a table is made once per store
+  /// Adds [t] and returns its index.
   int open(T t) {
     if (_free.isNotEmpty) {
       final i = _free.removeLast();

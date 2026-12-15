@@ -27,6 +27,7 @@ const shapesSchema = Schema('shapes', [
 
 /// The tables of every component of a shapes store.
 final class ShapesTables {
+  // alloc-cold: a table is made once per store
   ShapesTables(FrameStore store)
     : body = BodyTable(store),
       tag = TagTable(store),
@@ -41,6 +42,7 @@ final class ShapesTables {
 
 /// The columns of Body in the bound slot of a store.
 final class BodyTable extends Table {
+  // alloc-cold: a table is made once per store
   factory BodyTable(FrameStore store) {
     final c = store.columns(index);
     return BodyTable._(
@@ -54,6 +56,7 @@ final class BodyTable extends Table {
     );
   }
 
+  // alloc-cold: a table is made once per store
   BodyTable._(
     FrameStore store,
     this._world$s,
@@ -191,6 +194,7 @@ extension type const BodyRef._(int _bits) {
 
 /// The columns of Tag in the bound slot of a store.
 final class TagTable extends Table {
+  // alloc-cold: a table is made once per store
   factory TagTable(FrameStore store) {
     final c = store.columns(index);
     return TagTable._(
@@ -204,6 +208,7 @@ final class TagTable extends Table {
     );
   }
 
+  // alloc-cold: a table is made once per store
   TagTable._(
     FrameStore store,
     this._kind$s,
@@ -368,6 +373,7 @@ extension type const TagRef._(int _bits) {
 
 /// The columns of Skin in the bound slot of a store.
 final class SkinTable extends Table {
+  // alloc-cold: a table is made once per store
   factory SkinTable(FrameStore store) {
     final c = store.columns(index);
     return SkinTable._(
@@ -382,6 +388,7 @@ final class SkinTable extends Table {
     );
   }
 
+  // alloc-cold: a table is made once per store
   SkinTable._(
     FrameStore store,
     this._joints$s,
@@ -549,6 +556,7 @@ extension type const SkinRef._(int _bits) {
 
 /// The columns of Hidden in the bound slot of a store.
 final class HiddenTable extends Table {
+  // alloc-cold: a table is made once per store
   HiddenTable(FrameStore store) : super(store, index) {
     _ref = _refs.open(this);
   }

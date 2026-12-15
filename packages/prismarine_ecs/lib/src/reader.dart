@@ -35,9 +35,9 @@ final class FrameReader extends FrameStore {
   /// detached.
   void Function()? onClose;
 
+  // alloc-cold: a reader subscribes once
   /// Subscribes to the writer. [onFrame] runs with each slot that the writer
   /// publishes, bound, from the last one published on.
-  // alloc-cold: a reader subscribes once
   void listen(void Function(int frame) onFrame) {
     if (_port != null) throw StateError('The reader listens already.');
     _onFrame = onFrame;
@@ -51,13 +51,12 @@ final class FrameReader extends FrameStore {
     if (s < 0) return;
     _held = -1;
     _bind(_empty);
-    // alloc: a port message per frame, an int that the VM sends without a
-    // Dart object
+    // alloc: a port message, an int that is sent without a Dart object
     _writer.send(_index << 8 | s);
   }
 
-  /// Releases the slot that the reader holds and detaches from the writer.
   // alloc-cold: the end of a reader
+  /// Releases the slot that the reader holds and detaches from the writer.
   void close() {
     final port = _port;
     if (port == null) return;

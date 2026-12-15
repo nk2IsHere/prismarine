@@ -62,13 +62,13 @@ final class Columns {
     ];
   }
 
-  /// The element offset of each entity's first record in the pool [field].
   // alloc-cold: the views are made once per table
+  /// The element offset of each entity's first record in the pool [field].
   List<Uint32List> poolOffsets(int field) =>
       _words(_places.poolOffsets[field], _store.layout.capacity);
 
-  /// The record count of each entity in the pool [field].
   // alloc-cold: the views are made once per table
+  /// The record count of each entity in the pool [field].
   List<Uint32List> poolLengths(int field) =>
       _words(_places.poolLengths[field], _store.layout.capacity);
 
