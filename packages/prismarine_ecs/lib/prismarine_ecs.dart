@@ -4,7 +4,6 @@
 library;
 
 export 'src/layout.dart';
-export 'src/query.dart';
 export 'src/schedule.dart';
 export 'src/schema.dart';
 export 'src/store.dart';

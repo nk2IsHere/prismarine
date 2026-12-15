@@ -36,12 +36,15 @@ final class FieldDef {
       '${pool ? 'pool ' : ''}${type.word}${count > 1 ? '[$count]' : ''}';
 }
 
-/// A component, a record of fields that an entity has or has not.
+/// A component, a record of fields that an entity has or has not. A [single]
+/// component has one record in the store and no entity, such as the camera
+/// of a frame.
 final class ComponentDef {
-  const ComponentDef(this.name, this.fields);
+  const ComponentDef(this.name, this.fields, {this.single = false});
 
   final String name;
   final List<FieldDef> fields;
+  final bool single;
 }
 
 /// The components of a store, in the order of their indices.
@@ -54,7 +57,8 @@ final class Schema {
   /// The schema as text, one line per component with its fields in order.
   String get text => [
     for (final c in components)
-      '${c.name}(${[for (final f in c.fields) '${f.name}:${f.spec}'].join(',')})',
+      '${c.single ? 'single ' : ''}${c.name}'
+          '(${[for (final f in c.fields) '${f.name}:${f.spec}'].join(',')})',
   ].join('\n');
 
   /// The 64-bit FNV-1a hash of [text]. A reader attaches only to a store of the

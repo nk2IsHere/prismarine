@@ -106,5 +106,21 @@ packages/prismarine_ecs/lib/src/table.dart#Table.touch  an app's frame, a compon
 packages/prismarine_ecs/lib/src/query.dart#Query.first  a system, its walk
 packages/prismarine_ecs/lib/src/query.dart#Query.next  a system, its walk
 packages/prismarine_ecs/lib/src/query.dart#Query.count  a system, its walk
+packages/prismarine_ecs/lib/src/query.dart#Query.firstChunk  a system, its walk by chunk
+packages/prismarine_ecs/lib/src/query.dart#Query.nextChunk  a system, its walk by chunk
+packages/prismarine_ecs/lib/src/query.dart#Query.firstRow  a system, its walk by chunk
+packages/prismarine_ecs/lib/src/query.dart#Query.nextRow  a system, its walk by chunk
+packages/prismarine_ecs/lib/src/query.dart#Query.idAt  a system, its walk by chunk
+packages/prismarine_ecs/lib/src/table.dart#Table.view  a system, a chunk view
+packages/prismarine_ecs/lib/src/table.dart#Table.changed  an app's frame, a component
+packages/prismarine_ecs/lib/src/table.dart#SingleTable.touch  an app's frame, a single component
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.archetypeOf  an app's frame, a location
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.chunkOf  an app's frame, a location
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.rowOf  an app's frame, a location
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.archetypeHas  an app's frame, an archetype
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.firstChunk  an app's frame, the chunks of an archetype
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.nextChunk  an app's frame, the chunks of an archetype
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.rowsOf  an app's frame, a chunk
+packages/prismarine_ecs/lib/src/store.dart#FrameStore.idAt  an app's frame, a chunk
 packages/prismarine_ecs/lib/src/schedule.dart#Schedule.run  an app's frame, its systems
 packages/prismarine_ecs/test/gen/shapes.g.dart  an app's frame, the reads and writes of the tables

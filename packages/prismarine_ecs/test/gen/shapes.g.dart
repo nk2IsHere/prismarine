@@ -27,6 +27,12 @@ const shapesSchema = Schema('shapes', [
     FieldDef('time', FieldType.f64),
     FieldDef('span', FieldType.f64, count: 2),
   ]),
+  ComponentDef('Sky', [
+    FieldDef('time', FieldType.f64),
+    FieldDef('sun', FieldType.f32, count: 3),
+    FieldDef('turn', FieldType.u16),
+    FieldDef('lit', FieldType.bit),
+  ], single: true),
 ]);
 
 /// The tables of every component of a shapes store.
@@ -37,77 +43,40 @@ final class ShapesTables {
       tag = TagTable(store),
       skin = SkinTable(store),
       hidden = HiddenTable(store),
-      clock = ClockTable(store);
+      clock = ClockTable(store),
+      sky = SkyTable(store);
 
   final BodyTable body;
   final TagTable tag;
   final SkinTable skin;
   final HiddenTable hidden;
   final ClockTable clock;
+  final SkyTable sky;
 }
 
 /// The columns of Body in the bound slot of a store.
 final class BodyTable extends Table {
   // alloc-cold: a table is made once per store
-  factory BodyTable(FrameStore store) {
-    final c = store.columns(index);
-    return BodyTable._(
-      store,
-      c.f32(0),
-      c.u32(0),
-      c.f32(1),
-      c.u32(1),
-      c.f32(2),
-      c.u32(2),
-    );
-  }
-
-  // alloc-cold: a table is made once per store
-  BodyTable._(
-    FrameStore store,
-    this._world$s,
-    this._world$u$s,
-    this._speed$s,
-    this._speed$u$s,
-    this._mass$s,
-    this._mass$u$s,
-  ) : _world = _world$s.last,
-      _world$u = _world$u$s.last,
-      _speed = _speed$s.last,
-      _speed$u = _speed$u$s.last,
-      _mass = _mass$s.last,
-      _mass$u = _mass$u$s.last,
-      super(store, index) {
+  BodyTable(FrameStore store) : super(store, index, entryWords: _e) {
     _ref = _slots.open();
     _open = RefSlots.place(_open, _ref, this);
   }
 
   static const index = 0;
+  static const _e = 27;
   static final _slots = RefSlots();
   static var _open = const <BodyTable>[];
   static const worldStride = 16;
   int _ref = 0;
-  final List<Float32List> _world$s;
-  Float32List _world;
-  final List<Uint32List> _world$u$s;
-  Uint32List _world$u;
-  final List<Float32List> _speed$s;
-  Float32List _speed;
-  final List<Uint32List> _speed$u$s;
-  Uint32List _speed$u;
-  final List<Float32List> _mass$s;
-  Float32List _mass;
-  final List<Uint32List> _mass$u$s;
-  Uint32List _mass$u;
+  int _world$b = 0;
+  int _speed$b = 0;
+  int _mass$b = 0;
 
   @override
-  void bindColumns(int slot) {
-    _world = _world$s[slot];
-    _world$u = _world$u$s[slot];
-    _speed = _speed$s[slot];
-    _speed$u = _speed$u$s[slot];
-    _mass = _mass$s[slot];
-    _mass$u = _mass$u$s[slot];
+  void bindView(int e, int k) {
+    _world$b = (k << 12) + archetypeInfo[e + 8];
+    _speed$b = (k << 12) + archetypeInfo[e + 9];
+    _mass$b = (k << 12) + archetypeInfo[e + 10];
   }
 
   @override
@@ -117,65 +86,149 @@ final class BodyTable extends Table {
   @pragma('vm:prefer-inline')
   BodyRef ref(int id) => BodyRef._(_ref << 20 | id);
 
-  Float32List get worldColumn => _world;
-
   @pragma('vm:prefer-inline')
   double world(int id, int k) {
     assert(k >= 0 && k < worldStride);
-    return _world[id * worldStride + k];
+    final l = locations[id];
+    return rawF32[(l & 0xFFFFF000) +
+        archetypeInfo[(l >>> 32) * _e + 8] +
+        (l & 0xFFF) * 16 +
+        k];
   }
 
   @pragma('vm:prefer-inline')
   void setWorld(int id, int k, double v) {
-    assert(has(id) && k >= 0 && k < worldStride);
-    final i = id * worldStride + k;
+    assert(k >= 0 && k < worldStride);
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 8];
+    if (c == 0) absent(id);
+    final i = (l & 0xFFFFF000) + c + (l & 0xFFF) * 16 + k;
     scratchF[0] = v;
     final b = scratchU[0];
-    if (_world$u[i] != b) {
-      changed(id);
-      _world$u[i] = b;
+    if (rawU32[i] != b) {
+      changedIn(e, l, id);
+      rawU32[i] = b;
     }
   }
 
   void readWorld(int id, Float32List out, [int at = 0]) {
-    out.setRange(at, at + worldStride, _world, id * worldStride);
+    final l = locations[id];
+    final i =
+        (l & 0xFFFFF000) +
+        archetypeInfo[(l >>> 32) * _e + 8] +
+        (l & 0xFFF) * 16 +
+        0;
+    out.setRange(at, at + worldStride, rawF32, i);
   }
 
   void writeWorld(int id, Float32List src, [int at = 0]) {
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 8];
+    if (c == 0) absent(id);
+    final i = (l & 0xFFFFF000) + c + (l & 0xFFF) * 16 + 0;
     for (var k = 0; k < worldStride; k++) {
-      setWorld(id, k, src[at + k]);
+      scratchF[0] = src[at + k];
+      final b = scratchU[0];
+      if (rawU32[i + k] != b) {
+        changedIn(e, l, id);
+        rawU32[i + k] = b;
+      }
     }
   }
 
-  Float32List get speedColumn => _speed;
+  int get worldBase => _world$b;
 
   @pragma('vm:prefer-inline')
-  double speed(int id) => _speed[id];
+  double worldAt(int row, int k) {
+    assert(k >= 0 && k < worldStride);
+    return rawF32[_world$b + row * worldStride + k];
+  }
+
+  @pragma('vm:prefer-inline')
+  void setWorldAt(int row, int k, double v) {
+    assert(k >= 0 && k < worldStride);
+    final i = _world$b + row * worldStride + k;
+    scratchF[0] = v;
+    final b = scratchU[0];
+    if (rawU32[i] != b) {
+      changedRow(row);
+      rawU32[i] = b;
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  double speed(int id) {
+    final l = locations[id];
+    return rawF32[(l & 0xFFFFFFFF) + archetypeInfo[(l >>> 32) * _e + 9]];
+  }
 
   @pragma('vm:prefer-inline')
   void setSpeed(int id, double v) {
-    assert(has(id));
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 9];
+    if (c == 0) absent(id);
+    final i = (l & 0xFFFFFFFF) + c;
     scratchF[0] = v;
     final b = scratchU[0];
-    if (_speed$u[id] != b) {
-      changed(id);
-      _speed$u[id] = b;
+    if (rawU32[i] != b) {
+      changedIn(e, l, id);
+      rawU32[i] = b;
     }
   }
 
-  Float32List get massColumn => _mass;
+  int get speedBase => _speed$b;
 
   @pragma('vm:prefer-inline')
-  double mass(int id) => _mass[id];
+  double speedAt(int row) => rawF32[_speed$b + row];
+
+  @pragma('vm:prefer-inline')
+  void setSpeedAt(int row, double v) {
+    final i = _speed$b + row;
+    scratchF[0] = v;
+    final b = scratchU[0];
+    if (rawU32[i] != b) {
+      changedRow(row);
+      rawU32[i] = b;
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  double mass(int id) {
+    final l = locations[id];
+    return rawF32[(l & 0xFFFFFFFF) + archetypeInfo[(l >>> 32) * _e + 10]];
+  }
 
   @pragma('vm:prefer-inline')
   void setMass(int id, double v) {
-    assert(has(id));
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 10];
+    if (c == 0) absent(id);
+    final i = (l & 0xFFFFFFFF) + c;
     scratchF[0] = v;
     final b = scratchU[0];
-    if (_mass$u[id] != b) {
-      changed(id);
-      _mass$u[id] = b;
+    if (rawU32[i] != b) {
+      changedIn(e, l, id);
+      rawU32[i] = b;
+    }
+  }
+
+  int get massBase => _mass$b;
+
+  @pragma('vm:prefer-inline')
+  double massAt(int row) => rawF32[_mass$b + row];
+
+  @pragma('vm:prefer-inline')
+  void setMassAt(int row, double v) {
+    final i = _mass$b + row;
+    scratchF[0] = v;
+    final b = scratchU[0];
+    if (rawU32[i] != b) {
+      changedRow(row);
+      rawU32[i] = b;
     }
   }
 }
@@ -219,64 +272,31 @@ extension type const BodyRef._(int _bits) {
 /// The columns of Tag in the bound slot of a store.
 final class TagTable extends Table {
   // alloc-cold: a table is made once per store
-  factory TagTable(FrameStore store) {
-    final c = store.columns(index);
-    return TagTable._(
-      store,
-      c.u16(0),
-      c.u8(1),
-      c.i32(2),
-      c.u32(3),
-      c.u32(4),
-      c.u32(5),
-    );
-  }
-
-  // alloc-cold: a table is made once per store
-  TagTable._(
-    FrameStore store,
-    this._kind$s,
-    this._layer$s,
-    this._count$s,
-    this._serial$s,
-    this._shown$s,
-    this._pinned$s,
-  ) : _kind = _kind$s.last,
-      _layer = _layer$s.last,
-      _count = _count$s.last,
-      _serial = _serial$s.last,
-      _shown = _shown$s.last,
-      _pinned = _pinned$s.last,
-      super(store, index) {
+  TagTable(FrameStore store) : super(store, index, entryWords: _e) {
     _ref = _slots.open();
     _open = RefSlots.place(_open, _ref, this);
   }
 
   static const index = 1;
+  static const _e = 27;
   static final _slots = RefSlots();
   static var _open = const <TagTable>[];
   int _ref = 0;
-  final List<Uint16List> _kind$s;
-  Uint16List _kind;
-  final List<Uint8List> _layer$s;
-  Uint8List _layer;
-  final List<Int32List> _count$s;
-  Int32List _count;
-  final List<Uint32List> _serial$s;
-  Uint32List _serial;
-  final List<Uint32List> _shown$s;
-  Uint32List _shown;
-  final List<Uint32List> _pinned$s;
-  Uint32List _pinned;
+  int _kind$b = 0;
+  int _layer$b = 0;
+  int _count$b = 0;
+  int _serial$b = 0;
+  int _shown$b = 0;
+  int _pinned$b = 0;
 
   @override
-  void bindColumns(int slot) {
-    _kind = _kind$s[slot];
-    _layer = _layer$s[slot];
-    _count = _count$s[slot];
-    _serial = _serial$s[slot];
-    _shown = _shown$s[slot];
-    _pinned = _pinned$s[slot];
+  void bindView(int e, int k) {
+    _kind$b = (k << 13) + archetypeInfo[e + 12];
+    _layer$b = (k << 14) + archetypeInfo[e + 13];
+    _count$b = (k << 12) + archetypeInfo[e + 14];
+    _serial$b = (k << 12) + archetypeInfo[e + 15];
+    _shown$b = (k << 12) + archetypeInfo[e + 16];
+    _pinned$b = (k << 12) + archetypeInfo[e + 17];
   }
 
   @override
@@ -286,93 +306,233 @@ final class TagTable extends Table {
   @pragma('vm:prefer-inline')
   TagRef ref(int id) => TagRef._(_ref << 20 | id);
 
-  Uint16List get kindColumn => _kind;
-
   @pragma('vm:prefer-inline')
-  int kind(int id) => _kind[id];
+  int kind(int id) {
+    final l = locations[id];
+    return rawU16[((l & 0xFFFFF000) << 1) +
+        archetypeInfo[(l >>> 32) * _e + 12] +
+        (l & 0xFFF)];
+  }
 
   @pragma('vm:prefer-inline')
   void setKind(int id, int v) {
-    assert(has(id) && v >= 0 && v <= 0xFFFF);
-    if (_kind[id] != v) {
-      changed(id);
-      _kind[id] = v;
+    assert(v >= 0 && v <= 0xFFFF);
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 12];
+    if (c == 0) absent(id);
+    final i = ((l & 0xFFFFF000) << 1) + c + (l & 0xFFF);
+    if (rawU16[i] != v) {
+      changedIn(e, l, id);
+      rawU16[i] = v;
     }
   }
 
-  Uint8List get layerColumn => _layer;
+  int get kindBase => _kind$b;
 
   @pragma('vm:prefer-inline')
-  int layer(int id) => _layer[id];
+  int kindAt(int row) => rawU16[_kind$b + row];
+
+  @pragma('vm:prefer-inline')
+  void setKindAt(int row, int v) {
+    assert(v >= 0 && v <= 0xFFFF);
+    final i = _kind$b + row;
+    if (rawU16[i] != v) {
+      changedRow(row);
+      rawU16[i] = v;
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  int layer(int id) {
+    final l = locations[id];
+    return rawU8[((l & 0xFFFFF000) << 2) +
+        archetypeInfo[(l >>> 32) * _e + 13] +
+        (l & 0xFFF)];
+  }
 
   @pragma('vm:prefer-inline')
   void setLayer(int id, int v) {
-    assert(has(id) && v >= 0 && v <= 0xFF);
-    if (_layer[id] != v) {
-      changed(id);
-      _layer[id] = v;
+    assert(v >= 0 && v <= 0xFF);
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 13];
+    if (c == 0) absent(id);
+    final i = ((l & 0xFFFFF000) << 2) + c + (l & 0xFFF);
+    if (rawU8[i] != v) {
+      changedIn(e, l, id);
+      rawU8[i] = v;
     }
   }
 
-  Int32List get countColumn => _count;
+  int get layerBase => _layer$b;
 
   @pragma('vm:prefer-inline')
-  int count(int id) => _count[id];
+  int layerAt(int row) => rawU8[_layer$b + row];
+
+  @pragma('vm:prefer-inline')
+  void setLayerAt(int row, int v) {
+    assert(v >= 0 && v <= 0xFF);
+    final i = _layer$b + row;
+    if (rawU8[i] != v) {
+      changedRow(row);
+      rawU8[i] = v;
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  int count(int id) {
+    final l = locations[id];
+    return rawI32[(l & 0xFFFFFFFF) + archetypeInfo[(l >>> 32) * _e + 14]];
+  }
 
   @pragma('vm:prefer-inline')
   void setCount(int id, int v) {
-    assert(has(id) && v >= -0x80000000 && v <= 0x7FFFFFFF);
-    if (_count[id] != v) {
-      changed(id);
-      _count[id] = v;
+    assert(v >= -0x80000000 && v <= 0x7FFFFFFF);
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 14];
+    if (c == 0) absent(id);
+    final i = (l & 0xFFFFFFFF) + c;
+    if (rawI32[i] != v) {
+      changedIn(e, l, id);
+      rawI32[i] = v;
     }
   }
 
-  Uint32List get serialColumn => _serial;
+  int get countBase => _count$b;
 
   @pragma('vm:prefer-inline')
-  int serial(int id) => _serial[id];
+  int countAt(int row) => rawI32[_count$b + row];
+
+  @pragma('vm:prefer-inline')
+  void setCountAt(int row, int v) {
+    assert(v >= -0x80000000 && v <= 0x7FFFFFFF);
+    final i = _count$b + row;
+    if (rawI32[i] != v) {
+      changedRow(row);
+      rawI32[i] = v;
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  int serial(int id) {
+    final l = locations[id];
+    return rawU32[(l & 0xFFFFFFFF) + archetypeInfo[(l >>> 32) * _e + 15]];
+  }
 
   @pragma('vm:prefer-inline')
   void setSerial(int id, int v) {
-    assert(has(id) && v >= 0 && v <= 0xFFFFFFFF);
-    if (_serial[id] != v) {
-      changed(id);
-      _serial[id] = v;
+    assert(v >= 0 && v <= 0xFFFFFFFF);
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 15];
+    if (c == 0) absent(id);
+    final i = (l & 0xFFFFFFFF) + c;
+    if (rawU32[i] != v) {
+      changedIn(e, l, id);
+      rawU32[i] = v;
     }
   }
 
-  Uint32List get shownColumn => _shown;
+  int get serialBase => _serial$b;
 
   @pragma('vm:prefer-inline')
-  bool shown(int id) => (_shown[id >> 5] >> (id & 31)) & 1 != 0;
+  int serialAt(int row) => rawU32[_serial$b + row];
+
+  @pragma('vm:prefer-inline')
+  void setSerialAt(int row, int v) {
+    assert(v >= 0 && v <= 0xFFFFFFFF);
+    final i = _serial$b + row;
+    if (rawU32[i] != v) {
+      changedRow(row);
+      rawU32[i] = v;
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  bool shown(int id) {
+    final l = locations[id];
+    final w =
+        (l & 0xFFFFF000) +
+        archetypeInfo[(l >>> 32) * _e + 16] +
+        ((l & 0xFFF) >> 5);
+    return (rawU32[w] >> (l & 31)) & 1 != 0;
+  }
 
   @pragma('vm:prefer-inline')
   void setShown(int id, bool v) {
-    assert(has(id));
-    final w = id >> 5, m = 1 << (id & 31);
-    final o = _shown[w];
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 16];
+    if (c == 0) absent(id);
+    final w = (l & 0xFFFFF000) + c + ((l & 0xFFF) >> 5);
+    final m = 1 << (l & 31);
+    final o = rawU32[w];
     final n = v ? o | m : o & ~m;
     if (n != o) {
-      changed(id);
-      _shown[w] = n;
+      changedIn(e, l, id);
+      rawU32[w] = n;
     }
   }
 
-  Uint32List get pinnedColumn => _pinned;
+  int get shownBase => _shown$b;
 
   @pragma('vm:prefer-inline')
-  bool pinned(int id) => (_pinned[id >> 5] >> (id & 31)) & 1 != 0;
+  bool shownAt(int row) =>
+      (rawU32[_shown$b + (row >> 5)] >> (row & 31)) & 1 != 0;
+
+  @pragma('vm:prefer-inline')
+  void setShownAt(int row, bool v) {
+    final w = _shown$b + (row >> 5), m = 1 << (row & 31);
+    final o = rawU32[w];
+    final n = v ? o | m : o & ~m;
+    if (n != o) {
+      changedRow(row);
+      rawU32[w] = n;
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  bool pinned(int id) {
+    final l = locations[id];
+    final w =
+        (l & 0xFFFFF000) +
+        archetypeInfo[(l >>> 32) * _e + 17] +
+        ((l & 0xFFF) >> 5);
+    return (rawU32[w] >> (l & 31)) & 1 != 0;
+  }
 
   @pragma('vm:prefer-inline')
   void setPinned(int id, bool v) {
-    assert(has(id));
-    final w = id >> 5, m = 1 << (id & 31);
-    final o = _pinned[w];
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 17];
+    if (c == 0) absent(id);
+    final w = (l & 0xFFFFF000) + c + ((l & 0xFFF) >> 5);
+    final m = 1 << (l & 31);
+    final o = rawU32[w];
     final n = v ? o | m : o & ~m;
     if (n != o) {
-      changed(id);
-      _pinned[w] = n;
+      changedIn(e, l, id);
+      rawU32[w] = n;
+    }
+  }
+
+  int get pinnedBase => _pinned$b;
+
+  @pragma('vm:prefer-inline')
+  bool pinnedAt(int row) =>
+      (rawU32[_pinned$b + (row >> 5)] >> (row & 31)) & 1 != 0;
+
+  @pragma('vm:prefer-inline')
+  void setPinnedAt(int row, bool v) {
+    final w = _pinned$b + (row >> 5), m = 1 << (row & 31);
+    final o = rawU32[w];
+    final n = v ? o | m : o & ~m;
+    if (n != o) {
+      changedRow(row);
+      rawU32[w] = n;
     }
   }
 }
@@ -429,17 +589,8 @@ extension type const TagRef._(int _bits) {
 final class SkinTable extends Table {
   // alloc-cold: a table is made once per store
   factory SkinTable(FrameStore store) {
-    final c = store.columns(index);
-    return SkinTable._(
-      store,
-      c.f32(0),
-      c.u32(0),
-      c.poolOffsets(0),
-      c.poolLengths(0),
-      c.u8(1),
-      c.poolOffsets(1),
-      c.poolLengths(1),
-    );
+    final p0 = store.poolViews(0), p1 = store.poolViews(1);
+    return SkinTable._(store, p0.f32(), p0.u32(), p1.u8());
   }
 
   // alloc-cold: a table is made once per store
@@ -447,24 +598,19 @@ final class SkinTable extends Table {
     FrameStore store,
     this._joints$s,
     this._joints$u$s,
-    this._joints$off$s,
-    this._joints$len$s,
     this._weights$s,
-    this._weights$off$s,
-    this._weights$len$s,
   ) : _joints = _joints$s.last,
       _joints$u = _joints$u$s.last,
-      _joints$off = _joints$off$s.last,
-      _joints$len = _joints$len$s.last,
       _weights = _weights$s.last,
-      _weights$off = _weights$off$s.last,
-      _weights$len = _weights$len$s.last,
-      super(store, index) {
+      _joints$at = store.layout.poolData[0],
+      _weights$at = store.layout.poolData[1],
+      super(store, index, entryWords: _e) {
     _ref = _slots.open();
     _open = RefSlots.place(_open, _ref, this);
   }
 
   static const index = 2;
+  static const _e = 27;
   static final _slots = RefSlots();
   static var _open = const <SkinTable>[];
   static const jointsStride = 4;
@@ -476,26 +622,26 @@ final class SkinTable extends Table {
   Float32List _joints;
   final List<Uint32List> _joints$u$s;
   Uint32List _joints$u;
-  final List<Uint32List> _joints$off$s;
-  Uint32List _joints$off;
-  final List<Uint32List> _joints$len$s;
-  Uint32List _joints$len;
   final List<Uint8List> _weights$s;
   Uint8List _weights;
-  final List<Uint32List> _weights$off$s;
-  Uint32List _weights$off;
-  final List<Uint32List> _weights$len$s;
-  Uint32List _weights$len;
+  final int _joints$at;
+  final int _weights$at;
+  int _joints$o = 0, _joints$n = 0;
+  int _weights$o = 0, _weights$n = 0;
 
   @override
-  void bindColumns(int slot) {
+  void bindPools(int slot) {
     _joints = _joints$s[slot];
     _joints$u = _joints$u$s[slot];
-    _joints$off = _joints$off$s[slot];
-    _joints$len = _joints$len$s[slot];
     _weights = _weights$s[slot];
-    _weights$off = _weights$off$s[slot];
-    _weights$len = _weights$len$s[slot];
+  }
+
+  @override
+  void bindView(int e, int k) {
+    _joints$o = (k << 12) + archetypeInfo[e + 19];
+    _joints$n = (k << 12) + archetypeInfo[e + 20];
+    _weights$o = (k << 12) + archetypeInfo[e + 21];
+    _weights$n = (k << 12) + archetypeInfo[e + 22];
   }
 
   @override
@@ -507,26 +653,38 @@ final class SkinTable extends Table {
 
   Float32List get jointsData => _joints;
 
-  int jointsLength(int id) => _joints$len[id];
+  @pragma('vm:prefer-inline')
+  int jointsLength(int id) {
+    final l = locations[id];
+    final c = archetypeInfo[(l >>> 32) * _e + 20];
+    return c == 0 ? 0 : rawU32[(l & 0xFFFFFFFF) + c];
+  }
 
-  int jointsOffset(int id) => _joints$off[id];
+  @pragma('vm:prefer-inline')
+  int jointsOffset(int id) {
+    final l = locations[id];
+    final c = archetypeInfo[(l >>> 32) * _e + 19];
+    return c == 0 ? 0 : rawU32[(l & 0xFFFFFFFF) + c];
+  }
 
   @pragma('vm:prefer-inline')
   double joints(int id, int i, int k) {
-    assert(i >= 0 && i < _joints$len[id] && k >= 0 && k < jointsStride);
-    return _joints[_joints$off[id] + i * jointsStride + k];
+    assert(i >= 0 && i < jointsLength(id) && k >= 0 && k < jointsStride);
+    return _joints[jointsOffset(id) + i * jointsStride + k];
   }
 
   @pragma('vm:prefer-inline')
   void setJoints(int id, int i, int k, double v) {
-    assert(
-      has(id) && i >= 0 && i < _joints$len[id] && k >= 0 && k < jointsStride,
-    );
-    final at = _joints$off[id] + i * jointsStride + k;
+    assert(i >= 0 && k >= 0 && k < jointsStride && i < jointsLength(id));
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 19];
+    if (c == 0) absent(id);
+    final at = rawU32[(l & 0xFFFFFFFF) + c] + i * jointsStride + k;
     scratchF[0] = v;
     final b = scratchU[0];
     if (_joints$u[at] != b) {
-      changed(id);
+      poolChanged(e, l, id, _joints$at + at * 4);
       _joints$u[at] = b;
     }
   }
@@ -537,35 +695,78 @@ final class SkinTable extends Table {
   void writeJoints(int id, Float32List src) {
     final n = src.length ~/ jointsStride;
     resizeJoints(id, n);
-    final o = _joints$off[id];
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 19];
+    if (c == 0) absent(id);
+    final o = rawU32[(l & 0xFFFFFFFF) + c];
     for (var j = 0; j < n * jointsStride; j++) {
+      final at = o + j;
       scratchF[0] = src[j];
       final b = scratchU[0];
-      if (_joints$u[o + j] != b) {
-        changed(id);
-        _joints$u[o + j] = b;
+      if (_joints$u[at] != b) {
+        poolChanged(e, l, id, _joints$at + at * 4);
+        _joints$u[at] = b;
       }
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  int jointsLengthAt(int row) => rawU32[_joints$n + row];
+
+  @pragma('vm:prefer-inline')
+  int jointsOffsetAt(int row) => rawU32[_joints$o + row];
+
+  @pragma('vm:prefer-inline')
+  double jointsAt(int row, int i, int k) {
+    assert(i >= 0 && i < jointsLengthAt(row) && k >= 0 && k < jointsStride);
+    return _joints[rawU32[_joints$o + row] + i * jointsStride + k];
+  }
+
+  @pragma('vm:prefer-inline')
+  void setJointsAt(int row, int i, int k, double v) {
+    assert(i >= 0 && k >= 0 && k < jointsStride && i < jointsLengthAt(row));
+    final at = rawU32[_joints$o + row] + i * jointsStride + k;
+    scratchF[0] = v;
+    final b = scratchU[0];
+    if (_joints$u[at] != b) {
+      poolChangedRow(row, _joints$at + at * 4);
+      _joints$u[at] = b;
     }
   }
 
   Uint8List get weightsData => _weights;
 
-  int weightsLength(int id) => _weights$len[id];
+  @pragma('vm:prefer-inline')
+  int weightsLength(int id) {
+    final l = locations[id];
+    final c = archetypeInfo[(l >>> 32) * _e + 22];
+    return c == 0 ? 0 : rawU32[(l & 0xFFFFFFFF) + c];
+  }
 
-  int weightsOffset(int id) => _weights$off[id];
+  @pragma('vm:prefer-inline')
+  int weightsOffset(int id) {
+    final l = locations[id];
+    final c = archetypeInfo[(l >>> 32) * _e + 21];
+    return c == 0 ? 0 : rawU32[(l & 0xFFFFFFFF) + c];
+  }
 
   @pragma('vm:prefer-inline')
   int weights(int id, int i) {
-    assert(i >= 0 && i < _weights$len[id]);
-    return _weights[_weights$off[id] + i];
+    assert(i >= 0 && i < weightsLength(id));
+    return _weights[weightsOffset(id) + i];
   }
 
   @pragma('vm:prefer-inline')
   void setWeights(int id, int i, int v) {
-    assert(has(id) && i >= 0 && i < _weights$len[id] && v >= 0 && v <= 0xFF);
-    final at = _weights$off[id] + i;
+    assert(i >= 0 && v >= 0 && v <= 0xFF && i < weightsLength(id));
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 21];
+    if (c == 0) absent(id);
+    final at = rawU32[(l & 0xFFFFFFFF) + c] + i;
     if (_weights[at] != v) {
-      changed(id);
+      poolChanged(e, l, id, _weights$at + at * 1);
       _weights[at] = v;
     }
   }
@@ -576,12 +777,39 @@ final class SkinTable extends Table {
   void writeWeights(int id, Uint8List src) {
     final n = src.length ~/ weightsStride;
     resizeWeights(id, n);
-    final o = _weights$off[id];
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 21];
+    if (c == 0) absent(id);
+    final o = rawU32[(l & 0xFFFFFFFF) + c];
     for (var j = 0; j < n * weightsStride; j++) {
-      if (_weights[o + j] != src[j]) {
-        changed(id);
-        _weights[o + j] = src[j];
+      final at = o + j;
+      if (_weights[at] != src[j]) {
+        poolChanged(e, l, id, _weights$at + at * 1);
+        _weights[at] = src[j];
       }
+    }
+  }
+
+  @pragma('vm:prefer-inline')
+  int weightsLengthAt(int row) => rawU32[_weights$n + row];
+
+  @pragma('vm:prefer-inline')
+  int weightsOffsetAt(int row) => rawU32[_weights$o + row];
+
+  @pragma('vm:prefer-inline')
+  int weightsAt(int row, int i) {
+    assert(i >= 0 && i < weightsLengthAt(row));
+    return _weights[rawU32[_weights$o + row] + i];
+  }
+
+  @pragma('vm:prefer-inline')
+  void setWeightsAt(int row, int i, int v) {
+    assert(i >= 0 && v >= 0 && v <= 0xFF && i < weightsLengthAt(row));
+    final at = rawU32[_weights$o + row] + i;
+    if (_weights[at] != v) {
+      poolChangedRow(row, _weights$at + at * 1);
+      _weights[at] = v;
     }
   }
 }
@@ -625,18 +853,19 @@ extension type const SkinRef._(int _bits) {
 /// The columns of Hidden in the bound slot of a store.
 final class HiddenTable extends Table {
   // alloc-cold: a table is made once per store
-  HiddenTable(FrameStore store) : super(store, index) {
+  HiddenTable(FrameStore store) : super(store, index, entryWords: _e) {
     _ref = _slots.open();
     _open = RefSlots.place(_open, _ref, this);
   }
 
   static const index = 3;
+  static const _e = 27;
   static final _slots = RefSlots();
   static var _open = const <HiddenTable>[];
   int _ref = 0;
 
   @override
-  void bindColumns(int slot) {}
+  void bindView(int e, int k) {}
 
   @override
   void closeRefs() => _slots.close(_ref);
@@ -661,47 +890,24 @@ extension type const HiddenRef._(int _bits) {
 /// The columns of Clock in the bound slot of a store.
 final class ClockTable extends Table {
   // alloc-cold: a table is made once per store
-  factory ClockTable(FrameStore store) {
-    final c = store.columns(index);
-    return ClockTable._(store, c.f64(0), c.i64(0), c.f64(1), c.i64(1));
-  }
-
-  // alloc-cold: a table is made once per store
-  ClockTable._(
-    FrameStore store,
-    this._time$s,
-    this._time$u$s,
-    this._span$s,
-    this._span$u$s,
-  ) : _time = _time$s.last,
-      _time$u = _time$u$s.last,
-      _span = _span$s.last,
-      _span$u = _span$u$s.last,
-      super(store, index) {
+  ClockTable(FrameStore store) : super(store, index, entryWords: _e) {
     _ref = _slots.open();
     _open = RefSlots.place(_open, _ref, this);
   }
 
   static const index = 4;
+  static const _e = 27;
   static final _slots = RefSlots();
   static var _open = const <ClockTable>[];
   static const spanStride = 2;
   int _ref = 0;
-  final List<Float64List> _time$s;
-  Float64List _time;
-  final List<Int64List> _time$u$s;
-  Int64List _time$u;
-  final List<Float64List> _span$s;
-  Float64List _span;
-  final List<Int64List> _span$u$s;
-  Int64List _span$u;
+  int _time$b = 0;
+  int _span$b = 0;
 
   @override
-  void bindColumns(int slot) {
-    _time = _time$s[slot];
-    _time$u = _time$u$s[slot];
-    _span = _span$s[slot];
-    _span$u = _span$u$s[slot];
+  void bindView(int e, int k) {
+    _time$b = (k << 11) + archetypeInfo[e + 25];
+    _span$b = (k << 11) + archetypeInfo[e + 26];
   }
 
   @override
@@ -711,49 +917,114 @@ final class ClockTable extends Table {
   @pragma('vm:prefer-inline')
   ClockRef ref(int id) => ClockRef._(_ref << 20 | id);
 
-  Float64List get timeColumn => _time;
-
   @pragma('vm:prefer-inline')
-  double time(int id) => _time[id];
+  double time(int id) {
+    final l = locations[id];
+    return rawF64[((l & 0xFFFFF000) >>> 1) +
+        archetypeInfo[(l >>> 32) * _e + 25] +
+        (l & 0xFFF)];
+  }
 
   @pragma('vm:prefer-inline')
   void setTime(int id, double v) {
-    assert(has(id));
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 25];
+    if (c == 0) absent(id);
+    final i = ((l & 0xFFFFF000) >>> 1) + c + (l & 0xFFF);
     scratchD[0] = v;
     final b = scratchL[0];
-    if (_time$u[id] != b) {
-      changed(id);
-      _time$u[id] = b;
+    if (rawI64[i] != b) {
+      changedIn(e, l, id);
+      rawI64[i] = b;
     }
   }
 
-  Float64List get spanColumn => _span;
+  int get timeBase => _time$b;
+
+  @pragma('vm:prefer-inline')
+  double timeAt(int row) => rawF64[_time$b + row];
+
+  @pragma('vm:prefer-inline')
+  void setTimeAt(int row, double v) {
+    final i = _time$b + row;
+    scratchD[0] = v;
+    final b = scratchL[0];
+    if (rawI64[i] != b) {
+      changedRow(row);
+      rawI64[i] = b;
+    }
+  }
 
   @pragma('vm:prefer-inline')
   double span(int id, int k) {
     assert(k >= 0 && k < spanStride);
-    return _span[id * spanStride + k];
+    final l = locations[id];
+    return rawF64[((l & 0xFFFFF000) >>> 1) +
+        archetypeInfo[(l >>> 32) * _e + 26] +
+        (l & 0xFFF) * 2 +
+        k];
   }
 
   @pragma('vm:prefer-inline')
   void setSpan(int id, int k, double v) {
-    assert(has(id) && k >= 0 && k < spanStride);
-    final i = id * spanStride + k;
+    assert(k >= 0 && k < spanStride);
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 26];
+    if (c == 0) absent(id);
+    final i = ((l & 0xFFFFF000) >>> 1) + c + (l & 0xFFF) * 2 + k;
     scratchD[0] = v;
     final b = scratchL[0];
-    if (_span$u[i] != b) {
-      changed(id);
-      _span$u[i] = b;
+    if (rawI64[i] != b) {
+      changedIn(e, l, id);
+      rawI64[i] = b;
     }
   }
 
   void readSpan(int id, Float64List out, [int at = 0]) {
-    out.setRange(at, at + spanStride, _span, id * spanStride);
+    final l = locations[id];
+    final i =
+        ((l & 0xFFFFF000) >>> 1) +
+        archetypeInfo[(l >>> 32) * _e + 26] +
+        (l & 0xFFF) * 2 +
+        0;
+    out.setRange(at, at + spanStride, rawF64, i);
   }
 
   void writeSpan(int id, Float64List src, [int at = 0]) {
+    final l = locations[id];
+    final e = (l >>> 32) * _e;
+    final c = archetypeInfo[e + 26];
+    if (c == 0) absent(id);
+    final i = ((l & 0xFFFFF000) >>> 1) + c + (l & 0xFFF) * 2 + 0;
     for (var k = 0; k < spanStride; k++) {
-      setSpan(id, k, src[at + k]);
+      scratchD[0] = src[at + k];
+      final b = scratchL[0];
+      if (rawI64[i + k] != b) {
+        changedIn(e, l, id);
+        rawI64[i + k] = b;
+      }
+    }
+  }
+
+  int get spanBase => _span$b;
+
+  @pragma('vm:prefer-inline')
+  double spanAt(int row, int k) {
+    assert(k >= 0 && k < spanStride);
+    return rawF64[_span$b + row * spanStride + k];
+  }
+
+  @pragma('vm:prefer-inline')
+  void setSpanAt(int row, int k, double v) {
+    assert(k >= 0 && k < spanStride);
+    final i = _span$b + row * spanStride + k;
+    scratchD[0] = v;
+    final b = scratchL[0];
+    if (rawI64[i] != b) {
+      changedRow(row);
+      rawI64[i] = b;
     }
   }
 }
@@ -785,4 +1056,69 @@ extension type const ClockRef._(int _bits) {
 
   void writeSpan(Float64List src, [int at = 0]) =>
       _table.writeSpan(id, src, at);
+}
+
+/// The record of Sky in the bound slot of a store.
+final class SkyTable extends SingleTable {
+  // alloc-cold: a table is made once per store
+  SkyTable(FrameStore store)
+    : _time = store.layout.singleFields[index][0] >> 3,
+      _sun = store.layout.singleFields[index][1] >> 2,
+      _turn = store.layout.singleFields[index][2] >> 1,
+      _lit = store.layout.singleFields[index][3] >> 2,
+      super(store, index);
+
+  static const index = 5;
+  static const sunStride = 3;
+  final int _time;
+  final int _sun;
+  final int _turn;
+  final int _lit;
+
+  double get time => rawF64[_time];
+
+  set time(double v) {
+    scratchD[0] = v;
+    final b = scratchL[0];
+    if (rawI64[_time] != b) {
+      changedAt(_time << 3);
+      rawI64[_time] = b;
+    }
+  }
+
+  double sun(int k) {
+    assert(k >= 0 && k < sunStride);
+    return rawF32[_sun + k];
+  }
+
+  void setSun(int k, double v) {
+    assert(k >= 0 && k < sunStride);
+    final i = _sun + k;
+    scratchF[0] = v;
+    final b = scratchU[0];
+    if (rawU32[i] != b) {
+      changedAt(i << 2);
+      rawU32[i] = b;
+    }
+  }
+
+  int get turn => rawU16[_turn];
+
+  set turn(int v) {
+    assert(v >= 0 && v <= 0xFFFF);
+    if (rawU16[_turn] != v) {
+      changedAt(_turn << 1);
+      rawU16[_turn] = v;
+    }
+  }
+
+  bool get lit => rawU32[_lit] != 0;
+
+  set lit(bool v) {
+    final n = v ? 1 : 0;
+    if (rawU32[_lit] != n) {
+      changedAt(_lit << 2);
+      rawU32[_lit] = n;
+    }
+  }
 }

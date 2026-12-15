@@ -19,3 +19,9 @@ components:
   Clock:
     time: f64
     span: f64[2]
+  Sky:
+    single: true
+    time: f64
+    sun: f32[3]
+    turn: u16
+    lit: bool

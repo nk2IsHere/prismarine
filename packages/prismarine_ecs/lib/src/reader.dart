@@ -14,15 +14,21 @@ final class FrameReader extends FrameStore {
       );
     }
     return FrameReader._(
-      Layout(schema, descriptor.capacity, descriptor.pools),
+      Layout(
+        schema,
+        descriptor.capacity,
+        descriptor.pools,
+        chunks: descriptor.chunks,
+        archetypes: descriptor.archetypes,
+      ),
       descriptor.checked,
       descriptor.addresses,
       descriptor.port,
     );
   }
 
-  FrameReader._(super.layout, super.checked, super.addresses, this._writer)
-    : super._();
+  FrameReader._(Layout layout, bool checked, List<int> addresses, this._writer)
+    : super._(layout, checked, addresses, Uint32List(0));
 
   final SendPort _writer;
   RawReceivePort? _port;
@@ -95,6 +101,7 @@ final class FrameReader extends FrameStore {
     prevFrame = h[Header.prevFrame];
     highWater = h[Header.highWater];
     live = h[Header.live];
+    archetypes = h[Header.archetypes];
     final tracks = v.tracks;
     for (var c = 0; c < tracks.length; c++) {
       tracks[c].length = h[Header.logLengths + c];

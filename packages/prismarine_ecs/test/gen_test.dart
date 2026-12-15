@@ -32,10 +32,23 @@ void main() {
           '{A: {x: "f32[2]", xStride: f32}}',
       'a lower case component': 'name: s\ncomponents: {a: {x: f32}}',
       'an empty array': 'name: s\ncomponents: {A: {x: "f32[0]"}}',
+      'a single that is false': 'name: s\ncomponents: {A: {single: no}}',
+      'a single with a pool':
+          'name: s\ncomponents: {A: {single: true, x: pool f32}}',
+      'a single without fields': 'name: s\ncomponents: {A: {single: true}}',
+      'a field of a chunk view': 'name: s\ncomponents: {A: {x: f32, xAt: f32}}',
     };
     for (final e in bad.entries) {
       expect(() => parseSchema(e.value), throwsFormatException, reason: e.key);
     }
+  });
+
+  test('a component with single: true has one record', () {
+    final s = parseSchema(
+      'name: s\ncomponents:\n  A: {x: f32}\n  B: {single: true, t: f64}\n',
+    );
+    expect([for (final c in s.components) c.single], [false, true]);
+    expect(generate(s, source: 's.yaml'), contains('extends SingleTable'));
   });
 
   test('a component without fields is a tag', () {

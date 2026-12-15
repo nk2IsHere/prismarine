@@ -3,14 +3,14 @@ part of 'store.dart';
 /// The ranges of one pool field, kept by the writer. Each entity has one
 /// range of [reserved] records at most. Free ranges are kept in ascending
 /// order of their start and merged with their neighbours. A range is taken
-/// from the first free range that fits, else from the top.
+/// from the first free range that fits, else from the top. The offset and
+/// the length of each entity's range are columns of its row.
 final class _PoolRanges {
   _PoolRanges(this.records, int capacity, Layout l, this.component, int field)
     : stride = l.schema.components[component].fields[field].count,
       bytes = l.schema.components[component].fields[field].type.bytes,
-      offsets = l.components[component].poolOffsets[field] >> 2,
-      lengths = l.components[component].poolLengths[field] >> 2,
-      data = l.components[component].columns[field],
+      slot = l.slots.fieldSlots[component][field],
+      data = l.poolData[l.schema.pools.indexOf((component, field))],
       reserved = Uint32List(capacity),
       _start = Uint32List(capacity + 1),
       _size = Uint32List(capacity + 1);
@@ -23,10 +23,10 @@ final class _PoolRanges {
   final int stride;
   final int bytes;
 
-  /// The word indices of the offset and the length column in a slot and the
-  /// byte offset of the data.
-  final int offsets;
-  final int lengths;
+  /// The column slot of the offsets. The lengths are in the slot after it.
+  final int slot;
+
+  /// The byte offset of the data in a slot.
   final int data;
 
   /// The records of the range of each entity.

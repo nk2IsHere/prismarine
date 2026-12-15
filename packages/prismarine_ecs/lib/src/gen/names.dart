@@ -3,9 +3,13 @@ import '../schema.dart';
 /// The names that a field cannot take. These are the members of a generated
 /// table or ref and the reserved words and built-in identifiers of Dart.
 final reservedNames = {
-  ...'add bindColumns bits changed closeRefs component frame has hashCode id '
-          'index noSuchMethod ref remove runtimeType scratchF scratchU store '
-          'toString touch track version versions'
+  ...'absent add archetypeInfo bindPools bindView changed changedAt changedIn '
+          'changedRow chunkInfo closeRefs component frame has hashCode id '
+          'idAt idBase index locations lost noSuchMethod poolChanged '
+          'poolChangedRow rawF32 rawF64 rawI32 rawI64 rawU16 rawU32 rawU8 ref '
+          'remove runtimeType scratchD scratchF scratchL scratchU single '
+          'store toString touch track version versionAt versionBase view '
+          'viewChunk'
       .split(' '),
   ...'abstract as assert async await base break case catch class const '
           'continue covariant default deferred do dynamic else enum export '
@@ -36,10 +40,23 @@ List<String> memberNames(FieldDef f) {
       '${n}Length',
       '${n}Offset',
       '${n}Stride',
+      '${n}At',
+      'set${u}At',
+      '${n}LengthAt',
+      '${n}OffsetAt',
     ];
   }
   if (f.count > 1) {
-    return [n, 'set$u', 'read$u', 'write$u', '${n}Column', '${n}Stride'];
+    return [
+      n,
+      'set$u',
+      'read$u',
+      'write$u',
+      '${n}Stride',
+      '${n}At',
+      'set${u}At',
+      '${n}Base',
+    ];
   }
-  return [n, 'set$u', '${n}Column'];
+  return [n, 'set$u', '${n}At', 'set${u}At', '${n}Base'];
 }

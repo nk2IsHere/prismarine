@@ -1,8 +1,11 @@
 // One writer and two readers on separate isolates for many frames. The
 // writer's values follow from the frame of each write and the id. Each reader
 // checks every live entity against the version of its components, the change
-// logs against the versions and the queries against a walk of every id. Set
-// PRISMARINE_ECS_FRAMES for the number of frames, 3,000 by default.
+// logs against the versions, the queries against a walk of every id and the
+// chunk views against the reads by id. The run takes a checked store, which
+// copies whole slots, and an unchecked one, which copies forward what
+// changed. Set PRISMARINE_ECS_FRAMES for the number of frames, 3,000 by
+// default.
 import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
@@ -63,7 +66,8 @@ void spawnOne(FrameWriter s, ShapesTables w, int f) {
   }
 }
 
-/// Writes frame [f] of the run.
+/// Writes frame [f] of the run. The bodies change through chunk views, the
+/// rest by id in a second pass, which moves entities between archetypes.
 void step(FrameWriter s, ShapesTables w, Query bodies, int f) {
   if (f > 50) {
     for (var id = 0; id < s.highWater; id++) {
@@ -73,8 +77,22 @@ void step(FrameWriter s, ShapesTables w, Query bodies, int f) {
   for (var i = 0; i < (f <= 50 ? 40 : 20); i++) {
     spawnOne(s, w, f);
   }
-  for (var id = bodies.first(); id >= 0; id = bodies.next()) {
-    if ((id + f) % 5 == 0) writeBody(w, id, f);
+  final b = w.body;
+  for (var k = bodies.firstChunk(); k >= 0; k = bodies.nextChunk()) {
+    b.view(k);
+    for (var r = bodies.firstRow(); r >= 0; r = bodies.nextRow()) {
+      final id = bodies.idAt(r);
+      if ((id + f) % 5 != 0) continue;
+      b
+        ..setSpeedAt(r, body(f, id))
+        ..setMassAt(r, f.toDouble());
+      for (var j = 0; j < 16; j++) {
+        b.setWorldAt(r, j, body(f, id) + j);
+      }
+    }
+  }
+  for (var id = 0; id < s.highWater; id++) {
+    if (!s.isAlive(id)) continue;
     if ((id + f) % 7 == 0) writeTag(w, id, f);
     if (w.skin.has(id) && (id + f) % 11 == 0) writeSkin(w, id, f);
     if ((id * 3 + f) % 13 == 0) {
@@ -90,11 +108,13 @@ final class Checker {
         for (final t in [w.body, w.tag, w.skin, w.hidden])
           Query(store, all: [w.body], none: [w.hidden], changed: t),
       ],
+      views = Query(store, all: [w.body, w.tag]),
       generations = Uint32List(capacity);
 
   final FrameReader store;
   final ShapesTables w;
   final List<Query> queries;
+  final Query views;
   final Uint32List generations;
   int frames = 0, entities = 0, last = 0;
   String? error;
@@ -129,11 +149,12 @@ final class Checker {
     for (final t in [w.body, w.tag, w.skin, w.hidden]) {
       checkLog(t);
     }
+    checkViews();
     for (final q in queries) {
       for (final since in [f - 1, f - 3]) {
         final got = [
           for (var id = q.first(since: since); id >= 0; id = q.next()) id,
-        ];
+        ]..sort();
         final want = [
           for (var id = 0; id < store.highWater; id++)
             if (q.changed!.version(id) > since &&
@@ -144,6 +165,29 @@ final class Checker {
         if ('$got' != '$want') fail('query since $since gave $got, not $want');
       }
     }
+  }
+
+  /// Compares the chunk views of the bodies and the tags with the reads by
+  /// id.
+  void checkViews() {
+    final b = w.body, t = w.tag;
+    var rows = 0;
+    for (var k = views.firstChunk(); k >= 0; k = views.nextChunk()) {
+      if (!b.view(k) || !t.view(k)) fail('chunk $k lacks body or tag');
+      for (var r = views.firstRow(); r >= 0; r = views.nextRow()) {
+        final id = views.idAt(r);
+        rows++;
+        if (b.idAt(r) != id ||
+            b.speedAt(r) != b.speed(id) ||
+            b.worldAt(r, 7) != b.world(id, 7) ||
+            b.versionAt(r) != b.version(id) ||
+            t.shownAt(r) != t.shown(id) ||
+            t.kindAt(r) != t.kind(id)) {
+          fail('the view of $id at chunk $k row $r differs');
+        }
+      }
+    }
+    if (rows != store.live) fail('$rows rows in views of ${store.live}');
   }
 
   void checkBody(int id) {
@@ -180,11 +224,19 @@ final class Checker {
     if (!ok) fail('skin of $id differs from its version $v');
   }
 
+  /// Checks that the log of [t] holds the ids whose version is the frame,
+  /// in the order of the store: the entities that have the component by
+  /// archetype, then by id, then the entities that lost it by id.
   void checkLog(Table t) {
     final log = t.track.log, n = t.track.length;
+    var last = -1;
     for (var i = 0; i < n; i++) {
-      if (i > 0 && log[i] <= log[i - 1]) fail('log of ${t.component} unsorted');
-      if (t.version(log[i]) != store.frame) fail('log id ${log[i]} is old');
+      final id = log[i];
+      final group = t.has(id) ? store.archetypeOf(id) : 1 << 17;
+      final key = group << 20 | id;
+      if (key <= last) fail('log of ${t.component} out of order at $id');
+      last = key;
+      if (t.version(id) != store.frame) fail('log id $id is old');
     }
     var changed = 0;
     for (var id = 0; id < store.highWater; id++) {
@@ -226,59 +278,71 @@ void main() {
   final frames =
       int.tryParse(Platform.environment['PRISMARINE_ECS_FRAMES'] ?? '') ?? 3000;
 
-  test('one writer and two readers agree on every frame', () async {
-    final writer = FrameWriter.create(
-      shapesSchema,
-      capacity: capacity,
-      pools: pools,
-      checked: true,
+  for (final checked in [true, false]) {
+    test(
+      'one writer and two readers agree on every frame, '
+      '${checked ? 'checked' : 'copied forward'}',
+      () => run(frames, checked: checked),
+      timeout: const Timeout(Duration(minutes: 10)),
     );
-    final w = ShapesTables(writer);
-    final bodies = Query(writer, all: [w.body]);
-    final reports = ReceivePort();
-    final events = StreamIterator(reports);
-    for (var mode = 0; mode < 2; mode++) {
-      await Isolate.spawn(readerMain, (
-        writer.describe(),
-        reports.sendPort,
-        mode,
-      ));
+  }
+}
+
+Future<void> run(int frames, {required bool checked}) async {
+  final writer = FrameWriter.create(
+    shapesSchema,
+    capacity: capacity,
+    pools: pools,
+    checked: checked,
+  );
+  final w = ShapesTables(writer);
+  final bodies = Query(writer, all: [w.body]);
+  final reports = ReceivePort();
+  final events = StreamIterator(reports);
+  for (var mode = 0; mode < 2; mode++) {
+    await Isolate.spawn(readerMain, (
+      writer.describe(),
+      reports.sendPort,
+      mode,
+    ));
+  }
+  for (var i = 0; i < 2; i++) {
+    expect(await events.moveNext(), isTrue);
+    expect(events.current, 'ready');
+  }
+  for (
+    var i = 0;
+    i < 100 && writer.describeHolds().split(',').length < 2;
+    i++
+  ) {
+    await Future<void>.delayed(const Duration(milliseconds: 10));
+  }
+  expect(writer.describeHolds(), 'reader 0: , reader 1: ');
+  var copied = 0;
+  for (var f = 1; f <= frames; f++) {
+    while (!writer.begin(f)) {
+      final free = await writer.waitForSlot(const Duration(seconds: 10));
+      expect(free, isTrue, reason: 'frame $f: ${writer.describeHolds()}');
     }
-    for (var i = 0; i < 2; i++) {
-      expect(await events.moveNext(), isTrue);
-      expect(events.current, 'ready');
-    }
-    for (
-      var i = 0;
-      i < 100 && writer.describeHolds().split(',').length < 2;
-      i++
-    ) {
-      await Future<void>.delayed(const Duration(milliseconds: 10));
-    }
-    expect(writer.describeHolds(), 'reader 0: , reader 1: ');
-    for (var f = 1; f <= frames; f++) {
-      while (!writer.begin(f)) {
-        final free = await writer.waitForSlot(const Duration(seconds: 10));
-        expect(free, isTrue, reason: 'frame $f: ${writer.describeHolds()}');
-      }
-      step(writer, w, bodies, f);
-      writer.publish();
-      if (f % 4 != 0) await Future<void>.delayed(Duration.zero);
-    }
-    await writer.close(timeout: const Duration(seconds: 30));
-    final got = <List<Object?>>[];
-    for (var i = 0; i < 2; i++) {
-      expect(await events.moveNext(), isTrue);
-      got.add(events.current as List<Object?>);
-    }
-    await events.cancel();
-    print(
-      'frames $frames, waits ${writer.slotWaits}, '
-      'readers ${[for (final r in got) '${r[0]} frames ${r[1]} entities ${r[2]} unbound']}',
-    );
-    for (final r in got) {
-      expect(r[3], isNull);
-      expect(r[0], frames);
-    }
-  }, timeout: const Timeout(Duration(minutes: 10)));
+    copied += writer.copiedBytes;
+    step(writer, w, bodies, f);
+    writer.publish();
+    if (f % 4 != 0) await Future<void>.delayed(Duration.zero);
+  }
+  await writer.close(timeout: const Duration(seconds: 30));
+  final got = <List<Object?>>[];
+  for (var i = 0; i < 2; i++) {
+    expect(await events.moveNext(), isTrue);
+    got.add(events.current as List<Object?>);
+  }
+  await events.cancel();
+  print(
+    'frames $frames, checked $checked, waits ${writer.slotWaits}, '
+    'copied ${copied ~/ frames} bytes a frame of ${writer.layout.size}, '
+    'readers ${[for (final r in got) '${r[0]} frames ${r[1]} entities ${r[2]} unbound']}',
+  );
+  for (final r in got) {
+    expect(r[3], isNull);
+    expect(r[0], frames);
+  }
 }

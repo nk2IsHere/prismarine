@@ -11,8 +11,9 @@ final _type = RegExp(
 
 /// Reads a schema file, which is YAML with a `name` and a map of
 /// `components`. Each component maps its fields to their types, such as
-/// `f32`, `f64`, `f32[16]`, `bool` or `pool f32[4]`. [source] is the path of the file
-/// in error messages. Throws a [FormatException] for a schema that the
+/// `f32`, `f64`, `f32[16]`, `bool` or `pool f32[4]`. A component with
+/// `single: true` has one record and no entity. [source] is the path of the
+/// file in error messages. Throws a [FormatException] for a schema that the
 /// generator cannot write.
 Schema parseSchema(String text, {String source = 'schema'}) {
   final Object? y;
@@ -47,11 +48,27 @@ Schema parseSchema(String text, {String source = 'schema'}) {
       throw FormatException('$source: the component $c must map fields.');
     }
     final fields = <FieldDef>[];
+    var single = false;
     for (final f in (body as YamlMap?)?.entries ?? const <MapEntry>[]) {
+      if (f.key == 'single') {
+        if (f.value != true) {
+          throw FormatException(
+            '$source: the component $c has single: ${f.value}. Write '
+            'single: true for a component with one record, or leave it out.',
+          );
+        }
+        single = true;
+        continue;
+      }
       fields.add(_field(source, c, '${f.key}', '${f.value}'));
     }
     _checkMembers(source, c, fields);
-    components.add(ComponentDef(c, fields));
+    if (single && (fields.isEmpty || fields.any((f) => f.pool))) {
+      throw FormatException(
+        '$source: the single component $c needs fields and has no pool field.',
+      );
+    }
+    components.add(ComponentDef(c, fields, single: single));
   }
   return Schema(name, components);
 }
