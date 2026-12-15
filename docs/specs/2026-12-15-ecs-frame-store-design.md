@@ -46,54 +46,66 @@ and field by field (structure of arrays). A slot also holds each component's pre
 A store has `slots` arenas, three by default: the writer fills one while readers hold the newest finished one and the
 one before. Capacities are set when a store is made, from the game's needs (a scene's entity count with room). A store
 grows only by being made again with larger capacities at a point the game chooses, such as a scene switch, never in a
-frame. The arenas are freed when the store closes, with a `Finalizer` as a backstop.
+frame. The arenas are freed when the store closes, with a `NativeFinalizer` as a backstop.
 
 ### Entities
 
-An entity is a dense index into the columns, 0 to capacity − 1, with a generation counter per index so a stale handle
-is detected in checked builds. The writer allocates and frees indices from a free list in ascending order, so the same
-spawns give the same ids. Names, symbols and other strings map to ids in tables that the game builds at load and
-sends once; columns hold ids, never strings. Variable-length data, such as a skeleton's joints, sits in a pool column
-with each entity's offset and length.
+An entity is a dense index into the columns, 0 to capacity − 1, with a generation counter per index. A handle (`Entity`)
+holds the id and its generation. `idOf` refuses a stale handle in every build. The writer gives out the lowest free
+index from a min-heap of the freed ones. The same spawns give the same ids. Names, symbols and other strings map to ids
+in tables that the game builds at load and sends once; columns hold ids, never strings. Variable-length data, such as a
+skeleton's joints, is in a pool column with each entity's offset and length.
 
 ### Components and the schema
 
 A component is a named record of fields of fixed types: `f32`, `i32`, `u32`, `u16`, `u8`, `bool` (a bit), and fixed
-arrays of them, such as a 4 × 4 matrix as `f32[16]`. A schema file lists a store's components. `dart run
-prismarine_ecs:gen <schema> <out.g.dart>` writes, for each component:
+arrays of them, such as a 4 × 4 matrix as `f32[16]`. A pool field, such as `pool f32[4]`, holds a range of records per
+entity. The store gets each pool's size in records when it is made. A schema file is YAML with the schema's name and
+its components. `dart run prismarine_ecs:gen <schema> <out.g.dart>` writes, for each component:
 
-- a table class with the column views of one slot and, per field, a getter and a setter that take an entity id;
-- an extension type over the entity id (`TransformRef`) with the same fields as getters and setters, bound to the table
-  that the caller holds in scope, so code reads `t.world(id)` or `ref.x`;
-- the field layout as constants, which the store and tests use.
+- a table class with the column views of every slot and, per field, a getter and a setter that take an entity id;
+- an extension type over an int (`TransformRef`) with the same fields as getters and setters. Code reads
+  `t.world(id, k)` or `ref.x`. The int packs the id in 20 bits and the index of the table among the open tables of its
+  component on the isolate in 10 bits. A ref reads its table from that list;
+- the component's index and the strides of its array and pool fields as constants.
 
-The generated code reads `Float32List`, `Uint32List` and other views made once per slot attach, never per access. A
-setter on the writer's side writes the value, sets the entity's version for that component to the current frame and
-appends the id to the slot's change log the first time in a frame. A raw column view is there for bulk work, such as
+The generated code reads `Float32List`, `Uint32List` and other views made once per table, never per access. A table
+object lasts as long as its store. The store points the fields of each table to the views of each slot that it binds. A
+setter on the writer's side compares the bits of the new value with the stored ones and writes only when they differ. A
+write sets the entity's version for that component to the current frame and appends the id to the slot's change log the
+first time in a frame. A setter on a reader throws before it writes. A raw column view is there for bulk work, such as
 copying changed rows into a GPU buffer.
 
 ### Queries, systems and the schedule
 
 A query names the components an entity must have, those it must not have and, optionally, a component that must have
-changed since a given frame. It iterates ids in ascending order: over the presence bitsets, or over the change log
-(sorted) when a change filter is set, so a frame visits only the changed entities. A system is a function that runs
-queries and writes components on the isolate that owns them. A schedule runs a list of systems in a fixed order.
-Readers have their own schedules over the same store, read-only.
+changed since a given frame. It iterates ids in ascending order through a cursor that it keeps. Without a change filter
+it walks the presence bitsets. With one, it walks the slot's sorted change log when the frame given is at least the
+frame of the slot that the bound slot was copied from. Otherwise it walks the versions of every id, which covers a
+reader that skipped frames. The change filter includes the entities that lost the component. Listing the component in
+the required ones leaves them out. `publish` sorts each log, by a walk of the versions when the writes came out of id
+order. A system is a function that runs queries and writes components on the isolate that owns them. A schedule runs a
+list of systems in a fixed order. Readers have their own schedules over the same store, read-only.
 
 ### Across isolates
 
-The owner makes the store and calls `describe()`, which gives a sendable descriptor: the schema's hash, the
-capacities, the slot count and the slots' addresses as integers. Another isolate calls `FrameStore.attach(descriptor)`
-and gets read-only tables over the same memory. The writer's `publish(frame)` ends a slot and sends `(frame, slot)` to
-each subscribed reader's port. A port's send and receive order the memory: a reader that received the message sees
-everything written before it. A reader works on the slot it got and `release`s it with a message. The writer takes the
-next slot that no reader holds. With three slots and readers that release within a frame it never waits. If all are
-held it waits, bounded, and reports it. A new slot starts as a copy of the last published one (a `memcpy` of the
-arena, under 1 MB for a scene of mcsm's size), so readers always see complete state and the writer writes only what
-changed.
+The owner makes the store and calls `describe()`, which gives a sendable descriptor: the schema's hash, the capacities,
+the slot count, the slots' addresses as integers and the writer's port. Another isolate calls
+`FrameReader.attach(schema, descriptor)` and gets read-only tables over the same memory. Its `listen` subscribes. The
+writer replies with the reader's index and the last published slot. The writer's `begin(frame)` takes the next slot that
+no reader holds and copies the last published one into it. The writes of the frame stamp their versions with its number.
+`begin` returns false when readers hold every slot. `waitForSlot` waits, bounded. `slotWaits` counts the waits.
+`publish()` ends the slot and sends its index to each subscribed reader's port. A port's send and receive order the
+memory: a reader that received the message sees everything written before it. A reader holds one slot. It reads the
+frame and the log lengths from the slot's header, binds the slot and releases the slot it held before with a message.
+`release()` frees the slot early. With three slots and readers that release within a frame the writer never waits. A new
+slot starts as a copy of the last published one (a `memcpy` of the arena, under 1 MB for a scene of mcsm's size), so
+readers always see complete state and the writer writes only what changed.
 
-A checked build poisons a released slot's arena and records each slot's owner, so a read of a slot not held fails at
-once.
+A released slot unbinds the reader's tables in every build. They point to empty views, where a read throws at once. A
+checked store also poisons each slot that no one holds and checks each release against the readers that hold the slot.
+Its readers check that each slot arrives published and in frame order. The writer's `close()` sends the end of the store
+to each reader and frees the arenas once every reader has detached.
 
 ### Exactness
 
@@ -107,8 +119,9 @@ order.
   generation checks, slot reuse.
 - An isolate test: a writer and two readers on separate isolates for a few thousand frames, each frame's values
   checked, with the checked build's poison on.
-- The `alloc` lint over the generated code and the store's hot paths. A benchmark of accessor reads and writes against
-  plain typed lists.
+- The `alloc` lint over the generated code and the store's hot paths. The lint reads the generated tables of the test
+  schema through `alloc.extra_dirs` of its config. It counts no constructor call of an extension type. A benchmark
+  of accessor reads and writes against plain typed lists.
 
 ## Steps
 
