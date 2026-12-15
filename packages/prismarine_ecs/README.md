@@ -17,6 +17,9 @@ component without fields is a tag.
 | `f32[16]` | 16 numbers per entity, such as a 4 × 4 matrix, for any number type and count |
 | `pool f32[4]` | A range of records of 4 numbers per entity in a pool, for any number type and count |
 
+A component with `single: true` in its map, such as the camera of a frame, has one record and no entity. Its table has
+the fields as getters and setters, such as `sky.time = 1`.
+
 The generator writes a Dart library with a table class and a ref type for each component:
 
 ```sh
@@ -33,9 +36,12 @@ such as `ref.speed = 2`.
 `listen` runs a function with each published frame. The reader's tables read that frame until `release()` or the next
 frame. `begin` returns false while readers hold every slot. `waitForSlot` waits for a free one.
 
-A `Query` visits, in ascending id order, the entities that have all components of `all` and none of `none`. With
-`changed`, it visits only the entities whose component changed after the frame that `first(since: …)` gets. A `System`
-holds its queries and runs them. A `Schedule` runs its systems in order with the frame of their last run. A store made
+The store keeps the entities that have the same components together, in chunks of 16 KB with one column per field. A
+`Query` visits the entities that have all components of `all` and none of `none`, chunk by chunk in ascending id order
+within each set of components. With `changed`, it visits only the entities whose component changed after the frame
+that `first(since: …)` gets. `firstChunk` and `nextChunk` walk the same entities by chunk. A table's `view(chunk)`
+points its getters and setters by row, such as `speedAt(row)`, to one chunk. A `System` holds its queries and runs
+them. A `Schedule` runs its systems in order with the frame of their last run. A store made
 with `checked: true` fills the slots that no one holds with a poison and checks each release.
 
 ## Example
