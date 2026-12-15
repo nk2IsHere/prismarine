@@ -297,6 +297,14 @@ base class CommandBuffer extends NativeFieldWrapperClass1 {
     }
   }
 
+  /// prismarine G26: inside a completion callback of [submit], the time in
+  /// µs on the clock of `Timeline.now` at which the backend reported that the
+  /// GPU finished the command buffer. The callback itself runs later, after
+  /// the work that the UI thread does at that moment. Returns 0 outside a
+  /// completion callback and on an engine without the export.
+  static int get prismarineDoneMicros =>
+      _prismarineEngineDoneMicros ? _commandBufferDoneMicros() : 0;
+
   void submit({CompletionCallback? completionCallback}) {
     if (_submitted) {
       throw StateError('CommandBuffer has already been submitted.');
@@ -394,3 +402,21 @@ base class CommandBuffer extends NativeFieldWrapperClass1 {
     int destinationY,
   );
 }
+
+// Whether the engine reports the completion time of a command buffer (patch
+// 0055).
+final bool _prismarineEngineDoneMicros = DynamicLibrary.process()
+    .providesSymbol('InternalFlutterGpu_CommandBuffer_PrismarineDoneMicros');
+
+@Native<Int64 Function()>(
+  symbol: 'InternalFlutterGpu_CommandBuffer_PrismarineDoneMicros',
+  isLeaf: true,
+)
+external int _commandBufferDoneMicros();
+
+/// prismarine G26: whether [CommandBuffer.prismarineDoneMicros] gives the time
+/// at which the GPU finished a command buffer on the running engine and
+/// backend, Metal or Vulkan. Ask after the first use of [gpuContext].
+bool get prismarineDoneMicrosSupported =>
+    _prismarineEngineDoneMicros &&
+    (_prismarineFeaturesNative() & (1024 | 8388608)) == (1024 | 8388608);

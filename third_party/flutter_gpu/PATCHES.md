@@ -239,3 +239,16 @@ and an RTX 4060 Ti has all four. The count is 4 until an app sets another and on
   buffers at the frame table places of the records. It returns false and sends nothing when the pass sent anything
   before or a record cannot go into a unit.
 - `replayWhole` is a leaf call.
+
+## G26: the completion time of a command buffer
+
+- `command_buffer.dart` has `_prismarineEngineDoneMicros`, true when the process exports
+  `InternalFlutterGpu_CommandBuffer_PrismarineDoneMicros` of engine patch 0055, and `prismarineDoneMicrosSupported`,
+  true when the backend also has feature bit 8388608, Metal or Vulkan.
+- `CommandBuffer.prismarineDoneMicros` gives, inside a completion callback of `submit`, the time on the clock of
+  `Timeline.now` at which the backend reported that the GPU finished the command buffer. The callback runs later, after
+  the work that the UI thread does at that moment, such as the recording of the next frame. Outside a callback and on an
+  engine without the export the getter returns 0.
+- The getter is static. A submitted command buffer goes back to the free list of G15. The next frame often takes it
+  again before the callback of the frame before runs.
+- `prismarineDoneMicros` is a leaf call.
