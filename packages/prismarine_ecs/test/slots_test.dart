@@ -10,6 +10,13 @@ import 'gen/shapes.g.dart';
 Future<void> settle() => Future<void>.delayed(const Duration(milliseconds: 5));
 
 void main() {
+  test('a writer left open does not keep its isolate alive', () async {
+    final exits = ReceivePort();
+    await Isolate.spawn(_openWriter, null, onExit: exits.sendPort);
+    await exits.first.timeout(const Duration(seconds: 10));
+    exits.close();
+  });
+
   late FrameWriter writer;
   late ShapesTables w;
 
@@ -141,4 +148,17 @@ void main() {
     expect(closed, isTrue);
     expect(reader.slot, -1);
   });
+}
+
+/// Makes a store, publishes a frame and returns without closing it.
+void _openWriter(Object? _) {
+  final store = FrameWriter.create(
+    shapesSchema,
+    capacity: 8,
+    pools: {'Skin.joints': 8, 'Skin.weights': 8},
+  );
+  store
+    ..begin(1)
+    ..spawn()
+    ..publish();
 }

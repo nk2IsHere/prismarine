@@ -60,7 +60,9 @@ final class FrameWriter extends FrameStore implements Finalizable {
           ),
       ],
       super._() {
-    _control = RawReceivePort(_onControl, 'prismarine_ecs writer');
+    // The writer's isolate ends when its own work ends, readers or not.
+    _control = RawReceivePort(_onControl, 'prismarine_ecs writer')
+      ..keepIsolateAlive = false;
     for (final p in _raw) {
       _finalizer.attach(
         this,

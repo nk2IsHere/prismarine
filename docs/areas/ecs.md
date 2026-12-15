@@ -17,7 +17,7 @@ by a timeout. `slotWaits` counts these waits.
 A checked store fills a slot that no one holds with the bytes `0xFF`, which reads as NaN in a float and as
 `0xFFFFFFFF` in an integer. It checks that each release comes from a reader that holds the slot and that each slot
 arrives published and in frame order. `close()` on the writer sends each reader the end of the store and frees the
-arenas once every reader has detached.
+arenas once every reader has detached. The writer's port does not keep its isolate alive.
 
 ## Tables
 
