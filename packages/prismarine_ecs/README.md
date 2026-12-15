@@ -34,7 +34,9 @@ such as `ref.speed = 2`.
 
 `describe()` gives a descriptor that you send to another isolate. There `FrameReader.attach` attaches to the store and
 `listen` runs a function with each published frame. The reader's tables read that frame until `release()` or the next
-frame. `begin` returns false while readers hold every slot. `waitForSlot` waits for a free one.
+frame. With `keep: true` the reader keeps the frames unbound, and `bindFrame` binds the one that you read. A reader on
+the writer's isolate gets each frame within `publish`. `begin` returns false while readers hold every slot.
+`waitForSlot` waits for a free one.
 
 The store keeps the entities that have the same components together, in chunks of 16 KB with one column per field. A
 `Query` visits the entities that have all components of `all` and none of `none`, chunk by chunk in ascending id order

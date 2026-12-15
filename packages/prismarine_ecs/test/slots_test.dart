@@ -124,6 +124,62 @@ void main() {
     await writer.close();
   });
 
+  test('a reader on the writer\'s isolate gets each slot in publish', () {
+    final reader = FrameReader.attach(shapesSchema, writer.describe());
+    final r = ShapesTables(reader);
+    final seen = <String>[];
+    reader.listen((frame) => seen.add('$frame ${r.body.speed(0)}'));
+    writer.begin(1);
+    w.body.add(writer.spawn());
+    w.body.setSpeed(0, 2);
+    writer.publish();
+    expect(seen, ['1 2.0']);
+    writer.begin(2);
+    w.body.setSpeed(0, 3);
+    writer.publish();
+    expect(seen, ['1 2.0', '2 3.0']);
+    expect(writer.describeHolds(), 'reader 0: ${reader.slot}');
+    return writer.close();
+  });
+
+  test('a reader that keeps its slots binds the frame it asks for', () async {
+    final reader = FrameReader.attach(shapesSchema, writer.describe());
+    final r = ShapesTables(reader);
+    final changed = Query(reader, changed: r.body);
+    final arrived = <int>[];
+    reader.listen(arrived.add, keep: true);
+    writer.begin(1);
+    w.body.add(writer.spawn());
+    w.body.add(writer.spawn());
+    writer.publish();
+    for (var f = 2; f <= 3; f++) {
+      writer.begin(f);
+      w.body.setSpeed(f - 2, f.toDouble());
+      writer.publish();
+    }
+    expect(arrived, [1, 2, 3]);
+    expect(reader.kept, 3);
+    expect(reader.slot, -1);
+    expect(reader.bindFrame(2), isTrue);
+    expect(reader.frame, 2);
+    expect(reader.kept, 1);
+    expect(r.body.speed(0), 2);
+    expect(
+      [for (var id = changed.first(since: 1); id >= 0; id = changed.next()) id],
+      [0],
+    );
+    // Frame 1's slot is free for the writer again.
+    expect(writer.describeHolds(), 'reader 0: 1 2');
+    expect(reader.bindFrame(5), isFalse);
+    expect(reader.frame, 2);
+    expect(reader.bindFrame(3), isTrue);
+    expect(r.body.speed(1), 3);
+    expect(reader.kept, 0);
+    expect(writer.describeHolds(), 'reader 0: 2');
+    await writer.close();
+    expect(reader.slot, -1);
+  });
+
   test('a reader of another schema is refused', () {
     const other = Schema('other', [ComponentDef('Body', [])]);
     expect(

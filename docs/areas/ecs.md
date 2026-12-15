@@ -24,11 +24,13 @@ A store has one arena per slot, three by default. The writer's `begin(frame)` ta
 copies into it what changed in the last published slot since the frame that the slot last held: the pages of 16 KB
 written since then and, in a chunk whose rows kept their number and order, only the changed rows of the changed
 components or their whole columns, whichever costs less. `copiedBytes` gives the bytes of the last `begin`. Its writes
-change that slot only. `publish()` sends the slot's index to each reader as a port message. A reader holds one slot at a
-time. It binds each slot that it receives and releases the slot it held before. `release()` frees the slot early and
-points the reader's tables to empty views, where any read throws a `RangeError`. With three slots the writer waits only
-when a reader still holds the slot before the newest one. `begin` then returns false and `waitForSlot` waits for a
-release, bounded by a timeout. `slotWaits` counts these waits.
+change that slot only. `publish()` sends the slot's index to each reader as a port message. A reader on the writer's
+isolate gets it within `publish` instead. A reader holds one slot at a time by default. It binds each slot that it
+receives and releases the slot it held before. A reader that listens with `keep: true` keeps each slot unbound.
+`bindFrame(frame)` binds the slot of that frame and releases the slot bound before and the kept slots of lower frames.
+`release()` frees the bound slot early and points the reader's tables to empty views, where any read throws a
+`RangeError`. With three slots the writer waits only when a reader still holds the slot before the newest one. `begin`
+then returns false and `waitForSlot` waits for a release, bounded by a timeout. `slotWaits` counts these waits.
 
 A checked store fills a slot that no one holds with the bytes `0xFF`, which reads as NaN in a float and as
 `0xFFFFFFFF` in an integer. Its next `begin` copies the whole slot into it. The store checks that each release comes

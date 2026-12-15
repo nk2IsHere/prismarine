@@ -104,6 +104,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
     // The writer's isolate ends when its own work ends, readers or not.
     _control = RawReceivePort(_onControl, 'prismarine_ecs writer')
       ..keepIsolateAlive = false;
+    _onIsolate[_control.sendPort] = this;
     for (final p in _raw) {
       _finalizer.attach(
         this,
@@ -115,6 +116,10 @@ final class FrameWriter extends FrameStore implements Finalizable {
   }
 
   static final _finalizer = NativeFinalizer(calloc.nativeFree);
+
+  /// The open writers of this isolate by their port, which a reader on the
+  /// same isolate finds by its descriptor.
+  static final _onIsolate = <SendPort, FrameWriter>{};
 
   final List<Pointer<Uint8>> _raw;
   late final RawReceivePort _control;
@@ -163,7 +168,10 @@ final class FrameWriter extends FrameStore implements Finalizable {
   int _writing = -1;
   int _latest = -1;
   int _latestFrame = 0;
-  final _readers = <SendPort?>[];
+
+  /// Each reader's port, or the reader itself on this isolate. Null for a
+  /// reader that has detached.
+  final _readers = <Object?>[];
   final _held = <int>[];
   Completer<bool>? _waiter;
   Timer? _waitTimer;
@@ -251,15 +259,26 @@ final class FrameWriter extends FrameStore implements Finalizable {
     _latestFrame = frame;
     _writing = -1;
     _bind(_empty);
+    var local = false;
     for (var r = 0; r < _readers.length; r++) {
-      final port = _readers[r];
-      if (port == null) continue;
+      final reader = _readers[r];
+      if (reader == null) continue;
       _holds[s]++;
       _held[r] |= 1 << s;
-      // alloc: a port message, an int that is sent without a Dart object
-      port.send(s);
+      if (reader is SendPort) {
+        // alloc: a port message, an int that is sent without a Dart object
+        reader.send(s);
+      } else {
+        local = true;
+      }
     }
     if (old >= 0 && _holds[old] == 0) _freed(old);
+    if (!local) return;
+    // A reader on this isolate gets the slot last. Its release of the slot
+    // it held frees that slot here.
+    for (var r = 0; r < _readers.length; r++) {
+      if (_readers[r] case final FrameReader reader) reader._onMessage(s);
+    }
   }
 
   // alloc-cold: a wait while readers hold every slot
@@ -415,12 +434,18 @@ final class FrameWriter extends FrameStore implements Finalizable {
     _writing = -1;
     _bind(_empty);
     var attached = false;
-    for (final port in _readers) {
-      if (port == null) continue;
-      port.send(_closeCode);
+    for (final reader in _readers) {
+      if (reader is! SendPort) continue;
+      reader.send(_closeCode);
       attached = true;
     }
-    if (!attached) _finishClose();
+    // A reader on this isolate detaches within the call.
+    for (var r = 0; r < _readers.length; r++) {
+      if (_readers[r] case final FrameReader reader) {
+        reader._onMessage(_closeCode);
+      }
+    }
+    if (!attached && !_closed) _finishClose();
     final done = await c.future
         .then((_) => true)
         .timeout(timeout, onTimeout: () => false);
@@ -501,20 +526,39 @@ final class FrameWriter extends FrameStore implements Finalizable {
       port.send(_closeCode);
       return;
     }
+    final r = _addReader(port);
+    port.send(-(r + 1));
+    if (_latest >= 0) port.send(_latest);
+  }
+
+  // alloc-cold: a reader subscribes once
+  /// Subscribes [reader] of this isolate, which gets each slot within
+  /// [publish].
+  void _subscribeLocal(FrameReader reader) {
+    if (_closed || _closing != null) {
+      reader._onMessage(_closeCode);
+      return;
+    }
+    reader._index = _addReader(reader);
+    if (_latest >= 0) reader._onMessage(_latest);
+  }
+
+  /// Adds [reader] to the readers and holds the latest slot for it. Returns
+  /// its index.
+  int _addReader(Object reader) {
     var r = _readers.indexOf(null);
     if (r < 0) {
       r = _readers.length;
       _readers.add(null);
       _held.add(0);
     }
-    _readers[r] = port;
+    _readers[r] = reader;
     _held[r] = 0;
-    port.send(-(r + 1));
     if (_latest >= 0) {
       _holds[_latest]++;
       _held[r] |= 1 << _latest;
-      port.send(_latest);
     }
+    return r;
   }
 
   void _releaseSlot(int r, int s) {
@@ -533,7 +577,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
       if (_held[r] & (1 << s) != 0) _releaseSlot(r, s);
     }
     _readers[r] = null;
-    if (_closing == null) return;
+    if (_closing == null || _closed) return;
     for (final port in _readers) {
       if (port != null) return;
     }
@@ -543,6 +587,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
   // alloc-cold: the end of a store
   void _finishClose() {
     _closed = true;
+    _onIsolate.remove(_control.sendPort);
     _control.close();
     for (var i = 0; i < _tables.length; i++) {
       _tables[i].closeRefs();
