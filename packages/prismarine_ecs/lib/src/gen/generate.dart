@@ -1,6 +1,9 @@
 import '../schema.dart';
 import 'names.dart';
 
+/// The pragma of the accessors, which a loop inlines.
+const _inline = "  @pragma('vm:prefer-inline')";
+
 /// Returns the Dart library of the tables of [schema], unformatted. [source]
 /// is the name of the schema file for the header.
 String generate(Schema schema, {required String source}) {
@@ -125,11 +128,13 @@ void _table(StringBuffer b, ComponentDef c, int index, int firstPool) {
       );
   }
   b
-    ..writeln('    _ref = _refs.open(this);')
+    ..writeln('    _ref = _slots.open();')
+    ..writeln('    _open = RefSlots.place(_open, _ref, this);')
     ..writeln('  }')
     ..writeln()
     ..writeln('  static const index = $index;')
-    ..writeln('  static final _refs = RefSlots<$t>();');
+    ..writeln('  static final _slots = RefSlots();')
+    ..writeln('  static var _open = const <$t>[];');
   var pool = firstPool;
   for (final f in c.fields) {
     if (f.count > 1 || f.pool) {
@@ -154,11 +159,12 @@ void _table(StringBuffer b, ComponentDef c, int index, int firstPool) {
     ..writeln('  }')
     ..writeln()
     ..writeln('  @override')
-    ..writeln('  void closeRefs() => _refs.close(_ref);')
+    ..writeln('  void closeRefs() => _slots.close(_ref);')
     ..writeln()
     ..writeln(
       '  /// Returns the ref of [id], which reads and writes it by field.',
     )
+    ..writeln(_inline)
     ..writeln(
       '  ${refName(c.name)} ref(int id) => ${refName(c.name)}._(_ref << 20 | id);',
     );
@@ -204,8 +210,10 @@ void _scalar(StringBuffer b, FieldDef f) {
     ..writeln()
     ..writeln('  $list get ${n}Column => _$n;')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  $value $n(int id) => _$n[id];')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  void set$u(int id, $value v) {')
     ..writeln('    assert(has(id)${_range(f.type, 'v')});');
   _store(b, f, 'id', 'v');
@@ -218,8 +226,10 @@ void _bit(StringBuffer b, FieldDef f) {
     ..writeln()
     ..writeln('  Uint32List get ${n}Column => _$n;')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  bool $n(int id) => (_$n[id >> 5] >> (id & 31)) & 1 != 0;')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  void set$u(int id, bool v) {')
     ..writeln('    assert(has(id));')
     ..writeln('    final w = id >> 5, m = 1 << (id & 31);')
@@ -239,11 +249,13 @@ void _array(StringBuffer b, FieldDef f) {
     ..writeln()
     ..writeln('  $list get ${n}Column => _$n;')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  $value $n(int id, int k) {')
     ..writeln('    assert(k >= 0 && k < $s);')
     ..writeln('    return _$n[id * $s + k];')
     ..writeln('  }')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  void set$u(int id, int k, $value v) {')
     ..writeln('    assert(has(id) && k >= 0 && k < $s${_range(f.type, 'v')});')
     ..writeln('    final i = id * $s + k;');
@@ -277,11 +289,13 @@ void _pool(StringBuffer b, FieldDef f) {
     ..writeln()
     ..writeln('  int ${n}Offset(int id) => _$n\$off[id];')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  $value $n(int id, int i$kParam) {')
     ..writeln('    assert(i >= 0 && i < _$n\$len[id]$kCheck);')
     ..writeln('    return _$n[$at];')
     ..writeln('  }')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  void set$u(int id, int i$kParam, $value v) {')
     ..writeln(
       '    assert(has(id) && i >= 0 && i < _$n\$len[id]$kCheck${_range(f.type, 'v')});',
@@ -318,10 +332,13 @@ void _ref(StringBuffer b, ComponentDef c) {
     ..writeln()
     ..writeln('/// One entity\'s ${c.name}, read and written by field.')
     ..writeln('extension type const $r._(int _bits) {')
-    ..writeln('  $t get _table => $t._refs.tables[_bits >> 20];')
+    ..writeln(_inline)
+    ..writeln('  $t get _table => $t._open[_bits >> 20];')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  int get id => _bits & 0xFFFFF;')
     ..writeln()
+    ..writeln(_inline)
     ..writeln('  bool get has => _table.has(id);');
   for (final f in c.fields) {
     final n = f.name, u = upper(n);
@@ -333,8 +350,10 @@ void _ref(StringBuffer b, ComponentDef c) {
       b
         ..writeln('  int get ${n}Length => _table.${n}Length(id);')
         ..writeln()
+        ..writeln(_inline)
         ..writeln('  $value $n(int i$kp) => _table.$n(id, i$ka);')
         ..writeln()
+        ..writeln(_inline)
         ..writeln(
           '  void set$u(int i$kp, $value v) => _table.set$u(id, i$ka, v);',
         )
@@ -344,8 +363,10 @@ void _ref(StringBuffer b, ComponentDef c) {
         ..writeln('  void write$u($list src) => _table.write$u(id, src);');
     } else if (f.count > 1) {
       b
+        ..writeln(_inline)
         ..writeln('  $value $n(int k) => _table.$n(id, k);')
         ..writeln()
+        ..writeln(_inline)
         ..writeln('  void set$u(int k, $value v) => _table.set$u(id, k, v);')
         ..writeln()
         ..writeln(
@@ -357,8 +378,10 @@ void _ref(StringBuffer b, ComponentDef c) {
         );
     } else {
       b
+        ..writeln(_inline)
         ..writeln('  $value get $n => _table.$n(id);')
         ..writeln()
+        ..writeln(_inline)
         ..writeln('  set $n($value v) => _table.set$u(id, v);');
     }
   }

@@ -72,11 +72,13 @@ final class BodyTable extends Table {
       _mass = _mass$s.last,
       _mass$u = _mass$u$s.last,
       super(store, index) {
-    _ref = _refs.open(this);
+    _ref = _slots.open();
+    _open = RefSlots.place(_open, _ref, this);
   }
 
   static const index = 0;
-  static final _refs = RefSlots<BodyTable>();
+  static final _slots = RefSlots();
+  static var _open = const <BodyTable>[];
   static const worldStride = 16;
   int _ref = 0;
   final List<Float32List> _world$s;
@@ -103,18 +105,21 @@ final class BodyTable extends Table {
   }
 
   @override
-  void closeRefs() => _refs.close(_ref);
+  void closeRefs() => _slots.close(_ref);
 
   /// Returns the ref of [id], which reads and writes it by field.
+  @pragma('vm:prefer-inline')
   BodyRef ref(int id) => BodyRef._(_ref << 20 | id);
 
   Float32List get worldColumn => _world;
 
+  @pragma('vm:prefer-inline')
   double world(int id, int k) {
     assert(k >= 0 && k < worldStride);
     return _world[id * worldStride + k];
   }
 
+  @pragma('vm:prefer-inline')
   void setWorld(int id, int k, double v) {
     assert(has(id) && k >= 0 && k < worldStride);
     final i = id * worldStride + k;
@@ -138,8 +143,10 @@ final class BodyTable extends Table {
 
   Float32List get speedColumn => _speed;
 
+  @pragma('vm:prefer-inline')
   double speed(int id) => _speed[id];
 
+  @pragma('vm:prefer-inline')
   void setSpeed(int id, double v) {
     assert(has(id));
     scratchF[0] = v;
@@ -152,8 +159,10 @@ final class BodyTable extends Table {
 
   Float32List get massColumn => _mass;
 
+  @pragma('vm:prefer-inline')
   double mass(int id) => _mass[id];
 
+  @pragma('vm:prefer-inline')
   void setMass(int id, double v) {
     assert(has(id));
     scratchF[0] = v;
@@ -167,14 +176,19 @@ final class BodyTable extends Table {
 
 /// One entity's Body, read and written by field.
 extension type const BodyRef._(int _bits) {
-  BodyTable get _table => BodyTable._refs.tables[_bits >> 20];
+  @pragma('vm:prefer-inline')
+  BodyTable get _table => BodyTable._open[_bits >> 20];
 
+  @pragma('vm:prefer-inline')
   int get id => _bits & 0xFFFFF;
 
+  @pragma('vm:prefer-inline')
   bool get has => _table.has(id);
 
+  @pragma('vm:prefer-inline')
   double world(int k) => _table.world(id, k);
 
+  @pragma('vm:prefer-inline')
   void setWorld(int k, double v) => _table.setWorld(id, k, v);
 
   void readWorld(Float32List out, [int at = 0]) =>
@@ -183,12 +197,16 @@ extension type const BodyRef._(int _bits) {
   void writeWorld(Float32List src, [int at = 0]) =>
       _table.writeWorld(id, src, at);
 
+  @pragma('vm:prefer-inline')
   double get speed => _table.speed(id);
 
+  @pragma('vm:prefer-inline')
   set speed(double v) => _table.setSpeed(id, v);
 
+  @pragma('vm:prefer-inline')
   double get mass => _table.mass(id);
 
+  @pragma('vm:prefer-inline')
   set mass(double v) => _table.setMass(id, v);
 }
 
@@ -224,11 +242,13 @@ final class TagTable extends Table {
       _shown = _shown$s.last,
       _pinned = _pinned$s.last,
       super(store, index) {
-    _ref = _refs.open(this);
+    _ref = _slots.open();
+    _open = RefSlots.place(_open, _ref, this);
   }
 
   static const index = 1;
-  static final _refs = RefSlots<TagTable>();
+  static final _slots = RefSlots();
+  static var _open = const <TagTable>[];
   int _ref = 0;
   final List<Uint16List> _kind$s;
   Uint16List _kind;
@@ -254,15 +274,18 @@ final class TagTable extends Table {
   }
 
   @override
-  void closeRefs() => _refs.close(_ref);
+  void closeRefs() => _slots.close(_ref);
 
   /// Returns the ref of [id], which reads and writes it by field.
+  @pragma('vm:prefer-inline')
   TagRef ref(int id) => TagRef._(_ref << 20 | id);
 
   Uint16List get kindColumn => _kind;
 
+  @pragma('vm:prefer-inline')
   int kind(int id) => _kind[id];
 
+  @pragma('vm:prefer-inline')
   void setKind(int id, int v) {
     assert(has(id) && v >= 0 && v <= 0xFFFF);
     if (_kind[id] != v) {
@@ -273,8 +296,10 @@ final class TagTable extends Table {
 
   Uint8List get layerColumn => _layer;
 
+  @pragma('vm:prefer-inline')
   int layer(int id) => _layer[id];
 
+  @pragma('vm:prefer-inline')
   void setLayer(int id, int v) {
     assert(has(id) && v >= 0 && v <= 0xFF);
     if (_layer[id] != v) {
@@ -285,8 +310,10 @@ final class TagTable extends Table {
 
   Int32List get countColumn => _count;
 
+  @pragma('vm:prefer-inline')
   int count(int id) => _count[id];
 
+  @pragma('vm:prefer-inline')
   void setCount(int id, int v) {
     assert(has(id) && v >= -0x80000000 && v <= 0x7FFFFFFF);
     if (_count[id] != v) {
@@ -297,8 +324,10 @@ final class TagTable extends Table {
 
   Uint32List get serialColumn => _serial;
 
+  @pragma('vm:prefer-inline')
   int serial(int id) => _serial[id];
 
+  @pragma('vm:prefer-inline')
   void setSerial(int id, int v) {
     assert(has(id) && v >= 0 && v <= 0xFFFFFFFF);
     if (_serial[id] != v) {
@@ -309,8 +338,10 @@ final class TagTable extends Table {
 
   Uint32List get shownColumn => _shown;
 
+  @pragma('vm:prefer-inline')
   bool shown(int id) => (_shown[id >> 5] >> (id & 31)) & 1 != 0;
 
+  @pragma('vm:prefer-inline')
   void setShown(int id, bool v) {
     assert(has(id));
     final w = id >> 5, m = 1 << (id & 31);
@@ -324,8 +355,10 @@ final class TagTable extends Table {
 
   Uint32List get pinnedColumn => _pinned;
 
+  @pragma('vm:prefer-inline')
   bool pinned(int id) => (_pinned[id >> 5] >> (id & 31)) & 1 != 0;
 
+  @pragma('vm:prefer-inline')
   void setPinned(int id, bool v) {
     assert(has(id));
     final w = id >> 5, m = 1 << (id & 31);
@@ -340,34 +373,49 @@ final class TagTable extends Table {
 
 /// One entity's Tag, read and written by field.
 extension type const TagRef._(int _bits) {
-  TagTable get _table => TagTable._refs.tables[_bits >> 20];
+  @pragma('vm:prefer-inline')
+  TagTable get _table => TagTable._open[_bits >> 20];
 
+  @pragma('vm:prefer-inline')
   int get id => _bits & 0xFFFFF;
 
+  @pragma('vm:prefer-inline')
   bool get has => _table.has(id);
 
+  @pragma('vm:prefer-inline')
   int get kind => _table.kind(id);
 
+  @pragma('vm:prefer-inline')
   set kind(int v) => _table.setKind(id, v);
 
+  @pragma('vm:prefer-inline')
   int get layer => _table.layer(id);
 
+  @pragma('vm:prefer-inline')
   set layer(int v) => _table.setLayer(id, v);
 
+  @pragma('vm:prefer-inline')
   int get count => _table.count(id);
 
+  @pragma('vm:prefer-inline')
   set count(int v) => _table.setCount(id, v);
 
+  @pragma('vm:prefer-inline')
   int get serial => _table.serial(id);
 
+  @pragma('vm:prefer-inline')
   set serial(int v) => _table.setSerial(id, v);
 
+  @pragma('vm:prefer-inline')
   bool get shown => _table.shown(id);
 
+  @pragma('vm:prefer-inline')
   set shown(bool v) => _table.setShown(id, v);
 
+  @pragma('vm:prefer-inline')
   bool get pinned => _table.pinned(id);
 
+  @pragma('vm:prefer-inline')
   set pinned(bool v) => _table.setPinned(id, v);
 }
 
@@ -406,11 +454,13 @@ final class SkinTable extends Table {
       _weights$off = _weights$off$s.last,
       _weights$len = _weights$len$s.last,
       super(store, index) {
-    _ref = _refs.open(this);
+    _ref = _slots.open();
+    _open = RefSlots.place(_open, _ref, this);
   }
 
   static const index = 2;
-  static final _refs = RefSlots<SkinTable>();
+  static final _slots = RefSlots();
+  static var _open = const <SkinTable>[];
   static const jointsStride = 4;
   static const _joints$pool = 0;
   static const weightsStride = 1;
@@ -443,9 +493,10 @@ final class SkinTable extends Table {
   }
 
   @override
-  void closeRefs() => _refs.close(_ref);
+  void closeRefs() => _slots.close(_ref);
 
   /// Returns the ref of [id], which reads and writes it by field.
+  @pragma('vm:prefer-inline')
   SkinRef ref(int id) => SkinRef._(_ref << 20 | id);
 
   Float32List get jointsData => _joints;
@@ -454,11 +505,13 @@ final class SkinTable extends Table {
 
   int jointsOffset(int id) => _joints$off[id];
 
+  @pragma('vm:prefer-inline')
   double joints(int id, int i, int k) {
     assert(i >= 0 && i < _joints$len[id] && k >= 0 && k < jointsStride);
     return _joints[_joints$off[id] + i * jointsStride + k];
   }
 
+  @pragma('vm:prefer-inline')
   void setJoints(int id, int i, int k, double v) {
     assert(
       has(id) && i >= 0 && i < _joints$len[id] && k >= 0 && k < jointsStride,
@@ -495,11 +548,13 @@ final class SkinTable extends Table {
 
   int weightsOffset(int id) => _weights$off[id];
 
+  @pragma('vm:prefer-inline')
   int weights(int id, int i) {
     assert(i >= 0 && i < _weights$len[id]);
     return _weights[_weights$off[id] + i];
   }
 
+  @pragma('vm:prefer-inline')
   void setWeights(int id, int i, int v) {
     assert(has(id) && i >= 0 && i < _weights$len[id] && v >= 0 && v <= 0xFF);
     final at = _weights$off[id] + i;
@@ -527,16 +582,21 @@ final class SkinTable extends Table {
 
 /// One entity's Skin, read and written by field.
 extension type const SkinRef._(int _bits) {
-  SkinTable get _table => SkinTable._refs.tables[_bits >> 20];
+  @pragma('vm:prefer-inline')
+  SkinTable get _table => SkinTable._open[_bits >> 20];
 
+  @pragma('vm:prefer-inline')
   int get id => _bits & 0xFFFFF;
 
+  @pragma('vm:prefer-inline')
   bool get has => _table.has(id);
 
   int get jointsLength => _table.jointsLength(id);
 
+  @pragma('vm:prefer-inline')
   double joints(int i, int k) => _table.joints(id, i, k);
 
+  @pragma('vm:prefer-inline')
   void setJoints(int i, int k, double v) => _table.setJoints(id, i, k, v);
 
   void resizeJoints(int length) => _table.resizeJoints(id, length);
@@ -545,8 +605,10 @@ extension type const SkinRef._(int _bits) {
 
   int get weightsLength => _table.weightsLength(id);
 
+  @pragma('vm:prefer-inline')
   int weights(int i) => _table.weights(id, i);
 
+  @pragma('vm:prefer-inline')
   void setWeights(int i, int v) => _table.setWeights(id, i, v);
 
   void resizeWeights(int length) => _table.resizeWeights(id, length);
@@ -558,28 +620,34 @@ extension type const SkinRef._(int _bits) {
 final class HiddenTable extends Table {
   // alloc-cold: a table is made once per store
   HiddenTable(FrameStore store) : super(store, index) {
-    _ref = _refs.open(this);
+    _ref = _slots.open();
+    _open = RefSlots.place(_open, _ref, this);
   }
 
   static const index = 3;
-  static final _refs = RefSlots<HiddenTable>();
+  static final _slots = RefSlots();
+  static var _open = const <HiddenTable>[];
   int _ref = 0;
 
   @override
   void bindColumns(int slot) {}
 
   @override
-  void closeRefs() => _refs.close(_ref);
+  void closeRefs() => _slots.close(_ref);
 
   /// Returns the ref of [id], which reads and writes it by field.
+  @pragma('vm:prefer-inline')
   HiddenRef ref(int id) => HiddenRef._(_ref << 20 | id);
 }
 
 /// One entity's Hidden, read and written by field.
 extension type const HiddenRef._(int _bits) {
-  HiddenTable get _table => HiddenTable._refs.tables[_bits >> 20];
+  @pragma('vm:prefer-inline')
+  HiddenTable get _table => HiddenTable._open[_bits >> 20];
 
+  @pragma('vm:prefer-inline')
   int get id => _bits & 0xFFFFF;
 
+  @pragma('vm:prefer-inline')
   bool get has => _table.has(id);
 }

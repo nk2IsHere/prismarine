@@ -41,7 +41,7 @@ void row(String what, double plain, double table, [double? ref]) {
   );
 }
 
-void main() {
+Future<void> main() async {
   final store = FrameWriter.create(
     shapesSchema,
     capacity: n,
@@ -244,4 +244,5 @@ void main() {
   );
   store.publish();
   print('sink $sink');
+  await store.close();
 }

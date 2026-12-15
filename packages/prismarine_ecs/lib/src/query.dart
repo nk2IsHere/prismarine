@@ -31,6 +31,7 @@ final class Query {
   int _mode = _done;
   int _word = 0;
   int _bits = 0;
+  int _base = 0;
   int _words = 0;
   int _pos = 0;
   int _end = 0;
@@ -45,10 +46,10 @@ final class Query {
   /// Otherwise it reads the versions of every id.
   int first({int since = 0}) {
     final c = changed;
+    _bits = 0;
     if (c == null) {
       _mode = _byBits;
       _word = -1;
-      _bits = 0;
       _words = (store.highWater + 31) >> 5;
     } else if (since >= store.frame) {
       _mode = _done;
@@ -70,7 +71,16 @@ final class Query {
   }
 
   /// Returns the next id, or -1 after the last.
+  @pragma('vm:prefer-inline')
   int next() {
+    final b = _bits;
+    if (b == 0) return _next();
+    final low = b & -b;
+    _bits = b ^ low;
+    return _base + low.bitLength - 1;
+  }
+
+  int _next() {
     switch (_mode) {
       case _byBits:
         while (_bits == 0) {
@@ -80,9 +90,8 @@ final class Query {
           }
           _bits = _wordAt(_word);
         }
-        final low = _bits & -_bits;
-        _bits ^= low;
-        return (_word << 5) + low.bitLength - 1;
+        _base = _word << 5;
+        return next();
       case _byLog:
         while (_pos < _end) {
           final id = _list[_pos++];

@@ -55,6 +55,7 @@ abstract base class Table {
   /// Frees the index of the table among the open tables of its component.
   void closeRefs();
 
+  @pragma('vm:prefer-inline')
   bool has(int id) => (bits[id >> 5] >> (id & 31)) & 1 != 0;
 
   /// Gives [id] the component, with every field zero.
@@ -76,30 +77,35 @@ abstract base class Table {
   }
 }
 
-/// The open tables of one component on this isolate. A ref holds the index of
-/// its table here.
-final class RefSlots<T extends Table> {
-  final tables = <T>[];
+/// The indices of the open tables of one component on this isolate. A ref
+/// holds the index of its table.
+final class RefSlots {
   final _free = <int>[];
+  int _next = 0;
 
   // alloc-cold: a table is made once per store
-  /// Adds [t] and returns its index.
-  int open(T t) {
-    if (_free.isNotEmpty) {
-      final i = _free.removeLast();
-      tables[i] = t;
-      return i;
-    }
-    if (tables.length == 1 << 10) {
+  /// Returns a free index.
+  int open() {
+    if (_free.isNotEmpty) return _free.removeLast();
+    if (_next == 1 << 10) {
       throw StateError(
         'This isolate has 1024 open tables of one component. '
         'Close the stores that are no longer used.',
       );
     }
-    tables.add(t);
-    return tables.length - 1;
+    return _next++;
   }
 
   /// Frees the index [i] for the next table.
   void close(int i) => _free.add(i);
+
+  // alloc-cold: a table is made once per store
+  /// Returns an unmodifiable copy of [tables] with [t] at index [i].
+  static List<T> place<T>(List<T> tables, int i, T t) {
+    final out = List<T>.filled(i < tables.length ? tables.length : i + 1, t);
+    for (var k = 0; k < tables.length; k++) {
+      if (k != i) out[k] = tables[k];
+    }
+    return List.unmodifiable(out);
+  }
 }

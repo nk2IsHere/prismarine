@@ -1,0 +1,7 @@
+# The schema of the example: particles that move and a tag for frozen ones.
+name: particles
+components:
+  Motion:
+    x: f32
+    vx: f32
+  Frozen:
