@@ -90,9 +90,15 @@ rows that a frame in flight still reads.
 
 ### One table for a frame
 
-A later step shares the tables among the pulled passes of a frame. A draw object of several passes then has one slot.
-A moving object's row is written once a frame, not once in each pass that draws it. The members, buckets and
-culls stay per pass. A frame table place then holds the shared tables for every pulled pass.
+The pulled passes of a frame share one set of object and material rows with their layer words (`_SharedRows` in
+`runner_pulled_shared.dart`). A block that draws of several passes bind has one row. A moving object's row is written
+once a run, at the run's first pulled prepare, not once in each pass that draws it. The instance rows, the members, the
+buckets and the culls stay per pass. The bucket and cluster words of an instance row are its pass's. A game whose
+passes make their own draw objects has no draw object in two passes. Each pass's prepare begins a prepare of
+the shared rows, whose changed ranges are kept for the prepares of more than three runs. Each frame's buffer of the
+shared rows takes the ranges written since it was filled, at every pass's prepare. A buffer that a later pass of a run
+grows is kept until its set's next run, as the passes before it bound the old one. A cooked scene let go or a material
+role that no longer fits its row starts the shared rows over. Every pass then gives its draws their places anew.
 
 ### The table in the plan
 

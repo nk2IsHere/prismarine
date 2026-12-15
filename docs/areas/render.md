@@ -129,17 +129,19 @@ is sent again while its table holds the same arrays.
 
 A pulled pass keeps the rows of its draws at places from frame to frame ([the instance tables
 design](../specs/2026-12-14-instance-tables-design.md)). A draw that joins the pass takes a slot for its instance row, the
-object row and the material rows that it shares with other draws of the same blocks and a place for its layer words. A
-draw that leaves the pass gives them back. The cull reads the pass's members, one per draw in the plan's order with its
-slot, its bucket and its cluster base. A cluster holds its instance's slot. A pass whose draws are those of its last
-prepare, the same pass object at the same version with the same rows or the same draw objects in the same order, keeps
-its members and buckets and writes only its rows bound by role whose bytes are another object than the bytes that they
-hold. Another pass is walked at a few words a draw. The draws new to it write their rows. A cooked scene let go, or a
-material role whose bytes no longer fit its place, gives every draw its places again. A plan without `fixedBlocks`
-writes its role rows and object rows in every frame. Each frame's buffer of a table takes the byte ranges written since
-it was last filled, or the whole table when it is new. `PRISMARINE_PULLED_STATS` and `FrameRunner.lastPulledCounts`
-give the walks, the draws walked, the rows of new draws, the role rows, the bytes copied and the time of a run's
-prepares.
+object row and the material rows that it shares with other draws of the same blocks and a place for its layer words. The
+object and material rows and the layer words are in one set of tables that the pulled passes of a frame share. A block
+that draws of several passes bind has one row there. A draw that leaves the pass gives them back. The cull reads the
+pass's members, one per draw in the plan's order with its slot, its bucket and its cluster base. A cluster holds its
+instance's slot. A pass whose draws are those of its last prepare, the same pass object at the same version with the
+same rows or the same draw objects in the same order, keeps its members and buckets and writes only its instance rows
+bound by role whose bytes are another object than the bytes that they hold. The shared rows bound by role are written
+once a run, at its first pulled prepare. Another pass is walked at a few words a draw. The draws new to it write their
+rows. A cooked scene let go, or a material role whose bytes no longer fit its place, gives every draw of every pass its
+places again. A plan without `fixedBlocks` writes its role rows and object rows in every run. Each frame's buffer of a
+table takes the byte ranges written since it was last filled, or the whole table when it is new.
+`PRISMARINE_PULLED_STATS` and `FrameRunner.lastPulledCounts` give the walks, the draws walked, the rows of new draws,
+the role rows, the bytes copied and the time of a run's prepares.
 
 `Pulled` reads the cooked directory through a `FileSource` of `prismarine_frame`: the scenes' `cooked.json`, their
 pools and, through `RenderAssets.atSource`, their texture arrays. `ArchiveSource` gives the files of a folder of an
