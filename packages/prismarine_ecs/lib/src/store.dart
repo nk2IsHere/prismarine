@@ -322,7 +322,7 @@ abstract base class FrameStore {
   void _ensureSorted(int component) {}
 
   /// Stamps the row version at word [vi] of [component] in [chunk], the
-  /// chunk's version of it and its page with the frame, and logs [id].
+  /// chunk's version of it and its page with the frame. Logs [id].
   @pragma('vm:never-inline')
   void _mark(int component, int vi, int chunk, int id) {
     final v = _slots[_bound];

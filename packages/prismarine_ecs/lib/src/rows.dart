@@ -2,11 +2,11 @@ part of 'store.dart';
 
 /// The archetypes, the chunks and the rows of the writer. Each write here
 /// stamps the pages that it changes with the frame. Rows of an archetype
-/// stay in ascending entity order over its chunks. A chunk has no gaps: an
-/// insert shifts the rows after it, and a removal shifts them back.
+/// stay in ascending entity order over its chunks. A chunk has no gaps. An
+/// insert shifts the rows after it and a removal shifts them back.
 extension _Rows on FrameWriter {
   // alloc-cold: the first frame of a store
-  /// Makes archetype 0, which is void, and archetype 1 of no components.
+  /// Makes the void archetype 0 and archetype 1, which has no components.
   void _start() {
     archetypes = 1;
     _mask.fillRange(0, _mask.length, 0);

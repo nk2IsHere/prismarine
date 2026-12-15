@@ -8,7 +8,7 @@ part of 'store.dart';
 /// frame. Unless `all` lists `changed`, the walk by id then visits the
 /// entities that lost `changed` after that frame, by ascending id. A walk
 /// from the frame that the bound slot was copied from or later reads the
-/// change log, in the same order, and costs what changed.
+/// change log in the same order. Its cost follows what changed.
 ///
 /// A query keeps one cursor and walks by id with [first] and [next] or by
 /// chunk with [firstChunk], [nextChunk], [firstRow] and [nextRow]. A move of
@@ -68,8 +68,8 @@ final class Query {
   int _ids = 0;
   int _vcol = 0;
 
-  /// The cursor of a walk of the change log: its next entry, its end and
-  /// the first entry and the entry of the current chunk.
+  /// The next entry of a walk of the change log, its end, the first entry
+  /// of the current chunk and the entry of the current row.
   Uint32List _log;
   int _pos = 0;
   int _end = 0;

@@ -2,9 +2,9 @@
 // writer's values follow from the frame of each write and the id. Each reader
 // checks every live entity against the version of its components, the change
 // logs against the versions, the queries against a walk of every id and the
-// chunk views against the reads by id. The run takes a checked store, which
-// copies whole slots, and an unchecked one, which copies forward what
-// changed. Set PRISMARINE_ECS_FRAMES for the number of frames, 3,000 by
+// chunk views against the reads by id. One run takes a checked store, which
+// copies whole slots. The other takes an unchecked store, which copies
+// forward what changed. Set PRISMARINE_ECS_FRAMES for the number of frames, 3,000 by
 // default.
 import 'dart:async';
 import 'dart:io';
@@ -224,9 +224,9 @@ final class Checker {
     if (!ok) fail('skin of $id differs from its version $v');
   }
 
-  /// Checks that the log of [t] holds the ids whose version is the frame,
-  /// in the order of the store: the entities that have the component by
-  /// archetype, then by id, then the entities that lost it by id.
+  /// Checks that the log of [t] holds the ids whose version is the frame in
+  /// the order of the store. The entities that have the component come
+  /// first, by archetype and then by id. The entities that lost it follow.
   void checkLog(Table t) {
     final log = t.track.log, n = t.track.length;
     var last = -1;

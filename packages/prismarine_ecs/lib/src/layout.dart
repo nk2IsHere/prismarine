@@ -219,7 +219,7 @@ final class ChunkPlan {
 ///
 /// The header and the change logs come first. They hold the slot's own
 /// frame and are not copied forward. Every region after them starts at a
-/// multiple of 64 bytes, and the chunks start at a multiple of [chunkBytes].
+/// multiple of 64 bytes. The chunks start at a multiple of [chunkBytes].
 final class Layout {
   /// Lays out [schema] for [capacity] entities, [pools] records in each pool
   /// field in the order of [Schema.pools], [chunks] chunks and up to
@@ -437,7 +437,8 @@ final class Layout {
   final int blocks;
 
   /// The frame in which each entity last lost each component, one 32-bit
-  /// word per entity, and per block of 256 entities the highest of them.
+  /// word per entity. [lostBlocks] holds the highest of them per block of 256
+  /// entities.
   final List<int> lost;
   final List<int> lostBlocks;
 
