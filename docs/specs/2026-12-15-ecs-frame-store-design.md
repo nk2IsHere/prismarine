@@ -38,15 +38,54 @@ fast as its own.
 ### Memory
 
 A `FrameStore` owns one native arena per slot, allocated with the C allocator through `dart:ffi` and aligned to 64
-bytes. A slot holds every column of every component at a fixed offset, so a column's address in a slot is the slot's
-base plus the column's offset. The schema fixes the offsets: capacity × field stride, laid out component by component
-and field by field (structure of arrays). A slot also holds each component's presence bitset, its change versions
-(one `uint32` frame number per entity) and its change log (the ids changed in the slot's frame, up to the capacity).
+bytes. A store has `slots` arenas, three by default: the writer fills one while readers hold the newest finished one and
+the one before. Capacities are set when a store is made, from the game's needs (a scene's entity count with room). A
+store grows only by being made again with larger capacities at a point the game chooses, such as a scene switch, never
+in a frame. The arenas are freed when the store closes, with a `NativeFinalizer` as a backstop.
 
-A store has `slots` arenas, three by default: the writer fills one while readers hold the newest finished one and the
-one before. Capacities are set when a store is made, from the game's needs (a scene's entity count with room). A store
-grows only by being made again with larger capacities at a point the game chooses, such as a scene switch, never in a
-frame. The arenas are freed when the store closes, with a `NativeFinalizer` as a backstop.
+Step 1 laid each slot out as dense columns: every component had capacity × field stride bytes, with a presence bitset,
+whether one entity had it or all of them. Step 3 replaces that layout with the chunks below, behind the same generated
+accessors.
+
+### Storage: archetypes in chunks
+
+The layout serves the reads that a game's frame makes: a builder walks the changed entities and reads several
+components of each, a cull or an upload sweeps one or two fields over many entities, the writer changes a few scattered
+entities a frame, and many components sit on a minority of the entities.
+
+- **Archetypes.** The entities that have the same set of components share an archetype. A component that few entities
+  have makes small archetypes of its own and takes no room in the others, so sparse components cost no memory and no
+  copying.
+- **Chunks.** An archetype's rows sit in chunks of 16 KB, a few pages that fit the first-level cache of the machines the
+  game runs on. A chunk holds a header (its archetype, its row count, one version per component), then each field of
+  each component as a packed column for the rows that fit (structure of arrays inside the chunk), then one `u32`
+  version per row per component. A chunk has no holes: removing a row shifts the rows after it within the archetype.
+- **Locality.** A system that reads several components of an entity reads neighbouring lines of one chunk. A sweep of
+  one field reads one packed column and nothing else. Components that a frame reads often and those it reads rarely
+  are separate components and never share a cache line.
+- **Order.** Rows within an archetype stay in ascending entity order: an insert shifts the rows after it. Archetypes
+  are numbered in the order they are first made. Iteration runs archetype by archetype and row by row, so the same
+  writes give the same order on every run and machine. An order that is not the entities', such as a render list's,
+  is a column of its own.
+- **Location.** A table from entity to (chunk, row), one `u32` each, gives random access by entity: one load more than
+  a dense column. The generated setters and getters by entity go through it. Systems that iterate use chunk views and
+  read typed lists by row, with no lookup per entity.
+- **Singletons.** A component marked `single` in the schema has one record and no entity, in a region of the slot of
+  its own: the frame's camera, its lights, its time.
+- **Pools.** Variable-length fields, such as a skeleton's joints, sit in pool pages of 16 KB with a version each. An
+  entity's run of records is contiguous within a page.
+- **Change detection.** A write stamps its row's version and its chunk's version for that component with the frame. A
+  query with a change filter skips every chunk whose version for that component is older than the frame given, then
+  checks the row versions inside the chunks it keeps. The slot's change log of entity ids stays for readers that want
+  the changed entities alone.
+- **Copying forward.** Each slot records the frame it last held. `begin` copies into the new slot only the chunks, pool
+  pages, location ranges and archetype tables written since that frame, so a frame's memory traffic follows what
+  changed, not the store's size.
+- **Across isolates.** Chunk *k* is at the same offset in every slot. The archetype tables and the location table are
+  in the slot too, so a reader on another isolate walks the same structure that the writer built.
+
+A structural change, a component added to an entity or removed from it, moves the entity's row to another archetype.
+A game makes them at spawns and at a few events; per-frame writes change values, not structure.
 
 ### Entities
 
@@ -63,7 +102,8 @@ and fixed arrays of them, such as a 4 × 4 matrix as `f32[16]`. A pool field, su
 records per entity. The store gets each pool's size in records when it is made. A schema file is YAML with the schema's
 name and its components. `dart run prismarine_ecs:gen <schema> <out.g.dart>` writes, for each component:
 
-- a table class with the column views of every slot and, per field, a getter and a setter that take an entity id;
+- a table class with, per field, a getter and a setter that take an entity id (through the location table), and a
+  chunk view type with the component's typed columns for iteration;
 - an extension type over an int (`TransformRef`) with the same fields as getters and setters. Code reads
   `t.world(id, k)` or `ref.x`. The int packs the id in 20 bits and the index of the table among the open tables of its
   component on the isolate in 10 bits. A ref reads its table from that list;
@@ -79,10 +119,11 @@ copying changed rows into a GPU buffer.
 ### Queries, systems and the schedule
 
 A query names the components an entity must have, those it must not have and, optionally, a component that must have
-changed since a given frame. It iterates ids in ascending order through a cursor that it keeps. Without a change filter
-it walks the presence bitsets. With one, it walks the slot's sorted change log when the frame given is at least the
-frame of the slot that the bound slot was copied from. Otherwise it walks the versions of every id, which covers a
-reader that skipped frames. The change filter includes the entities that lost the component. Listing the component in
+changed since a given frame. It visits the archetypes that match, then their chunks, through a cursor that it keeps,
+and gives chunk views: the chunk's row count and the typed columns of the components the query names. With a change
+filter it skips the chunks whose version is older and the rows whose version is older. A reader that skipped frames
+gets the same result, since versions are frame numbers. (Step 1 walked presence bitsets and change logs over dense
+columns.) The change filter includes the entities that lost the component. Listing the component in
 the required ones leaves them out. `publish` sorts each log, by a walk of the versions when the writes came out of id
 order. A system is a function that runs queries and writes components on the isolate that owns them. A schedule runs a
 list of systems in a fixed order. Readers have their own schedules over the same store, read-only.
@@ -99,8 +140,8 @@ no reader holds and copies the last published one into it. The writes of the fra
 memory: a reader that received the message sees everything written before it. A reader holds one slot. It reads the
 frame and the log lengths from the slot's header, binds the slot and releases the slot it held before with a message.
 `release()` frees the slot early. With three slots and readers that release within a frame the writer never waits. A new
-slot starts as a copy of the last published one (a `memcpy` of the arena, under 1 MB for a scene of mcsm's size), so
-readers always see complete state and the writer writes only what changed.
+slot starts as the last published one: step 1 copied the whole arena, step 3 copies only what was written since the
+slot's own frame ("Storage"). Readers always see complete state and the writer writes only what changed.
 
 A released slot unbinds the reader's tables in every build. They point to empty views, where a read throws at once. A
 checked store also poisons each slot that no one holds and checks each release against the readers that hold the slot.
@@ -110,13 +151,15 @@ to each reader and frees the arenas once every reader has detached.
 ### Exactness
 
 Columns store the values that readers use today, in the same types. Where a reader depends on an order that is not the
-id order, such as a render list's, the order is a column of its own. Iteration by ascending id is the store's only
-order.
+store's, such as a render list's, the order is a column of its own. Iteration by archetype, then by ascending entity
+within it, is the store's only order.
 
 ## Testing
 
-- Unit tests: the layout against the schema, versions and change logs, queries with and without change filters,
-  generation checks, slot reuse.
+- Unit tests: the layout against the schema, archetype moves with rows kept in entity order, chunk and row versions,
+  queries with and without change filters, generation checks, slot reuse and copying forward only what changed.
+- A locality benchmark: a multi-component read over changed entities and a one-field sweep, against step 1's dense
+  columns, with a sparse component on a tenth of the entities.
 - An isolate test: a writer and two readers on separate isolates for a few thousand frames, each frame's values
   checked, with the checked build's poison on.
 - The `alloc` lint over the generated code and the store's hot paths. The lint reads the generated tables of the test
@@ -128,7 +171,9 @@ order.
 1. `prismarine_ecs`: the store, schema, generator, queries, schedule and slots across isolates, with the tests above.
 2. The game's first components, written by its simulation each frame beside its current messages. Its builder checks
    that what it reads from the store equals its replica (checked builds only).
-3. The game's builder reads from the store and drops its replica, area by area, with its plans identical.
+3. The store's storage becomes archetypes in chunks (above), behind the same accessors, with copying forward by chunk.
+   Then the game's builder reads from the store through chunk views and drops its replica, area by area, with its plans
+   identical.
 4. The UI side reads from the store and drops its replica and the messages that the store replaced.
 5. The game's hot simulation state moves into components.
 
