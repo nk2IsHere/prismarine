@@ -86,7 +86,7 @@ extension _RunnerPulledTables on FrameRunner {
   /// words of the draw, whose layer row starts at byte [at] of the material
   /// rows of [t]. An entry that the place held in the last frame keeps the
   /// version of the table.
-  void _tablePlace(_PulledBucket b, _PulledDraw c, _PassTable t, int at) {
+  void _tablePlace(_PulledBucket b, _PulledDraw c, _SharedRows t, int at) {
     final materials = t.materials;
     final entries = c.entries;
     final layers = c.layers;

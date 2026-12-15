@@ -44,6 +44,7 @@ part 'runner_pulled_data.dart';
 part 'runner_pulled_draws.dart';
 part 'runner_pulled_first.dart';
 part 'runner_pulled_parts.dart';
+part 'runner_pulled_shared.dart';
 part 'runner_pulled_table.dart';
 part 'runner_pulled_tables.dart';
 part 'runner_record.dart';
@@ -96,8 +97,10 @@ class FrameRunner {
   /// pulled form (runner_pulled.dart).
   Pulled? pulled;
 
-  /// The frame of each pulled pass (runner_pulled.dart).
+  /// The frame of each pulled pass and the rows they share
+  /// (runner_pulled.dart, runner_pulled_shared.dart).
   final _pulledFrames = <String, _PulledFrame>{};
+  final _sharedRows = _SharedRows();
 
   /// Receives the programs of each draw recorded, when set
   /// (runner_programs.dart).

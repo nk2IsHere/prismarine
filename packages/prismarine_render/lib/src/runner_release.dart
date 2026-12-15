@@ -33,7 +33,7 @@ extension RunnerRelease on FrameRunner {
     // A pass that no run prepared for a while, such as the shadow pass of a
     // light of a closed scene, lets go of its draws and rows.
     for (final f in _pulledFrames.values) {
-      if (f.table.lastRun < _runs - 64) f.forget();
+      if (f.table.lastRun < _runs - 64) f.forget(_sharedRows);
     }
     final pipelines = _pipelines.loosen(since, keepOwners: keepOwners);
     final named = _ensured;

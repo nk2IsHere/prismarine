@@ -186,7 +186,7 @@ extension _RunnerPulledAdd on FrameRunner {
     }
     t
       ..memberCount = m
-      ..leaveUnseen()
+      ..leaveUnseen(_sharedRows)
       ..walked(plan, draws);
   }
 
@@ -303,7 +303,7 @@ extension _RunnerPulledAdd on FrameRunner {
     final at = t.slotOf[d];
     var slot = at == null ? null : t.slots[at];
     if (slot != null && !identical(slot.form, c)) {
-      t.leave(slot);
+      t.leave(slot, _sharedRows);
       slot = null;
     }
     if (slot == null) {
@@ -311,7 +311,7 @@ extension _RunnerPulledAdd on FrameRunner {
     } else {
       slot.seen = t.walk;
     }
-    if (c.tableSize > 0) _tablePlace(bucket, c, t, slot.layers);
+    if (c.tableSize > 0) _tablePlace(bucket, c, _sharedRows, slot.layers);
     t.member(
       m,
       slot.index,
@@ -380,29 +380,19 @@ extension _RunnerPulledAdd on FrameRunner {
     // stage's where only that one binds it (a skinned draw's vertex stage
     // reads positions skinning put in the world, its pixel stage the
     // object's colours).
-    final blocks = c.blocks;
+    final blocks = c.blocks, shared = _sharedRows;
     final source = blocks.object ?? _emptyObject;
-    final object = slot.object = t.object(
+    final object = slot.object = shared.object(
       source,
       source.isEmpty ? _frameBlocks[source] ?? source : source,
       layout.objectRow.stride,
     );
-    final base = slot.base = _pulledMaterial(t, blocks.materialBase);
-    final main = slot.main = _pulledMaterial(t, blocks.materialMain);
+    final base = slot.base = _pulledMaterial(shared, blocks.materialBase);
+    final main = slot.main = _pulledMaterial(shared, blocks.materialMain);
     final layers = c.layers;
-    slot.layerBytes = layers.length;
-    if (layers.isNotEmpty) {
-      slot.layers = t.space.take(layers.length);
-      t.materials.ensure(t.space.length);
-      t.materials.bytes.setRange(
-        slot.layers,
-        slot.layers + layers.length,
-        layers,
-      );
-      t.materialRanges.add(slot.layers, slot.layers + layers.length);
-    } else {
-      slot.layers = 0;
-    }
+    slot
+      ..layerBytes = layers.length
+      ..layers = layers.isEmpty ? 0 : shared.putLayers(layers);
     // An instance block bound by role changes per frame. A kept block is in
     // the cached row already.
     final ib = blocks.instance;
@@ -425,7 +415,7 @@ extension _RunnerPulledAdd on FrameRunner {
 
   /// Returns the material row of [block] in [t], made when new. A role takes
   /// its bytes of this frame.
-  _BlockPlace? _pulledMaterial(_PassTable t, Uint8List? block) {
+  _BlockPlace? _pulledMaterial(_SharedRows t, Uint8List? block) {
     if (block == null) return null;
     return t.material(
       block,
@@ -433,9 +423,9 @@ extension _RunnerPulledAdd on FrameRunner {
     );
   }
 
-  /// Writes the rows of [f] bound by role whose bytes this frame are not the
-  /// bytes that they hold. With [every] it writes every role row and every
-  /// object row, for a plan whose blocks may change in place.
+  /// Writes the instance rows of [f] bound by role whose bytes this frame are
+  /// not the bytes that they hold. With [every] it writes every one, for a
+  /// plan whose blocks may change in place.
   void _pulledRoles(_PulledFrame f, bool every) {
     final t = f.table, frame = _frameBlocks, o = f.offsets;
     final counts = _pulledCounts;
@@ -458,6 +448,13 @@ extension _RunnerPulledAdd on FrameRunner {
         counts[3]++;
       }
     }
+  }
+
+  /// Writes the shared rows [t] bound by role whose bytes this frame are not
+  /// the bytes that they hold. With [every] it writes every role row and
+  /// every object row, for a plan whose blocks may change in place.
+  void _sharedRoles(_SharedRows t, bool every) {
+    final frame = _frameBlocks, counts = _pulledCounts;
     final objects = every ? t.objectPlaces : t.roleObjects;
     for (var k = 0; k < objects.length; k++) {
       final p = objects[k];

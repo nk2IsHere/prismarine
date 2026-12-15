@@ -62,10 +62,10 @@ class _PulledFrame {
   var words = Uint32List(0);
   var wordBytes = Uint8List(0);
 
-  /// Lets go of the draws and rows of the pass. Its next prepare walks every
-  /// draw anew.
-  void forget() {
-    table.reset();
+  /// Lets go of the draws and rows of the pass, its places in [shared]
+  /// given back. Its next prepare walks every draw anew.
+  void forget(_SharedRows shared) {
+    table.letGo(shared);
     rest.clear();
     restAfter.clear();
     why.clear();
@@ -545,17 +545,29 @@ extension _RunnerPulled on FrameRunner {
     final bounds = rows?.bounds;
     final rowCount = rows?.plans.length ?? 0;
 
+    final shared = _sharedRows..begin();
+    if (shared.rolesRun != _runs) {
+      // The first prepare of a run. A form made again after its cooked scene
+      // was let go, or a material role that no longer fits its row, gives
+      // every draw of every pass its places again. The shared rows bound by
+      // role take this run's bytes once.
+      shared.listRoles();
+      if (shared.freed != _pulledScenesFreed ||
+          !shared.rolesFit(_frameBlocks)) {
+        shared.reset(_pulledScenesFreed);
+      }
+      shared.rolesRun = _runs;
+      _sharedRoles(shared, !_fixedBlocks);
+    }
     // alloc: a pulled pass's first run
     final f = _pulledFrames[pass] ??= _PulledFrame();
     final t = f.table
       ..begin()
       ..lastRun = _runs;
-    // A form made again after its cooked scene was let go, or a material
-    // role that no longer fits its row, gives every draw its places again.
-    if (t.freed != _pulledScenesFreed || !t.rolesFit(_frameBlocks)) {
+    if (t.sharedEpoch != shared.epoch) {
       t
         ..reset()
-        ..freed = _pulledScenesFreed;
+        ..sharedEpoch = shared.epoch;
     }
     final walk = !t.same(plan, draws);
     if (walk) _pulledWalk(f, plan, draws, bounds, rowCount);
@@ -615,10 +627,10 @@ extension _RunnerPulled on FrameRunner {
       t.instanceRanges,
       counts,
     );
-    final objectView = slot.sync(
+    final objectView = _sharedSync(
       _PulledFrameBuffers.objectsKind,
-      t.objects,
-      t.objectRanges,
+      shared.objects,
+      shared.objectRanges,
       counts,
     );
     final argsView = slot.put(
@@ -633,10 +645,10 @@ extension _RunnerPulled on FrameRunner {
     );
     final clusterView = slot.clusterBuffer(next * 8);
     final clusters = slot.clusters!;
-    final materialView = slot.sync(
+    final materialView = _sharedSync(
       _PulledFrameBuffers.materialsKind,
-      t.materials,
-      t.materialRanges,
+      shared.materials,
+      shared.materialRanges,
       counts,
     );
     final memberView = slot.sync(
