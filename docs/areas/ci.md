@@ -2,7 +2,7 @@
 
 The workflows in `.github/workflows/` run the checks of the landing gate on GitHub runners. They run for a pull
 request and by hand, from the Actions tab or with `gh workflow run tests.yml -f runners=all`. A push to `main` does not
-start them. The landing gate on the Mac stays the check before every merge.
+start them. The landing gate on the Linux workstation stays the check before every merge.
 
 | Workflow | Runners | Steps |
 |---|---|---|
