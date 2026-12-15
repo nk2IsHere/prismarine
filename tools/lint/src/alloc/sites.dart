@@ -83,7 +83,8 @@ class _Sites extends RecursiveAstVisitor<void> {
   @override
   void visitInstanceCreationExpression(InstanceCreationExpression node) {
     final ctor = node.constructorName.element;
-    if (!node.isConst) {
+    // An extension type is its representation at run time.
+    if (!node.isConst && ctor?.enclosingElement is! ExtensionTypeElement) {
       _site('new', node, 'a new ${node.constructorName.type.name.lexeme}');
     }
     // An SDK constructor is the `new` that is already counted.

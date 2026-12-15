@@ -128,6 +128,10 @@ Future<void> main(List<String> argv) async {
     [
       for (final p in packages)
         if (Directory('$root/$p/lib').existsSync()) '$root/$p/lib',
+      for (final d in config.allocExtraDirs)
+        if (packages.contains(_packageOf(d)) &&
+            Directory('$root/$d').existsSync())
+          '$root/$d',
     ],
     _packageOf,
     stderr.writeln,

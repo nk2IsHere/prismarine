@@ -99,6 +99,10 @@ class LintConfig {
     return v is List ? [for (final e in v) '$e'] : null;
   }
 
+  /// The directories outside the lib of a package that the allocation lint
+  /// also resolves, such as generated code under a package's tests.
+  List<String> get allocExtraDirs => _strs('alloc.extra_dirs', []);
+
   /// The Flutter package directories outside the workspace that the
   /// allocation lint also resolves, each through its own package config.
   List<String> get allocFlutterPackages {

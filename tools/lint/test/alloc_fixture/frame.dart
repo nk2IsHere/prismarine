@@ -58,6 +58,10 @@ class Kept {
 final kept = Kept();
 final shapes = <Shape>[Square(2), Circle(1)];
 const origin = Vec(0, 0);
+
+extension type Id(int bits) {
+  int get index => bits & 0xFFFF;
+}
 Object? slot;
 final byName = <String, double>{};
 
@@ -84,6 +88,7 @@ double frame(double dt, List<int> ids, Set<int> live) {
   final v = Vec(dt, dt); // expect: new
   final sq = Square(dt); // expect: new
   final c = origin;
+  final id = Id(ids.length);
   final list = [dt, dt]; // expect: literal
   final text =
       '$dt' // expect: string
@@ -107,7 +112,7 @@ double frame(double dt, List<int> ids, Set<int> live) {
   final big = _load();
   final scratch = Float64List(4); // alloc: the frame's own result
   kept.run();
-  total += g(1, 2) + f(1) + whole;
+  total += g(1, 2) + f(1) + whole + id.index;
   if (total < 0) throw StateError('negative $total');
   return total + clamped;
 }
