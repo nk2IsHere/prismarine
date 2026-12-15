@@ -257,6 +257,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
   @override
   void resizePool(int pool, int id, int records) {
     if (_writing < 0) _noFrame('resize');
+    if (records < 0) _negative(records);
     final r = _pools[pool];
     final v = _slots[_writing];
     final t = v.tracks[r.component];
@@ -480,6 +481,10 @@ Never _notAlive(int id) => throw StateError('Entity $id is not live.');
 // alloc-cold: the error of a pool write without the component
 Never _absent(int component, int id) =>
     throw StateError('Entity $id does not have component $component.');
+
+// alloc-cold: the error of a negative record count
+Never _negative(int records) =>
+    throw ArgumentError.value(records, 'records', 'negative');
 
 // alloc-cold: the error of a full pool
 Never _poolFull(_PoolRanges r, int records) => throw StateError(

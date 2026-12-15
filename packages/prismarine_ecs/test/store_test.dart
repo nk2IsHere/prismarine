@@ -217,6 +217,7 @@ void main() {
     t.skin.add(a);
     t.skin.resizeJoints(a, 4);
     expect(() => t.skin.resizeJoints(a, 5), throwsStateError);
+    expect(() => t.skin.resizeJoints(a, -1), throwsArgumentError);
     small.publish();
     return small.close();
   });
