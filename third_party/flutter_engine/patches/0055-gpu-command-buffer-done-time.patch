@@ -1,0 +1,151 @@
+From 40daf7ada9735f16988fed70cf0b40ed6d07b308 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Tue, 15 Dec 2026 22:09:07 +0100
+Subject: [PATCH] flutter_gpu (prismarine): the completion time of a command
+ buffer
+
+The completion callback of CommandBuffer.submit runs on the UI thread as a
+task that the backend posts when the GPU is done. The UI thread runs it
+only after the work that it does then, such as the recording of the next
+frame. A time taken in the callback therefore holds that work too. On an
+RTX 4060 Ti under Linux, the GPU times of a game's frames that the
+callbacks gave were 7.0, 11.3 and 18.7 ms at p50, p90 and p99, where a
+Vulkan layer with GPU timestamps measured 5.8, 7.5 and 10.4 ms.
+
+The completion task of Submit now reads Dart_TimelineGetMicros where the
+backend reports the completion, on the fence waiter's thread of Vulkan and
+in the completed handler of Metal, and carries it to the UI thread.
+InternalFlutterGpu_CommandBuffer_PrismarineDoneMicros returns that time
+while the Dart callback runs, and 0 elsewhere. The time is on the clock of
+Timeline.now in Dart. Feature bit 8388608 on Metal and Vulkan, flutter_gpu
+G26.
+---
+ engine/src/flutter/lib/gpu/command_buffer.cc | 20 +++++++++++++++++++-
+ engine/src/flutter/lib/gpu/command_buffer.h  |  7 +++++++
+ engine/src/flutter/lib/gpu/context.cc        | 10 +++++++---
+ 3 files changed, 33 insertions(+), 4 deletions(-)
+
+diff --git a/engine/src/flutter/lib/gpu/command_buffer.cc b/engine/src/flutter/lib/gpu/command_buffer.cc
+index 0f90b637498..0e6af0be32d 100644
+--- a/engine/src/flutter/lib/gpu/command_buffer.cc
++++ b/engine/src/flutter/lib/gpu/command_buffer.cc
+@@ -12,6 +12,7 @@
+ #include "impeller/renderer/command_buffer.h"
+ #include "impeller/renderer/render_pass.h"
+ #include "lib/ui/ui_dart_state.h"
++#include "third_party/dart/runtime/include/dart_tools_api.h"
+ #include "tonic/converter/dart_converter.h"
+ 
+ namespace flutter {
+@@ -323,6 +324,13 @@ bool CommandBuffer::Submit(
+ }  // namespace gpu
+ }  // namespace flutter
+ 
++namespace {
++// prismarine: the time on the timeline clock at which the backend reported
++// the completion of the command buffer whose Dart completion callback runs
++// on this thread now. 0 outside such a callback.
++thread_local int64_t g_prismarine_done_micros = 0;
++}  // namespace
++
+ //----------------------------------------------------------------------------
+ /// Exports
+ ///
+@@ -364,9 +372,13 @@ Dart_Handle InternalFlutterGpu_CommandBuffer_Submit(
+       [callback = std::move(persistent_completion_callback),
+        task_runners](impeller::CommandBuffer::Status status) mutable {
+         bool success = status != impeller::CommandBuffer::Status::kError;
++        // prismarine: this runs where the backend reports the completion,
++        // on the fence waiter's thread of Vulkan or in Metal's completed
++        // handler. The UI thread may run the callback much later.
++        const int64_t done_micros = Dart_TimelineGetMicros();
+ 
+         auto ui_completion_task = fml::MakeCopyable(
+-            [callback = std::move(callback), success]() mutable {
++            [callback = std::move(callback), success, done_micros]() mutable {
+               auto dart_state = callback->dart_state().lock();
+               if (!dart_state) {
+                 // The root isolate could have died in the meantime.
+@@ -374,7 +386,9 @@ Dart_Handle InternalFlutterGpu_CommandBuffer_Submit(
+               }
+               tonic::DartState::Scope scope(dart_state);
+ 
++              g_prismarine_done_micros = done_micros;
+               tonic::DartInvoke(callback->Get(), {tonic::ToDart(success)});
++              g_prismarine_done_micros = 0;
+ 
+               // callback is associated with the Dart isolate and must be
+               // deleted on the UI thread.
+@@ -389,6 +403,10 @@ Dart_Handle InternalFlutterGpu_CommandBuffer_Submit(
+   return Dart_Null();
+ }
+ 
++int64_t InternalFlutterGpu_CommandBuffer_PrismarineDoneMicros() {
++  return g_prismarine_done_micros;
++}
++
+ Dart_Handle InternalFlutterGpu_CommandBuffer_CopyBufferToTexture(
+     flutter::gpu::CommandBuffer* command_buffer,
+     flutter::gpu::DeviceBuffer* source,
+diff --git a/engine/src/flutter/lib/gpu/command_buffer.h b/engine/src/flutter/lib/gpu/command_buffer.h
+index dc26ea74937..01a2de18f22 100644
+--- a/engine/src/flutter/lib/gpu/command_buffer.h
++++ b/engine/src/flutter/lib/gpu/command_buffer.h
+@@ -5,6 +5,7 @@
+ #ifndef FLUTTER_LIB_GPU_COMMAND_BUFFER_H_
+ #define FLUTTER_LIB_GPU_COMMAND_BUFFER_H_
+ 
++#include <cstdint>
+ #include <memory>
+ #include <vector>
+ 
+@@ -142,6 +143,12 @@ extern Dart_Handle InternalFlutterGpu_CommandBuffer_Submit(
+     flutter::gpu::CommandBuffer* wrapper,
+     Dart_Handle completion_callback);
+ 
++/// prismarine: inside a completion callback of Submit, the time in
++/// microseconds on the timeline clock at which the backend reported that the
++/// GPU finished the command buffer. Returns 0 outside such a callback.
++FLUTTER_GPU_EXPORT
++extern int64_t InternalFlutterGpu_CommandBuffer_PrismarineDoneMicros();
++
+ FLUTTER_GPU_EXPORT
+ extern Dart_Handle InternalFlutterGpu_CommandBuffer_CopyBufferToTexture(
+     flutter::gpu::CommandBuffer* wrapper,
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index 79ff76c8635..05cf42ae9f1 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -405,22 +405,26 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+   //
+   // prismarine: 4194304 = whole passes sent as one kept unit
+   // (RenderPass_PrismarineReplayWhole, Vulkan).
++  //
++  // prismarine: 8388608 = CommandBuffer_PrismarineDoneMicros gives the time
++  // at which the backend reported that the GPU finished a command buffer
++  // (Metal and Vulkan).
+   const int64_t common =
+       1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768 | 2097152;
+   switch (backend) {
+     case 0:
+       return common | 16 | 64 | 256 | 1024 | 2048 | 4096 | 65536 | 131072 |
+-             262144 | 524288 | 1048576;
++             262144 | 524288 | 1048576 | 8388608;
+     case 1:
+       return common | 64 | 128 | 1024;
+     case 2:
+       return common | 64 | (g_mcsm_vk_viewports ? 256 : 0) | 1024 | 2048 |
+-             4096 | 131072 | 262144 | 4194304 |
++             4096 | 131072 | 262144 | 4194304 | 8388608 |
+              (g_prismarine_vk_first_instance ? 524288 : 0) |
+              (g_prismarine_vk_extended_formats ? 1048576 : 0);
+     default:
+       return common | 16 | 64 | 128 | 256 | 2048 | 4096 | 131072 | 524288 |
+-             1048576;
++             1048576 | 8388608;
+   }
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

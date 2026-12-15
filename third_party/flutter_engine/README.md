@@ -602,6 +602,14 @@ first release with the patch.
   frame made both every frame on the raster thread, and on the RTX each was a dedicated allocation of about 140 µs at
   640 x 360. The textures are released after four frames without a snapshot. The resolve texture with its mipmaps stays
   new for each snapshot. A backend that resolves MSAA implicitly keeps nothing.
+- `0055-gpu-command-buffer-done-time.patch` (prismarine18) gives the time at which the GPU finished a command buffer.
+  The completion callback of `CommandBuffer.submit` runs as a task on the UI thread after the work that the thread does
+  at that moment, such as the recording of the next frame. A time taken in the callback holds that work too. The
+  completion task now reads the timeline clock where the backend reports the completion, on the fence waiter's thread
+  of Vulkan and in the completed handler of Metal. `CommandBuffer_PrismarineDoneMicros` returns that time while the
+  callback runs and 0 elsewhere. On an RTX 4060 Ti under Linux, the GPU times of a game's frames that the callbacks
+  gave were 7.0, 11.3 and 18.7 ms at p50, p90 and p99, where a Vulkan layer with GPU timestamps measured 5.8, 7.5 and
+  10.4 ms. Feature bit 8388608 on Metal and Vulkan, flutter_gpu G26.
 
 ## Checks of the current release
 
