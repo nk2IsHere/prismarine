@@ -369,9 +369,7 @@ class FrameRunner {
   /// The GPU time in ms of each part of the last finished frame. The part
   /// before the first pass of [timedParts] comes first.
   final lastPartGpuMs = Float64List(maxTimedParts);
-  late final _timing = _Timing(_gpuClock);
-  final _gpuClock = Stopwatch()..start();
-  int _lastDoneUs = 0;
+  late final _timing = _Timing();
 
   /// The CPU time in ms of the last frame to load assets with their shards and
   /// to create pipelines. It is the first-use work in its record.
@@ -381,8 +379,9 @@ class FrameRunner {
   /// render passes and dispatches.
   double lastSetupMs = 0, lastRenderMs = 0, lastComputeMs = 0;
 
-  /// The submit of the last run on the timeline clock.
-  int lastSubmitAt = 0;
+  /// The submit of the last run and the completion of the last finished run
+  /// on the GPU, in µs on the clock of `Timeline.now`.
+  int lastSubmitAt = 0, lastDoneAt = 0;
   double lastTargetsMs = 0, lastBuffersMs = 0;
   int lastDraws = 0, lastDispatches = 0;
 
@@ -527,8 +526,8 @@ class FrameRunner {
     // The frame's constant blocks, written once.
     host.flush();
     _store?.flush();
-    final submitted = _gpuClock.elapsedMicroseconds;
-    lastSubmitAt = Timeline.now;
+    final submitted = Timeline.now;
+    lastSubmitAt = submitted;
     timing.submit();
     final cuts = timing.cuts;
     gpuSubmitted();
@@ -536,12 +535,12 @@ class FrameRunner {
     final frame = copy == null ? 0 : _presentOrder.submit(slot);
     cb.submit(
       completionCallback: (ok) {
-        final now = _gpuClock.elapsedMicroseconds;
+        final now = _gpuDoneAt();
         lastGpuMs = (now - submitted) / 1000;
-        final from = submitted > _lastDoneUs ? submitted : _lastDoneUs;
+        final from = submitted > lastDoneAt ? submitted : lastDoneAt;
         lastGpuOwnMs = (now - from) / 1000;
         _timing.read(lastPartGpuMs, cuts, from, now);
-        _lastDoneUs = now;
+        lastDoneAt = now;
         if (copy != null) _presentOrder.finished(frame, slot, shows: ok);
         if (ok && reads != null) unawaited(_deliverReads(reads));
         done.complete(ok);

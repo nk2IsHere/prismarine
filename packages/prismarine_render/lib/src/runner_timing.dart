@@ -9,13 +9,12 @@ const maxTimedParts = 16;
 /// the last one is recorded. The time from the completion of one buffer to the
 /// completion of the next is the GPU time of the part.
 final class _Timing {
-  _Timing(this._clock) {
+  _Timing() {
     for (var i = 0; i < maxTimedParts; i++) {
-      _done.add((_) => _doneAt[i] = _clock.elapsedMicroseconds);
+      _done.add((_) => _doneAt[i] = _gpuDoneAt());
     }
   }
 
-  final Stopwatch _clock;
   final _pending = List<gpu.CommandBuffer?>.filled(maxTimedParts, null);
   final _doneAt = Int64List(maxTimedParts);
   final _done = <gpu.CompletionCallback>[];
@@ -58,8 +57,8 @@ final class _Timing {
   int get cuts => _count;
 
   /// Writes the GPU time in ms of each of the [cuts] + 1 parts of a frame
-  /// into [out], from [from] to [last], both on the clock of the runner in
-  /// µs. Clears the rest of [out].
+  /// into [out], from [from] to [last], both in µs on the clock of
+  /// `Timeline.now`. Clears the rest of [out].
   void read(Float64List out, int cuts, int from, int last) {
     var at = from;
     for (var i = 0; i <= cuts; i++) {
@@ -72,3 +71,14 @@ final class _Timing {
     }
   }
 }
+
+/// Returns the time in µs on the clock of `Timeline.now` at which the GPU
+/// finished the command buffer whose completion callback runs now. It is the
+/// engine's time where the engine reports one, else the time of the callback,
+/// which comes after the work that the UI thread did before it.
+int _gpuDoneAt() {
+  final at = _engineDoneTimes ? gpu.CommandBuffer.prismarineDoneMicros : 0;
+  return at > 0 ? at : Timeline.now;
+}
+
+final bool _engineDoneTimes = gpu.prismarineDoneMicrosSupported;

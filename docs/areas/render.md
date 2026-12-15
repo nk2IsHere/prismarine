@@ -12,11 +12,16 @@ runner writes in each frame stay host-visible. It needs the engine fork's flutte
 takes from `third_party/flutter_gpu`. `onGpuSubmit` receives the number of each command buffer that the runner
 submits, before the submit, for a GPU pass log.
 
-Flutter GPU has no timestamp queries. For the GPU time of parts of a frame you set `timedParts` to the passes that
-start a part. The runner records each part into a command buffer of its own and submits them in order after the last
-one. `lastPartGpuMs` then holds the time of each part of the last finished frame, the part before the first listed
-pass first. A part is the time from the completion of the command buffer before it to its own completion, which
-includes the latency of the completion handler, a few tens of µs. A part costs one more submit on the CPU.
+Flutter GPU has no timestamp queries. The runner times a frame from its submit to the completion of its last command
+buffer. On Metal and Vulkan with engine patch 0055 the completion is the time at which the backend reported that the GPU
+finished. On another engine it is the time of the completion callback, which runs after the work that the UI thread
+does at that moment, such as the record of the next frame. `lastGpuMs` counts from the submit and `lastGpuOwnMs` from
+the submit or the completion of the frame before, whichever is later. `lastSubmitAt` and `lastDoneAt` give both ends
+on the clock of `Timeline.now`. For the GPU time of parts of a frame you set `timedParts` to the passes that start a
+part. The runner records each part into a command buffer of its own and submits them in order after the last one.
+`lastPartGpuMs` then holds the time of each part of the last finished frame, the part before the first listed pass
+first. A part is the time from the completion of the command buffer before it to its own completion, which includes
+the latency of the backend's report, a few tens of µs. A part costs one more submit on the CPU.
 
 `run` with `present` ends the frame with a copy of that target into a presentation texture, which is `presented` once
 the GPU is done, unless a later frame finished first. Vulkan orders a submission's fence only after that submission's
