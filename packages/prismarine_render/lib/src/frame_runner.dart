@@ -526,7 +526,7 @@ class FrameRunner {
     // The frame's constant blocks, written once.
     host.flush();
     _store?.flush();
-    final submitted = Timeline.now;
+    final submitted = _timelineNow();
     lastSubmitAt = submitted;
     timing.submit();
     final cuts = timing.cuts;

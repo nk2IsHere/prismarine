@@ -65,7 +65,7 @@
       "closure": 1,
       "iterate": 6,
       "async": 3,
-      "sdk": 6
+      "sdk": 5
     },
     "packages/prismarine_snap": {
       "new": 19,

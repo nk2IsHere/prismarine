@@ -78,7 +78,14 @@ final class _Timing {
 /// which comes after the work that the UI thread did before it.
 int _gpuDoneAt() {
   final at = _engineDoneTimes ? gpu.CommandBuffer.prismarineDoneMicros : 0;
-  return at > 0 ? at : Timeline.now;
+  return at > 0 ? at : _timelineNow();
 }
 
 final bool _engineDoneTimes = gpu.prismarineDoneMicrosSupported;
+
+/// Returns the time in µs on the clock of `Timeline.now`, which a Stopwatch
+/// reads without allocating.
+int _timelineNow() => _clock.elapsedMicroseconds + _clockStart;
+
+final _clock = Stopwatch()..start();
+final _clockStart = Timeline.now - _clock.elapsedMicroseconds;
