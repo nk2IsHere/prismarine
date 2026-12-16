@@ -270,6 +270,9 @@ class FrameRunner {
   /// with a draw (_DrawFixed.streamViews) hold until then.
   int _bufferGen = 0;
   final _bufferSizes = <String, int>{}, _bufferRun = <String, int>{};
+
+  /// The plan buffers whose copies the CPU can write.
+  final _bufferHostVisible = <String>{};
   var _frame = 0;
 
   /// The copy of each plan buffer for this frame. Three copies take turns. The
@@ -288,22 +291,33 @@ class FrameRunner {
     _frame = (_frame + 1) % 3;
     for (final name in plan.buffers.keys) {
       final spec = plan.buffers[name]!;
-      if (_bufferSizes[name] != spec.size) {
+      final upload = spec.initial != null;
+      if (_bufferSizes[name] != spec.size ||
+          (upload && !_bufferHostVisible.contains(name))) {
         _bufferGen++;
         // The copies of the old size go now (G17). Kept views see the new
         // generation.
         _buffers[name]?.forEach(_release);
+        // A buffer that only the GPU writes and reads is in device memory. A
+        // host-visible one can fall outside the small host-visible window of
+        // a discrete GPU's memory. A pass then writes or reads it across the
+        // bus in every frame.
+        final mode = upload
+            ? gpu.StorageMode.hostVisible
+            : gpu.StorageMode.devicePrivate;
         gpu.GpuMemory.tag = 'buffer.plan';
         // alloc: a plan buffer of a new size
         _buffers[name] = [
           for (var i = 0; i < 3; i++)
-            gpu.gpuContext.createDeviceBuffer(
-              gpu.StorageMode.hostVisible,
-              spec.size,
-            ),
+            gpu.gpuContext.createDeviceBuffer(mode, spec.size),
         ];
         gpu.GpuMemory.tag = null;
         _bufferSizes[name] = spec.size;
+        if (upload) {
+          _bufferHostVisible.add(name);
+        } else {
+          _bufferHostVisible.remove(name);
+        }
       }
       _bufferRun[name] = _runs;
       final b = _current[name] = _buffers[name]![_frame];
