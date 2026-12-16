@@ -1,0 +1,18 @@
+# The store of the workers benchmark: agents that play a clip on a skeleton.
+name: agents
+components:
+  # The clip and the skeleton of an agent, ids of asset tables, and its
+  # phase and speed in the clip.
+  Agent:
+    clip: u32
+    skeleton: u32
+    phase: f32
+    speed: f32
+  # Per joint the rotation x, y, z, w and the translation x, y, z.
+  Local:
+    joints: pool f32[7]
+  # Per joint the world transform as a 3 × 4 matrix, rows first.
+  World:
+    joints: pool f32[12]
+  # Agents that a no-op system visits for the round trip of a stage.
+  Marker:
