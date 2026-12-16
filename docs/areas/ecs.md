@@ -183,11 +183,39 @@ A sweep of one float field takes 0.83 ns an entity by chunk with the column's ba
 and `nextRow`. By id it takes 1.24. A loop from 0 to `rows` is the fast walk of a chunk without a filter. Random reads
 of two components by id take 5.0 ns an entity.
 
+A stage on workers, from `benchmark/workers.dart`, AOT on Linux with a Ryzen 7 5800X of 8 cores and 16 threads, under a
+load average of about 4 from other work. Two chunk systems sample each agent's clip from an asset table into its local
+pose and compose its world pose by the parents of its skeleton. Every frame changes every pose. The stage's time at
+p50 in milliseconds, with its speed-up against one isolate:
+
+| Workers | 4,096 agents, 185,639 joints | 256 agents in one chunk, 11,587 joints |
+|---|---|---|
+| None | 34.34 | 2.11 |
+| 1 | 17.03, 2.02 times | 1.09, 1.93 times |
+| 2 | 11.40, 3.01 times | 0.79, 2.66 times |
+| 4 | 7.10, 4.84 times | 0.55, 3.81 times |
+| 8 | 6.80, 5.05 times | 0.49, 4.34 times |
+
+Every run gives the bytes of the slot of the run on one isolate. The round trip of a stage that does nothing, at p50
+in microseconds with 4,096 agents:
+
+| Workers | Back to back | After 1 ms | After 200 ms |
+|---|---|---|---|
+| 1 | 0.9 | 8.6 | 41.4 |
+| 2 | 1.0 | 9.5 | 49.5 |
+| 4 | 1.9 | 13.5 | 96.1 |
+| 8 | 3.6 | 21.6 | 144.9 |
+
+Back to back the workers still read their epoch in a loop. After 1 ms they wait on their condition variables and after
+200 ms in their event loops.
+
 ## Checks
 
 Run `dart test` in `packages/prismarine_ecs`. The isolate test runs one writer and two readers on separate isolates
 for 3,000 frames, once with a checked store and once copying forward. `PRISMARINE_ECS_FRAMES` changes the number of
 frames. The test of the generator checks that `test/gen/shapes.g.dart` is the output for `test/schema/shapes.yaml`. The
 alloc lint walks the store's frame paths and the generated tables of the test schema, which it reads through
-`alloc.extra_dirs` of its config. The benchmarks are `benchmark/accessors.dart` and `benchmark/locality.dart`. Compile
-them with `dart compile exe` for the numbers of an AOT build.
+`alloc.extra_dirs` of its config. The workers test checks a stage on 1, 2 and 4 workers against one isolate byte for
+byte, with its change logs, over 3,000 entities and over 200 entities in shared chunks. The benchmarks are
+`benchmark/accessors.dart`, `benchmark/locality.dart` and `benchmark/workers.dart`. Compile them with `dart compile exe`
+for the numbers of an AOT build.
