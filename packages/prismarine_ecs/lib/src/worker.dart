@@ -73,6 +73,7 @@ final class _Worker {
       _spin = a.spin,
       _park = a.park,
       _reply = a.reply,
+      _onThread = a.onThread,
       _sync = OsSync.os,
       _stage = List.filled(maxStageSystems, null),
       _sinces = Uint32List(maxStageSystems) {
@@ -173,6 +174,7 @@ final class _Worker {
   final int _spin;
   final int _park;
   final SendPort _reply;
+  final void Function()? _onThread;
   final OsSync _sync;
 
   /// The systems of the job and the frame of each one's last run.
@@ -198,6 +200,7 @@ final class _Worker {
   /// Runs the jobs that arrive while the worker waits in its loop or on its
   /// condition variable, after the writer woke it from its event loop.
   void _onMessage(Object? m) {
+    _onThread?.call();
     final j = _words;
     _sync.lock(_mutex);
     j[_block + _Block.state] = _State.running;

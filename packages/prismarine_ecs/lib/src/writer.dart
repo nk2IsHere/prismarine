@@ -431,10 +431,16 @@ final class FrameWriter extends FrameStore implements Finalizable {
   // alloc-cold: the end of a store
   /// Closes the worker pools of the store and frees the slots once every
   /// reader has detached. Throws a [StateError] when a reader is still
-  /// attached after [timeout]. The slots then stay allocated.
-  Future<void> close({Duration timeout = const Duration(seconds: 5)}) async {
+  /// attached after [timeout]. The slots then stay allocated. Throws a
+  /// [StateError] during a stage.
+  Future<void> close({Duration timeout = const Duration(seconds: 5)}) {
+    if (_stageOwners != null) _closedInStage();
+    return _close(timeout);
+  }
+
+  // alloc-cold: the end of a store
+  Future<void> _close(Duration timeout) async {
     if (_closed) return;
-    if (_stageOwners != null) _structureInStage('close');
     while (_workerPools.isNotEmpty) {
       await _workerPools.last.close();
     }
@@ -694,6 +700,11 @@ Never _noFrame(String what) => throw StateError(
 
 // alloc-cold: the error of a closed store
 Never _closedError() => throw StateError('The store is closed.');
+
+// alloc-cold: the error of a close during a stage
+Never _closedInStage() => throw StateError(
+  'The store closed during a stage. Close it after the schedule has run.',
+);
 
 // alloc-cold: the error of a full store
 Never _full() => throw StateError(

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:isolate';
 import 'dart:typed_data';
 
@@ -215,6 +216,26 @@ void main() {
     expect(pool.close(), completes);
   });
 
+  test('a store refuses to close during a stage', () async {
+    final store = FrameWriter.create(
+      shapesSchema,
+      capacity: 4096,
+      pools: _pools,
+    );
+    final pool = await WorkerPool.spawn(store, workers: 2, setup: _closing);
+    final s = Schedule(store, pool.systems, pool: pool);
+    final t = ShapesTables(store);
+    store.begin(1);
+    for (var i = 0; i < 2000; i++) {
+      t.body.add(store.spawn());
+    }
+    expect(s.run, throwsA(_message(contains('closed during a stage'))));
+    expect(pool.isClosed, isFalse);
+    store.publish();
+    await store.close();
+    expect(pool.isClosed, isTrue);
+  });
+
   test('a setup that fails on a worker fails the spawn', () async {
     final store = FrameWriter.create(shapesSchema, capacity: 64, pools: _pools);
     await expectLater(
@@ -376,6 +397,21 @@ final class _Unlucky extends ChunkSystem {
 
 List<ChunkSystem> _failing(FrameStore store, Object? context) => [
   _Unlucky(ShapesTables(store)),
+];
+
+/// Closes its store on the writer's isolate from within a stage.
+final class _Closer extends ChunkSystem {
+  _Closer(ShapesTables t) : super('closer', Query(t.body.store, all: [t.body]));
+
+  @override
+  void runChunk(int chunk, int rows, int since) {
+    final store = query.store;
+    if (store is FrameWriter) unawaited(store.close());
+  }
+}
+
+List<ChunkSystem> _closing(FrameStore store, Object? context) => [
+  _Closer(ShapesTables(store)),
 ];
 
 List<ChunkSystem> _setupFails(FrameStore store, Object? context) {

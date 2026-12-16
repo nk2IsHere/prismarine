@@ -68,12 +68,15 @@ final class WorkerPool {
   /// send, such as the descriptors of asset tables. A worker waits for the
   /// next stage in a loop for [spin] and on a condition variable for up to
   /// [park]. A stage fails when a worker does not reply within [timeout].
-  /// Throws a [StateError] when a worker fails in its setup.
+  /// [onThread] runs on a worker's thread each time the worker leaves its
+  /// event loop, such as to give the thread the frame role. Throws a
+  /// [StateError] when a worker fails in its setup.
   static Future<WorkerPool> spawn(
     FrameStore store, {
     required int workers,
     required PoolSetup setup,
     Object? context,
+    void Function()? onThread,
     Duration spin = const Duration(microseconds: 50),
     Duration park = const Duration(milliseconds: 100),
     Duration timeout = const Duration(seconds: 10),
@@ -103,7 +106,7 @@ final class WorkerPool {
       park.inMicroseconds,
       timeout,
     );
-    await pool._start(setup, context);
+    await pool._start(setup, context, onThread);
     store._workerPools.add(pool);
     return pool;
   }
@@ -159,7 +162,11 @@ final class WorkerPool {
   late final Int64List _time;
 
   // alloc-cold: a pool starts once
-  Future<void> _start(PoolSetup setup, Object? context) async {
+  Future<void> _start(
+    PoolSetup setup,
+    Object? context,
+    void Function()? onThread,
+  ) async {
     final c = _starting = Completer<void>();
     final l = store.layout;
     final addresses = [
@@ -187,6 +194,7 @@ final class WorkerPool {
             _park,
             setup,
             context,
+            onThread,
             _port.sendPort,
           ),
           debugName: 'prismarine_ecs worker $w',

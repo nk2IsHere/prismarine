@@ -187,6 +187,7 @@ final class _WorkerStart {
     this.park,
     this.setup,
     this.context,
+    this.onThread,
     this.reply,
   );
 
@@ -210,5 +211,6 @@ final class _WorkerStart {
   final int park;
   final PoolSetup setup;
   final Object? context;
+  final void Function()? onThread;
   final SendPort reply;
 }
