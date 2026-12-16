@@ -242,7 +242,7 @@ final class WorkerPool {
   void _run(_Stage st, Uint32List list, Uint32List rows, int n) {
     if (_closed || _running) _refused();
     final s = store, j = _words, l = _layout;
-    final parts = _split(rows, n);
+    final parts = _split(rows, n, st.grain);
     final chunks = _chunks, at = _at, row = _row, g = _bounds;
     for (var i = 0; i < n; i++) {
       chunks[list[i]] = (rows[i] + 1) << 1;
@@ -319,10 +319,10 @@ final class WorkerPool {
 
   /// Splits the rows of the first [n] chunks, with [rows] before each, into
   /// parts for this isolate and the workers, balanced by rows. A part starts
-  /// at a chunk's start or at a multiple of 32 rows in a chunk. Writes the
+  /// at a chunk's start or at a multiple of [grain] rows in a chunk. Writes the
   /// first row of each part in the stage, its chunk in the list and its row
   /// in the chunk, then the end. Returns the number of parts.
-  int _split(Uint32List rows, int n) {
+  int _split(Uint32List rows, int n, int grain) {
     final total = rows[n], want = workers + 1;
     final g = _bounds, at = _at, row = _row;
     g[0] = 0;
@@ -334,7 +334,7 @@ final class WorkerPool {
       while (rows[i + 1] <= target) {
         i++;
       }
-      final first = rows[i] + ((target - rows[i]) & ~31);
+      final first = rows[i] + (target - rows[i]) ~/ grain * grain;
       if (first <= g[parts]) continue;
       parts++;
       g[parts] = first;

@@ -111,8 +111,11 @@ that returns the same systems in the same order on every isolate. `c` is a value
 descriptors of asset tables. `onThread` runs on a worker's thread each time it leaves its event loop, such as
 `raiseThreadQos` of `prismarine_jobs`.
 
-A stage of 64 rows or more on a pool splits its rows into contiguous parts balanced by rows, one for the store's isolate
-and one per worker. A part starts at a chunk's start or at a multiple of 32 rows in a chunk. The store's isolate runs
+A stage on a pool splits its rows into contiguous parts balanced by rows, one for the store's isolate and one per
+worker, once it has as many rows as the least `parallelRows` of its systems, 64 by default. A part starts at a chunk's
+start or, in a stage that writes a bit field, at a multiple of 32 rows in a chunk, which keeps each word of the
+column within one part. In a stage without one it starts at any row. A scene's few dozen skeletons, each with much
+work, run on the workers with a lower `parallelRows`. The store's isolate runs
 the first part itself and then waits for the workers. A worker writes the rows of its part and their versions, appends
 the ids that it changes to logs of its own and lists the pages that it stamps. After the stage the writer appends the
 workers' logs to the slot's logs in worker order, stamps their pages and sets the versions of the chunks that several

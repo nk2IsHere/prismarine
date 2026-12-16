@@ -54,10 +54,11 @@ writes reads the new value on both. The systems of one stage write in the order 
 change log of a component, before `publish` sorts it, has the same order on one isolate and on several.
 
 A stage with a pool splits its rows into one part for the writer and one per worker, contiguous in the order above and
-balanced by rows. A part starts at the start of a chunk or at a multiple of 32 rows in a chunk, which keeps the words of
-a bit column within one part. A game's few hundred agents with poses fill one or two chunks, which several isolates
-then share. The writer runs the first part itself. A stage of fewer than 64 rows, a serial stage and a stage without a
-pool run on the writer alone. `Schedule.stageCount`, `stageOf(i)` and `stageMicros` describe the
+balanced by rows. A part starts at the start of a chunk. In a stage that writes a bit field it starts at a multiple of
+32 rows in a chunk, which keeps the words of a bit column within one part, and in any other stage at any row. A game's
+few hundred agents with poses fill one or two chunks, which several isolates then share. The writer runs the first part
+itself. A stage with fewer rows than the least `parallelRows` of its systems, 64 by default, a serial stage and a stage
+without a pool run on the writer alone. `Schedule.stageCount`, `stageOf(i)` and `stageMicros` describe the
 stages. A system of a stage of chunk systems has the time of its whole stage in `micros`.
 
 While a stage runs, the store refuses three kinds of write with an error that gives the component. These are the

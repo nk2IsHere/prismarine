@@ -112,6 +112,51 @@ void main() {
     });
   }
 
+  test('a stage of few rows without bit fields splits at any row', () async {
+    Future<(FrameWriter, Schedule, WorkerPool?)> make(int workers) async {
+      final store = FrameWriter.create(
+        shapesSchema,
+        capacity: 4096,
+        pools: _pools,
+        checked: true,
+      );
+      final pool = workers == 0
+          ? null
+          : await WorkerPool.spawn(store, workers: workers, setup: _few);
+      final systems = pool?.systems ?? _few(store, null);
+      return (store, Schedule(store, systems, pool: pool), pool);
+    }
+
+    (Uint8List, String) frame(FrameWriter store, Schedule s, int f) {
+      store.begin(f);
+      final t = ShapesTables(store);
+      if (f == 1) {
+        for (var i = 0; i < 40; i++) {
+          final id = store.spawn();
+          t.body.add(id);
+          t.body.setMass(id, i * 0.25);
+        }
+      }
+      s.run();
+      final log = t.body.track.log.sublist(0, t.body.track.length).join(',');
+      final bytes = Uint8List.fromList(t.body.rawU8);
+      store.publish();
+      return (bytes, log);
+    }
+
+    final (serial, ss, _) = await make(0);
+    final (store, s, pool) = await make(4);
+    for (var f = 1; f <= 4; f++) {
+      final (bytes, log) = frame(serial, ss, f);
+      final (b, l) = frame(store, s, f);
+      expect(l, log, reason: 'log of frame $f');
+      expect(_firstDifference(b, bytes), -1, reason: 'bytes of frame $f');
+    }
+    expect(pool!.stages, 4);
+    await store.close();
+    await serial.close();
+  });
+
   test('a schedule groups chunk systems into stages', () {
     final store = FrameWriter.create(shapesSchema, capacity: 64, pools: _pools);
     final t = ShapesTables(store);
@@ -445,6 +490,34 @@ final class _Sum extends ChunkSystem {
     }
   }
 }
+
+/// Moves each body as [Spin] does, on the workers from 8 rows on.
+final class _FewSpin extends ChunkSystem {
+  _FewSpin(this.t)
+    : super(
+        'few',
+        Query(t.body.store, all: [t.body]),
+        writes: [t.body],
+        parallelRows: 8,
+      );
+
+  final ShapesTables t;
+
+  @override
+  void runChunk(int chunk, int from, int to, int since) {
+    final b = t.body..view(chunk);
+    final f = t.body.store.frame;
+    for (var r = from; r < to; r++) {
+      final s = b.speedAt(r) * 0.75 + b.idAt(r) * 0.001 + f;
+      b.setSpeedAt(r, s);
+      b.setWorldAt(r, 0, s - b.massAt(r));
+    }
+  }
+}
+
+List<ChunkSystem> _few(FrameStore store, Object? context) => [
+  _FewSpin(ShapesTables(store)),
+];
 
 List<ChunkSystem> _summing(FrameStore store, Object? context) => [
   _Sum(ShapesTables(store), AssetTable.attach(context! as AssetDescriptor)),

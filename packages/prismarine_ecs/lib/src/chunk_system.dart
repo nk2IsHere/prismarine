@@ -11,6 +11,10 @@ part of 'store.dart';
 /// components and asset tables without a declaration. It writes no single
 /// component and makes no structural change. A [Schedule] runs chunk
 /// systems in stages, on the workers of a [WorkerPool] when it has one.
+///
+/// A stage runs on the workers from [parallelRows] rows on, the least of its
+/// systems. Few rows of much work each, such as the skeletons of a scene,
+/// take a lower count than the default of 64.
 abstract base class ChunkSystem extends System {
   // alloc-cold: a system is made once
   ChunkSystem(
@@ -18,6 +22,7 @@ abstract base class ChunkSystem extends System {
     this.query, {
     List<Table> writes = const [],
     List<Table> readsOthers = const [],
+    this.parallelRows = 64,
   }) : writes = Query._maskOf(query.store, writes),
        readsOthers = Query._maskOf(query.store, readsOthers) {
     for (final t in [...writes, ...readsOthers]) {
@@ -28,6 +33,9 @@ abstract base class ChunkSystem extends System {
   }
 
   final Query query;
+
+  /// The least rows of a stage that runs on the workers of a pool.
+  final int parallelRows;
 
   /// The masks of the components that the system writes and of those that
   /// it reads of other entities.
@@ -60,8 +68,10 @@ final class _Stage {
       readsOthers = Uint32List(store.layout.slots.maskWords),
       sinces = Uint32List(systems.length),
       indices = Int32List(systems.length) {
+    var least = 1 << 30;
     for (var j = 0; j < systems.length; j++) {
       final s = systems[j];
+      if (s.parallelRows < least) least = s.parallelRows;
       for (var w = 0; w < writes.length; w++) {
         writes[w] |= s.writes[w];
         readsOthers[w] |= s.readsOthers[w];
@@ -81,6 +91,14 @@ final class _Stage {
       for (var c = 0; c < store.layout.slots.components; c++)
         if ((writes[c >> 5] >> (c & 31)) & 1 != 0) c,
     ]);
+    parallelRows = least < 1 ? 1 : least;
+    final components = store.layout.schema.components;
+    grain =
+        written.any(
+          (c) => components[c].fields.any((f) => f.type == FieldType.bit),
+        )
+        ? 32
+        : 1;
   }
 
   final FrameStore store;
@@ -95,6 +113,14 @@ final class _Stage {
   /// The components that the stage writes, in ascending order.
   late final Int32List written;
 
+  /// The least rows of the stage that runs on the workers.
+  late final int parallelRows;
+
+  /// A part of the stage starts at a multiple of this many rows within a
+  /// chunk. A stage that writes a bit field keeps each word of its column
+  /// within one part.
+  late final int grain;
+
   /// The frame of each system's last run, set before each run.
   final Uint32List sinces;
 
@@ -108,7 +134,10 @@ final class _Stage {
     final rows = store._localRows();
     final n = _collect(list, rows);
     if (n == 0) return;
-    if (pool != null && !serial && rows[n] >= 64 && pool.workers > 0) {
+    if (pool != null &&
+        !serial &&
+        rows[n] >= parallelRows &&
+        pool.workers > 0) {
       pool._run(this, list, rows, n);
       return;
     }

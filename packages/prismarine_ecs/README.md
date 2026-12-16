@@ -51,9 +51,9 @@ A `ChunkSystem` runs over the rows of one chunk at a time with `runChunk`. It li
 stage, chunk by chunk, unless one reads of other entities what the stage writes. `WorkerPool.spawn` starts worker
 isolates over a store. Give it a top-level function that makes the chunk systems over a store. Then run the pool's
 `systems` in a schedule with the pool. Each stage then runs on the workers and on the store's isolate at once and gives
-the same bytes as one isolate. An `AssetTable` holds static data, such as clips or skeletons, in native memory. You
-make and fill it once, then send its `describe()` to the workers, where `AssetTable.attach` reads the same memory by
-id.
+the same bytes as one isolate. A stage runs on the workers from 64 rows on, or from the `parallelRows` of its systems.
+An `AssetTable` holds static data, such as clips or skeletons, in native memory. You make and fill it once, then send
+its `describe()` to the workers, where `AssetTable.attach` reads the same memory by id.
 
 ## Example
 
