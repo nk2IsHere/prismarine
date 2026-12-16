@@ -1,20 +1,14 @@
 part of 'store.dart';
 
 /// A system that runs over the chunks of the bound slot, one chunk at a
-/// time. Its [query] gives the archetypes that it visits. The query's
-/// `changed` table skips each chunk whose version of that component is not
-/// above the frame of the system's last run.
+/// time, over the archetypes of its [query]. A `changed` table of the query
+/// skips each chunk whose version is not above the frame of the last run.
 ///
-/// [writes] lists the components that the system writes, each only in the
-/// rows of the chunk that it runs over. [readsOthers] lists the components
-/// that it reads of other entities, by id. It reads its own rows, single
-/// components and asset tables without a declaration. It writes no single
-/// component and makes no structural change. A [Schedule] runs chunk
-/// systems in stages, on the workers of a [WorkerPool] when it has one.
-///
-/// A stage runs on the workers from [parallelRows] rows on, the least of its
-/// systems. Few rows of much work each, such as the skeletons of a scene,
-/// take a lower count than the default of 64.
+/// [writes] lists the components that it writes, in its chunk's rows only,
+/// and [readsOthers] those that it reads of other entities. It writes no
+/// single component and makes no structural change. A [Schedule] runs chunk
+/// systems in stages, on the workers of a [WorkerPool] from [parallelRows]
+/// rows on: 64 by default, fewer for a few rows of much work each.
 abstract base class ChunkSystem extends System {
   // alloc-cold: a system is made once
   ChunkSystem(
