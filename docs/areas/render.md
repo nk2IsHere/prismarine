@@ -8,9 +8,12 @@ that do not change and the passes whose retained stamp is unchanged. A storage b
 only its added bytes into that buffer while the buffer has room. The pools of the cooked scenes and the blocks of 64 KB
 or more that the runner keeps across frames go into device-private buffers where the engine writes into them, which
 Metal and Vulkan engines with patch 0042 do. A discrete GPU then reads them from its own memory. The buffers that the
-runner writes in each frame stay host-visible. It needs the engine fork's flutter_gpu, which the package's pubspec
-takes from `third_party/flutter_gpu`. `onGpuSubmit` receives the number of each command buffer that the runner
-submits, before the submit, for a GPU pass log.
+runner writes in each frame stay host-visible, as does a plan buffer that a plan fills with initial bytes. A plan buffer
+without initial bytes, which only the GPU writes and reads, such as a skinning pass's output, is device-private. On an
+RTX 4060 Ti one host-visible copy of a game's skinning output fell outside the card's small host-visible window. The
+skinning dispatch then wrote it across the bus in every third frame, 7.5 to 11.3 ms in place of 0.1 ms. The package
+needs the engine fork's flutter_gpu, which its pubspec takes from `third_party/flutter_gpu`. `onGpuSubmit` receives
+the number of each command buffer that the runner submits, before the submit, for a GPU pass log.
 
 Flutter GPU has no timestamp queries. The runner times a frame from its submit to the completion of its last command
 buffer. On Metal and Vulkan with engine patch 0055 the completion is the time at which the backend reported that the GPU
