@@ -46,13 +46,14 @@ points its getters and setters by row, such as `speedAt(row)`, to one chunk. A `
 them. A `Schedule` runs its systems in order with the frame of their last run. A store made with `checked: true` fills
 the slots that no one holds with a poison and checks each release.
 
-A `ChunkSystem` runs over one chunk at a time with `runChunk`. It lists the components that it writes in `writes` and
-those that it reads of other entities in `readsOthers`. A schedule runs chunk systems in a row as one stage, chunk by
-chunk, unless one reads of other entities what the stage writes. `WorkerPool.spawn` starts worker isolates over a
-store. Give it a top-level function that makes the chunk systems over a store. Then run the pool's `systems` in a
-schedule with the pool. Each stage then runs on the workers and on the store's isolate at once and gives the same bytes
-as one isolate. An `AssetTable` holds static data, such as clips or skeletons, in native memory. You make and fill it
-once, then send its `describe()` to the workers, where `AssetTable.attach` reads the same memory by id.
+A `ChunkSystem` runs over the rows of one chunk at a time with `runChunk`. It lists the components that it writes in
+`writes` and those that it reads of other entities in `readsOthers`. A schedule runs chunk systems in a row as one
+stage, chunk by chunk, unless one reads of other entities what the stage writes. `WorkerPool.spawn` starts worker
+isolates over a store. Give it a top-level function that makes the chunk systems over a store. Then run the pool's
+`systems` in a schedule with the pool. Each stage then runs on the workers and on the store's isolate at once and gives
+the same bytes as one isolate. An `AssetTable` holds static data, such as clips or skeletons, in native memory. You
+make and fill it once, then send its `describe()` to the workers, where `AssetTable.attach` reads the same memory by
+id.
 
 ## Example
 

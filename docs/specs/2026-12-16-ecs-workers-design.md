@@ -17,15 +17,15 @@ slot that the writer builds, stages in the schedule and read-only native tables 
 
 - Several writers of one component of one row in one stage.
 - Structural changes, such as spawns or added components, on a worker.
-- Work stealing and chunks split below their rows. A chunk is the unit of work.
+- Work stealing. The parts of a stage are fixed before it runs.
 
 ## Chunk systems
 
 A `ChunkSystem` is a system that runs over chunks. Its `Query` gives the archetypes that it visits by `all` and `none`.
 The `changed` table of the query skips each chunk whose version of that component is not above the frame of the
-system's last run. The system implements `runChunk(chunk, rows, since)`. It points its tables to the chunk with
-`view`, reads and writes by row and filters rows by `versionAt` where it needs to. A chunk system declares two lists of
-tables:
+system's last run. The system implements `runChunk(chunk, from, to, since)` over the rows from `from` to `to` of the
+chunk. It points its tables to the chunk with `view`, reads and writes by row and filters rows by `versionAt` where it
+needs to. A chunk system declares two lists of tables:
 
 - `writes`: the components that it writes, each in the rows of the chunk that it runs over;
 - `readsOthers`: the components that it reads of other entities by id, such as the world of a look-at target.
@@ -37,9 +37,14 @@ one system.
 ## Stages
 
 A `Schedule` groups its systems into stages, in the order given. A plain `System` is a stage of its own on the
-writer. A chunk system joins the open stage of chunk systems unless it reads of other entities a component that the
-stage writes, or writes a component that the stage reads of other entities. It then opens a new stage. A chunk system
-that reads of other entities a component that it writes itself is a serial stage of its own.
+writer. A chunk system joins the open stage of chunk systems unless one of four cases holds. It then opens a new stage.
+
+- It reads of other entities a component that the stage writes.
+- It writes a component that the stage reads of other entities.
+- It writes a component that the stage writes. The change log of each component then comes from one system of a stage.
+- Its change filter is a component that the stage writes. A chunk's version of a component then holds during a stage.
+
+A chunk system that reads of other entities a component that it writes itself is a serial stage of its own.
 
 A stage of chunk systems visits the chunks of the archetypes that any of its systems matches, archetype by archetype in
 the order they were made and chunk by chunk in entity order. For each chunk it runs each of its systems in order whose
@@ -48,14 +53,16 @@ parallel run follow this order. A system that reads a component of its own row t
 writes reads the new value on both. The systems of one stage write in the order of chunks and then of systems. The
 change log of a component, before `publish` sorts it, has the same order on one isolate and on several.
 
-A stage with a pool splits its chunks into one range for the writer and one per worker, contiguous in the order above
-and balanced by rows. The writer runs the first range itself. A stage of fewer than two chunks, a serial stage and a
-stage without a pool run on the writer alone. `Schedule.stageCount`, `stageOf(i)` and `stageMicros` describe the
+A stage with a pool splits its rows into one part for the writer and one per worker, contiguous in the order above and
+balanced by rows. A part starts at the start of a chunk or at a multiple of 32 rows in a chunk, which keeps the words of
+a bit column within one part. A game's few hundred agents with poses fill one or two chunks, which several isolates
+then share. The writer runs the first part itself. A stage of fewer than 64 rows, a serial stage and a stage without a
+pool run on the writer alone. `Schedule.stageCount`, `stageOf(i)` and `stageMicros` describe the
 stages. A system of a stage of chunk systems has the time of its whole stage in `micros`.
 
-While a stage runs, the store refuses three kinds of write with an error that gives the system's stage and the
-component. These are the first change in a frame of a row outside the chunks of the isolate that writes it, a change
-of a component that no system of the stage writes and a structural change or a change of a single component. The
+While a stage runs, the store refuses three kinds of write with an error that gives the component. These are the
+first change in a frame of a row outside the part of the isolate that writes it, a change of a component that no system
+of the stage writes and a structural change or a change of a single component. The
 checks run on the first change of each row in a frame, on one isolate as on several. A mistake in a declaration fails
 in the serial run already.
 
@@ -73,9 +80,11 @@ The pool allocates one native block that the writer and its workers share:
 
 - the job of the stage: the slot, the frame, the frame copied from, the high water mark of ids, the live count, the
   archetype count, the indices of its systems in `pool.systems` and the frame of each one's last run;
-- the chunk list of the stage with one word per chunk and an owner byte per chunk of the store;
-- one block per worker of 128 bytes: its epoch, its state, its range of the chunk list, the base of its logs, the count
-  of each of its logs, the count of its page stamps and its error flag;
+- the chunk list of the stage and a word per chunk of the store: 0 outside the stage, else the rows of the stage
+  before the chunk, with a flag for a chunk that several parts share;
+- one block per worker of 128 bytes or more: its epoch, its state, its part as a chunk and a row where it starts and
+  ends, the rows of the stage before its part and after it, the count of each of its logs, the count of its page
+  stamps and its error flag;
 - one mutex and one condition variable per worker, a mutex and a condition variable for the end of a stage and the
   count of workers still running;
 - the change logs of the workers: one area of `capacity` words for each component that a system of the pool writes;
@@ -84,13 +93,14 @@ The pool allocates one native block that the writer and its workers share:
 ### Synchronisation
 
 The mutexes and condition variables are those of the OS, through `dart:ffi`: `pthread_mutex_t` and `pthread_cond_t`
-on macOS and Linux, `SRWLOCK` and `CONDITION_VARIABLE` on Windows. A lock and an unlock are leaf calls. A wait is a
-call that leaves the isolate in native code, where the collector does not wait for it.
+on macOS and Linux, `SRWLOCK` and `CONDITION_VARIABLE` on Windows. A lock and a wait are calls that leave the isolate
+in native code, where the collector does not wait for them. A thread that holds a mutex may stop for a collection
+while another thread waits for the mutex. An unlock and a signal do not block and are leaf calls.
 
-The writer writes a worker's range into its block. Under the worker's mutex it raises the worker's epoch and reads its
+The writer writes a worker's part into its block. Under the worker's mutex it raises the worker's epoch and reads its
 state. A worker that waits on its condition variable gets a signal. An idle worker, which waits in its event loop, gets
 a port message with an integer. The unlock of the writer and the lock of the worker order the memory. The writer then
-runs its own range and waits for the count of running workers to reach 0. It reads the count in a loop with a leaf
+runs its own part and waits for the count of running workers to reach 0. It reads the count in a loop with a leaf
 call to the OS in each turn, which keeps the compiler from moving the read out of the loop. After `spin` it waits on
 the condition variable of the end of a stage, up to `timeout` in all. A lock of that mutex after the count reaches 0
 orders the memory of the workers' writes.
@@ -103,21 +113,22 @@ no thread. A process exits once its main isolate ends, after at most `park`.
 ### A worker's run
 
 A worker binds the slot of the job and sets the frame of its tables to the job's frame, or to -1 over a reader. Its
-queries scan versions and do not read the change logs. For each chunk of its range it runs the stage's systems as above.
-A write marks the row's version and the chunk's version in the slot, which belong to that chunk alone. It appends the
-id to the worker's log of the component, which starts at the worker's base in the area of that component. The base is
-the number of rows of the chunks before the worker's range, which bounds the entries of every earlier worker. A
-worker stamps each page that it writes in its own list. At the end it writes its counts, sets its tables to frame -1,
-unbinds the slot and counts itself out.
+queries scan versions and do not read the change logs. For each chunk of its part it runs the stage's systems as above
+over the rows of its part. A write marks the row's version. It marks the chunk's version only in a chunk that no other
+part shares. It appends the id to the worker's log of the component, which starts at the worker's base in the area of
+that component. The base is the number of rows of the stage before the worker's part, which bounds the entries of
+every earlier part. A worker stamps each page that it writes in its own list. At the end it writes its counts, sets
+its tables to frame -1, unbinds the slot and counts itself out.
 
 ### After a stage
 
 The writer appends each worker's log of each component that the stage writes to the slot's change log, in worker
 order, after its own entries. Each page in a worker's stamp list gets the frame in the writer's page table, which
-copying forward reads. The writer then clears the owner bytes of the stage's chunks. An error of a worker, or of the
-writer's own range, ends the stage after every worker has counted itself out. `Schedule.run` then throws a
-`StateError` with the worker, the system and the text of the error. A worker that does not reply within `timeout`
-fails the stage with a `StateError`.
+copying forward reads. In each chunk that parts shared, the writer sets the chunk's version of each component that the
+stage writes when a row of the chunk has that version. It then clears the words of the stage's chunks. An error of a
+worker, or of the writer's own part, ends the stage after every worker has counted itself out. `Schedule.run` then
+throws a `StateError` with the worker, the system and the text of the error. A worker that does not reply within
+`timeout` fails the stage with a `StateError`.
 
 ### Closing
 
