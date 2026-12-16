@@ -123,4 +123,6 @@ packages/prismarine_ecs/lib/src/store.dart#FrameStore.nextChunk  an app's frame,
 packages/prismarine_ecs/lib/src/store.dart#FrameStore.rowsOf  an app's frame, a chunk
 packages/prismarine_ecs/lib/src/store.dart#FrameStore.idAt  an app's frame, a chunk
 packages/prismarine_ecs/lib/src/schedule.dart#Schedule.run  an app's frame, its systems
+packages/prismarine_ecs/lib/src/chunk_system.dart#ChunkSystem.run  a system, its chunks
+packages/prismarine_ecs/lib/src/worker.dart#_Worker._onMessage  a worker's port, its jobs
 packages/prismarine_ecs/test/gen/shapes.g.dart  an app's frame, the reads and writes of the tables

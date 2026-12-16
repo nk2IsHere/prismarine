@@ -138,9 +138,13 @@ final class FrameReader extends FrameStore {
   }
 
   // alloc-cold: the end of a reader
-  /// Releases every slot that the reader holds or keeps and detaches from
-  /// the writer.
+  /// Closes the worker pools of the reader, releases every slot that it holds
+  /// or keeps and detaches from the writer.
   void close() {
+    for (var i = _workerPools.length - 1; i >= 0; i--) {
+      // The pool frees its memory once its workers have exited.
+      unawaited(_workerPools[i].close());
+    }
     if (!_listening) return;
     _listening = false;
     final port = _port;

@@ -109,7 +109,7 @@ final class Query {
     _plain = !_filter;
     if (!_filter) return true;
     if (since >= store.frame) return false;
-    if (since < store.prevFrame) return true;
+    if (since < store.prevFrame || !store._logsReadable) return true;
     store._ensureSorted(_c);
     final t = changed!.track;
     _byLog = true;
@@ -358,6 +358,10 @@ final class Query {
     }
     return n;
   }
+
+  /// Returns true when archetype [a] matches, after [_refresh].
+  @pragma('vm:prefer-inline')
+  bool _matches(int a) => (_isMatched[a >> 5] >> (a & 31)) & 1 != 0;
 
   /// Adds the archetypes made since the last walk that match.
   void _refresh() {

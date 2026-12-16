@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:isolate';
 import 'dart:typed_data';
@@ -7,15 +8,21 @@ import 'package:ffi/ffi.dart';
 
 import 'layout.dart';
 import 'schema.dart';
+import 'sync.dart';
 
+part 'chunk_system.dart';
+part 'control.dart';
 part 'copy.dart';
 part 'pool.dart';
 part 'query.dart';
 part 'reader.dart';
 part 'rows.dart';
+part 'schedule.dart';
 part 'table.dart';
 part 'track.dart';
 part 'views.dart';
+part 'worker.dart';
+part 'workers.dart';
 part 'writer.dart';
 
 /// The message to a reader that the writer closes the store.
@@ -60,9 +67,10 @@ final class StoreDescriptor {
 }
 
 /// The views of one slot's arena. The last slot of a store has views of
-/// length 0, which a store binds while it holds no slot.
+/// length 0, which a store binds while it holds no slot. A worker's slots
+/// take the worker's own change logs as [tracks].
 final class _Slot {
-  _Slot(Layout l, this.address, {required bool empty})
+  _Slot(Layout l, this.address, {required bool empty, List<Track>? tracks})
     : bytes = Pointer<Uint8>.fromAddress(
         address,
       ).asTypedList(empty ? 0 : l.size),
@@ -103,16 +111,18 @@ final class _Slot {
         for (final at in l.lostBlocks)
           _u32(address + (at < 0 ? 0 : at), empty || at < 0 ? 0 : l.blocks),
       ],
-      tracks = [
-        for (var c = 0; c < l.logs.length; c++)
-          Track._(
-            c,
-            _u32(
-              address + (l.logs[c] < 0 ? 0 : l.logs[c]),
-              empty || l.logs[c] < 0 ? 0 : l.capacity,
-            ),
-          ),
-      ];
+      tracks =
+          tracks ??
+          [
+            for (var c = 0; c < l.logs.length; c++)
+              Track._(
+                c,
+                _u32(
+                  address + (l.logs[c] < 0 ? 0 : l.logs[c]),
+                  empty || l.logs[c] < 0 ? 0 : l.capacity,
+                ),
+              ),
+          ];
 
   final int address;
   final Uint8List bytes;
@@ -210,6 +220,35 @@ abstract base class FrameStore {
   /// The count of the moves of rows, which a query checks in a build with
   /// asserts.
   int structure = 0;
+
+  /// The isolate that owns each chunk while a stage runs, or null outside a
+  /// stage. [_share] is the owner of this isolate, 1 on the writer.
+  Uint8List? _stageOwners;
+  int _share = 1;
+
+  /// The components that the systems of the running stage write, as a mask.
+  Uint32List _stageWrites = _noWrites;
+
+  /// The index in its stage of the system that runs, for the error of a
+  /// worker.
+  int _system = 0;
+
+  /// The owners of a stage without a pool, its chunk list and the rows
+  /// before each chunk of the list.
+  Uint8List? _localOwners;
+  Uint32List? _stageList;
+  Uint32List? _stageRows;
+
+  /// The pools of workers over this store.
+  final _workerPools = <WorkerPool>[];
+
+  /// The pages that a worker stamped in its job, which the writer stamps
+  /// after the stage. Null on the writer and on a reader.
+  Uint32List? _stampList;
+  int _stampCount = 0;
+
+  /// False on a worker, whose queries scan the versions.
+  bool get _logsReadable => true;
 
   /// The live bits of the bound slot.
   Uint32List aliveBits;
@@ -337,11 +376,35 @@ abstract base class FrameStore {
 
   /// Stamps the page that holds [byte] with the frame being written.
   @pragma('vm:prefer-inline')
-  void _stampByte(int byte, int frame) {
-    final p = byte >> chunkShift;
-    if (_pages[p] != frame) _pages[p] = frame;
+  void _stampByte(int byte, int frame) => _stampPage(byte >> chunkShift, frame);
+
+  /// Stamps page [p] with [frame]. A worker lists the page for the writer.
+  @pragma('vm:prefer-inline')
+  void _stampPage(int p, int frame) {
+    if (_pages[p] != frame) {
+      _pages[p] = frame;
+      final list = _stampList;
+      if (list != null) list[_stampCount++] = p;
+    }
   }
+
+  /// Returns the chunk list of a stage without a pool.
+  Uint32List _localList() =>
+      // alloc: the list is made once per store
+      _stageList ??= Uint32List(layout.chunks);
+
+  /// Returns the rows before each chunk of the list of a stage.
+  Uint32List _localRows() =>
+      // alloc: the list is made once per store
+      _stageRows ??= Uint32List(layout.chunks + 1);
+
+  /// Returns the owners of the chunks of a stage without a pool.
+  Uint8List _ownersOf() =>
+      // alloc: the owners are made once per store
+      _localOwners ??= Uint8List(layout.chunks);
 }
+
+final _noWrites = Uint32List(0);
 
 // alloc-cold: the error of a stale handle
 Never _stale(Entity e) => throw StateError(
@@ -370,3 +433,30 @@ Never _readOnlyPool(int pool, int id) => throw StateError(
 // alloc-cold: the error of a write of a component that an entity lacks
 Never _absent(int component, int id) =>
     throw StateError('Entity $id does not have component $component.');
+
+// alloc-cold: the error of a write outside the chunks of a stage's isolate
+Never _foreignRow(FrameStore s, int component, int chunk, int id) =>
+    throw StateError(
+      'A system of a stage wrote ${s.schema.components[component].name} of '
+      'entity $id in chunk $chunk, which this isolate does not run over. A '
+      'chunk system writes only the rows of the chunk that it runs over.',
+    );
+
+// alloc-cold: the error of a write of a component that a stage does not write
+Never _undeclared(FrameStore s, int component, int id) => throw StateError(
+  'A system of a stage wrote ${s.schema.components[component].name} of '
+  'entity $id, which no system of the stage lists in its writes. Add the '
+  'table to the writes of the system.',
+);
+
+// alloc-cold: the error of a structural change while a stage runs
+Never _structureInStage(String what) => throw StateError(
+  'A system of a stage called $what. A stage makes no structural change. '
+  'Make it in a plain system before or after the stage.',
+);
+
+// alloc-cold: the error of a write of a single component while a stage runs
+Never _singleInStage(FrameStore s, int component) => throw StateError(
+  'A system of a stage wrote the single component '
+  '${s.schema.components[component].name}. Write it in a plain system.',
+);

@@ -303,6 +303,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
   /// Returns a new id, the lowest one free, without components.
   int spawn() {
     if (_writing < 0) _noFrame('spawn');
+    if (_stageOwners != null) _structureInStage('spawn');
     final int id;
     if (_freeCount > 0) {
       id = _free[0];
@@ -322,6 +323,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
   /// Takes every component from [id], frees the id and raises its generation.
   void despawn(int id) {
     if (_writing < 0) _noFrame('despawn');
+    if (_stageOwners != null) _structureInStage('despawn');
     if (!isAlive(id)) _notAlive(id);
     final l = locations[id];
     final a = l >>> 32;
@@ -343,6 +345,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
   @override
   void addComponent(int component, int id) {
     if (_writing < 0) _noFrame('add');
+    if (_stageOwners != null) _structureInStage('add');
     if (!isAlive(id)) _notAlive(id);
     if (layout.slots.versionSlot[component] < 0) _single(component);
     final l = locations[id];
@@ -357,6 +360,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
   @override
   void removeComponent(int component, int id) {
     if (_writing < 0) _noFrame('remove');
+    if (_stageOwners != null) _structureInStage('remove');
     if (layout.slots.versionSlot[component] < 0) _single(component);
     final l = locations[id];
     final a = l >>> 32;
@@ -369,6 +373,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
   @override
   void resizePool(int pool, int id, int records) {
     if (_writing < 0) _noFrame('resize');
+    if (_stageOwners != null) _structureInStage('resizePool');
     if (records < 0) _negative(records);
     final r = _pools[pool];
     final l = locations[id];
@@ -424,11 +429,15 @@ final class FrameWriter extends FrameStore implements Finalizable {
   }
 
   // alloc-cold: the end of a store
-  /// Frees the slots once every reader has detached. Throws a [StateError]
-  /// when a reader is still attached after [timeout]. The slots then stay
-  /// allocated.
+  /// Closes the worker pools of the store and frees the slots once every
+  /// reader has detached. Throws a [StateError] when a reader is still
+  /// attached after [timeout]. The slots then stay allocated.
   Future<void> close({Duration timeout = const Duration(seconds: 5)}) async {
     if (_closed) return;
+    if (_stageOwners != null) _structureInStage('close');
+    while (_workerPools.isNotEmpty) {
+      await _workerPools.last.close();
+    }
     final c = _closing ??= Completer<void>();
     if (_writing >= 0) _slots[_writing].frame = -1;
     _writing = -1;

@@ -79,7 +79,6 @@ abstract base class Table extends TableBase {
     : _e = store._e,
       _hdr = store._hdr0 + component,
       _chunkPage = store._chunkPage,
-      _pages = store._pages,
       _vo =
           store.layout.slots.columnsAt +
           store.layout.slots.versionSlot[component],
@@ -101,11 +100,10 @@ abstract base class Table extends TableBase {
 
   final int _e;
 
-  /// The word of the chunk version of the component in chunk 0, the page of
-  /// chunk 0 and the frames of the pages on the writer.
+  /// The word of the chunk version of the component in chunk 0 and the page
+  /// of chunk 0.
   final int _hdr;
   final int _chunkPage;
-  final Uint32List _pages;
 
   /// The word of an archetype's entry that holds the version column.
   final int _vo;
@@ -189,15 +187,26 @@ abstract base class Table extends TableBase {
   }
 
   /// Stamps the row version at word [vi] in [chunk], the chunk's version of
-  /// the component and its page with the frame. Logs [id].
+  /// the component and its page with the frame. Logs [id]. While a stage
+  /// runs, refuses a row outside the chunks of this isolate and a component
+  /// that the stage does not write.
   @pragma('vm:never-inline')
   void _markRow(int vi, int chunk, int id) {
     final f = frame;
     if (f < 0) _readOnly(component, id);
+    final s = store;
+    final owners = s._stageOwners;
+    if (owners != null) {
+      if (owners[chunk] != s._share) _foreignRow(s, component, chunk, id);
+      final m = s._stageWrites;
+      if ((m[component >> 5] >> (component & 31)) & 1 == 0) {
+        _undeclared(s, component, id);
+      }
+    }
     final w = rawU32;
     w[vi] = f;
     w[_hdr + (chunk << rowBits)] = f;
-    _pages[_chunkPage + chunk] = f;
+    s._stampPage(_chunkPage + chunk, f);
     track._add(id);
   }
 
@@ -271,6 +280,7 @@ abstract base class SingleTable extends TableBase {
   @pragma('vm:never-inline')
   void _markSingle() {
     if (frame < 0) _readOnlySingle(component);
+    if (store._stageOwners != null) _singleInStage(store, component);
     rawU32[_ver] = frame;
     store._stampByte(_ver << 2, frame);
   }
