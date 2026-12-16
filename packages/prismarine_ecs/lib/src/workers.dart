@@ -28,6 +28,8 @@ final class WorkerPool {
     this._timeout,
   ) : _layout = _ControlLayout(workers, store.layout, _logs.length),
       _bounds = Int32List(workers + 2),
+      _at = Int32List(workers + 2),
+      _row = Int32List(workers + 2),
       _ports = List.filled(workers, null),
       _sync = OsSync.os {
     final l = _layout;
@@ -35,9 +37,7 @@ final class WorkerPool {
     _base = (_raw.address + 127) & ~127;
     _words = _u32(_base, l.size >> 2);
     _chunkList = _u32(_base + l.chunkList, store.layout.chunks);
-    _owners = Pointer<Uint8>.fromAddress(
-      _base + l.owners,
-    ).asTypedList(store.layout.chunks);
+    _chunks = _u32(_base + l.stageChunks, store.layout.chunks);
     _writes = _u32(_base + 4 * _Job.writes, store.layout.slots.maskWords);
     _logAreas = [
       for (var x = 0; x < _logs.length; x++)
@@ -133,14 +133,17 @@ final class WorkerPool {
   late final int _base;
   late final Uint32List _words;
   late final Uint32List _chunkList;
-  late final Uint8List _owners;
+  late final Uint32List _chunks;
   late final Uint32List _writes;
   late final List<Uint32List> _logAreas;
   late final List<Uint32List> _stampLists;
   late final RawReceivePort _port;
 
-  /// The first chunk list index of each share of a stage, then its end.
+  /// The first row of each part of a stage in the stage, its chunk in the
+  /// chunk list and its row in the chunk, then the end of the last part.
   final Int32List _bounds;
+  final Int32List _at;
+  final Int32List _row;
   final List<SendPort?> _ports;
   final _watch = Stopwatch();
 
@@ -239,26 +242,13 @@ final class WorkerPool {
   void _run(_Stage st, Uint32List list, Uint32List rows, int n) {
     if (_closed || _running) _refused();
     final s = store, j = _words, l = _layout;
-    final total = rows[n];
-    final parts = n < workers + 1 ? n : workers + 1;
-    final b = _bounds;
-    b[0] = 0;
-    var i = 0;
-    for (var p = 1; p < parts; p++) {
-      final target = total * p ~/ parts;
-      while (i < n && rows[i] < target) {
-        i++;
-      }
-      final lo = b[p - 1] + 1, hi = n - parts + p;
-      i = i < lo ? lo : (i > hi ? hi : i);
-      b[p] = i;
+    final parts = _split(rows, n);
+    final chunks = _chunks, at = _at, row = _row, g = _bounds;
+    for (var i = 0; i < n; i++) {
+      chunks[list[i]] = (rows[i] + 1) << 1;
     }
-    b[parts] = n;
-    final owners = _owners;
-    for (var p = 0; p < parts; p++) {
-      for (var x = b[p]; x < b[p + 1]; x++) {
-        owners[list[x]] = p + 1;
-      }
+    for (var p = 1; p < parts; p++) {
+      if (row[p] > 0) chunks[list[at[p]]] |= 1;
     }
     final writable = s is FrameWriter;
     j[_Job.slot] = s._bound;
@@ -281,10 +271,13 @@ final class WorkerPool {
     }
     j[_Job.pending] = parts - 1;
     for (var w = 0; w < parts - 1; w++) {
-      final bw = l.block(w);
-      j[bw + _Block.from] = b[w + 1];
-      j[bw + _Block.to] = b[w + 2];
-      j[bw + _Block.base] = rows[b[w + 1]];
+      final bw = l.block(w), p = w + 1;
+      j[bw + _Block.from] = at[p];
+      j[bw + _Block.fromRow] = row[p];
+      j[bw + _Block.to] = at[p + 1];
+      j[bw + _Block.toRow] = row[p + 1];
+      j[bw + _Block.base] = g[p];
+      j[bw + _Block.end] = g[p + 1];
       j[bw + _Block.failed] = 0;
     }
     _running = true;
@@ -292,31 +285,92 @@ final class WorkerPool {
       _wake(w);
     }
     s
-      .._stageOwners = owners
-      .._share = 1
+      .._stageChunks = chunks
+      .._rowFrom = 0
+      .._rowTo = g[1]
       .._stageWrites = st.writes;
     Object? error;
     StackTrace? trace;
     try {
-      _runRange(s, st.systems, st.sinces, ns, list, 0, b[1]);
+      _runRange(s, st.systems, st.sinces, ns, list, 0, 0, at[1], row[1]);
     } on Object catch (e, t) {
       error = e;
       trace = t;
     }
     final replied = _await();
-    for (var x = 0; x < n; x++) {
-      owners[list[x]] = 0;
-    }
     s
-      .._stageOwners = null
+      .._stageChunks = null
       .._stageWrites = _noWrites;
     _running = false;
     if (!replied) _noReply();
-    if (writable) _join(st, parts);
+    if (writable) {
+      _join(st, parts);
+      _stampShared(st, list, parts);
+    }
+    for (var i = 0; i < n; i++) {
+      chunks[list[i]] = 0;
+    }
     stages++;
     if (error != null) _rethrow(error, trace!);
     for (var w = 0; w < parts - 1; w++) {
       if (j[l.block(w) + _Block.failed] != 0) _workerFailed(w, st);
+    }
+  }
+
+  /// Splits the rows of the first [n] chunks, with [rows] before each, into
+  /// parts for this isolate and the workers, balanced by rows. A part starts
+  /// at a chunk's start or at a multiple of 32 rows in a chunk. Writes the
+  /// first row of each part in the stage, its chunk in the list and its row
+  /// in the chunk, then the end. Returns the number of parts.
+  int _split(Uint32List rows, int n) {
+    final total = rows[n], want = workers + 1;
+    final g = _bounds, at = _at, row = _row;
+    g[0] = 0;
+    at[0] = 0;
+    row[0] = 0;
+    var parts = 0, i = 0;
+    for (var p = 1; p < want; p++) {
+      final target = total * p ~/ want;
+      while (rows[i + 1] <= target) {
+        i++;
+      }
+      final first = rows[i] + ((target - rows[i]) & ~31);
+      if (first <= g[parts]) continue;
+      parts++;
+      g[parts] = first;
+      at[parts] = i;
+      row[parts] = first - rows[i];
+    }
+    parts++;
+    g[parts] = total;
+    at[parts] = n;
+    row[parts] = 0;
+    return parts;
+  }
+
+  /// Stamps the version of each chunk that several isolates shared for each
+  /// component of [st] that a row of the chunk changed in this frame.
+  void _stampShared(_Stage st, Uint32List list, int parts) {
+    final s = store, w = s._words, ai = s.archetypeInfo, ci = s.chunkInfo;
+    final f = s.frame, e = s._e, slots = s.layout.slots;
+    final written = st.written;
+    for (var p = 1; p < parts; p++) {
+      if (_row[p] == 0) continue;
+      final k = list[_at[p]];
+      final a = ci[k * ChunkWord.size + ChunkWord.archetype];
+      final rows = ci[k * ChunkWord.size + ChunkWord.rows];
+      for (var x = 0; x < written.length; x++) {
+        final c = written[x];
+        final col = ai[a * e + slots.columnsAt + slots.versionSlot[c]];
+        final hv = s._hdr0 + (k << rowBits) + c;
+        if (col == 0 || w[hv] == f) continue;
+        final vb = (k << rowBits) + col;
+        for (var r = 0; r < rows; r++) {
+          if (w[vb + r] != f) continue;
+          w[hv] = f;
+          break;
+        }
+      }
     }
   }
 

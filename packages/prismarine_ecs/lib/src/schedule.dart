@@ -18,11 +18,12 @@ abstract base class System {
 /// Systems that run in a fixed order over the bound slot of one store, each
 /// with its time. The schedule groups its systems into stages. A plain
 /// [System] is a stage of its own. Chunk systems in a row share a stage
-/// unless one reads of other entities a component that the stage writes or
-/// writes a component that the stage reads of other entities. A chunk system
-/// that reads of other entities a component that it writes is a stage of
-/// its own that runs on this isolate alone. With a [pool], the other stages
-/// of chunk systems run on its workers and on this isolate at once.
+/// unless one reads of other entities a component that the stage writes,
+/// writes a component that the stage writes or reads of other entities, or
+/// filters by a component that the stage writes. A chunk system that reads
+/// of other entities a component that it writes is a stage of its own that
+/// runs on this isolate alone. With a [pool], the other stages of chunk
+/// systems run on its workers and on this isolate at once.
 final class Schedule {
   // alloc-cold: a schedule is made once
   Schedule(this.store, List<System> systems, {this.pool})
@@ -60,12 +61,16 @@ final class Schedule {
         stages.add(_Stage(store, [s], serial: true, pool: p));
         continue;
       }
+      final changed = s.query.changed?.component;
       if (open.isNotEmpty &&
           (open.length == maxStageSystems ||
               open.any(
                 (o) =>
                     _overlaps(s.readsOthers, o.writes) ||
-                    _overlaps(s.writes, o.readsOthers),
+                    _overlaps(s.writes, o.readsOthers) ||
+                    _overlaps(s.writes, o.writes) ||
+                    (changed != null &&
+                        (o.writes[changed >> 5] >> (changed & 31)) & 1 != 0),
               ))) {
         close();
       }
@@ -118,7 +123,7 @@ final class Schedule {
   }
 
   /// Runs every stage in order. Throws a [StateError] while the store holds
-  /// no slot, and the error of a system that failed on a worker.
+  /// no slot. Throws the error of a system that failed on a worker.
   void run() {
     if (store.slot < 0) _unbound();
     final frame = store.frame;

@@ -10,12 +10,12 @@ import 'support/systems.dart';
 
 const _pools = {'Skin.joints': 40000, 'Skin.weights': 16};
 
-/// A writer of 3,000 entities over many chunks of several archetypes, with
+/// A writer of [entities] entities over chunks of several archetypes, with
 /// its schedule over [shapeSystems] on [workers] workers or none.
 final class _World {
-  _World(this.store, this.t, this.schedule, this.pool);
+  _World(this.store, this.t, this.schedule, this.pool, this.entities);
 
-  static Future<_World> make(int workers) async {
+  static Future<_World> make(int workers, int entities) async {
     final store = FrameWriter.create(
       shapesSchema,
       capacity: 4096,
@@ -27,13 +27,20 @@ final class _World {
         : await WorkerPool.spawn(store, workers: workers, setup: shapeSystems);
     final systems = pool?.systems ?? shapeSystems(store, null);
     final t = ShapesTables(store);
-    return _World(store, t, Schedule(store, systems, pool: pool), pool);
+    return _World(
+      store,
+      t,
+      Schedule(store, systems, pool: pool),
+      pool,
+      entities,
+    );
   }
 
   final FrameWriter store;
   final ShapesTables t;
   final Schedule schedule;
   final WorkerPool? pool;
+  final int entities;
 
   /// Runs [frame] with the same writes on every world. Returns the bytes of
   /// the slot and the change logs before publish, as text.
@@ -41,7 +48,7 @@ final class _World {
     store.begin(frame);
     final t = this.t;
     if (frame == 1) {
-      for (var i = 0; i < 3000; i++) {
+      for (var i = 0; i < entities; i++) {
         final id = store.spawn();
         t.body.add(id);
         t.body.setMass(id, i * 0.25);
@@ -54,7 +61,7 @@ final class _World {
       }
     } else {
       // Structure and values that change between the frames.
-      for (var id = frame; id < 3000; id += 97) {
+      for (var id = frame; id < entities; id += 37) {
         if (t.clock.has(id)) {
           t.clock.remove(id);
         } else {
@@ -75,22 +82,23 @@ final class _World {
 }
 
 void main() {
-  test(
-    'chunk systems on workers give the bytes and logs of one isolate',
-    () async {
-      final serial = await _World.make(0);
+  for (final entities in [3000, 200]) {
+    test('chunk systems on workers give the bytes and logs of one isolate, '
+        '$entities entities', () async {
+      final serial = await _World.make(0, entities);
       final worlds = [
-        for (final n in [1, 2, 4]) await _World.make(n),
+        for (final n in [1, 2, 4]) await _World.make(n, entities),
       ];
       for (var f = 1; f <= 6; f++) {
         final (bytes, logs) = serial.frame(f);
         for (final w in worlds) {
           final (b, l) = w.frame(f);
-          expect(l, logs, reason: 'logs of frame $f on ${w.pool!.workers}');
+          final n = w.pool!.workers;
+          expect(l, logs, reason: 'logs of frame $f on $n workers');
           expect(
             _firstDifference(b, bytes),
             -1,
-            reason: 'bytes of frame $f on ${w.pool!.workers} workers',
+            reason: 'bytes of frame $f on $n workers',
           );
           expect(w.store.copiedBytes, serial.store.copiedBytes);
         }
@@ -101,8 +109,8 @@ void main() {
         expect(w.pool!.isClosed, isTrue);
       }
       await serial.store.close();
-    },
-  );
+    });
+  }
 
   test('a schedule groups chunk systems into stages', () {
     final store = FrameWriter.create(shapesSchema, capacity: 64, pools: _pools);
@@ -353,7 +361,7 @@ final class _Echo extends ChunkSystem {
   final ShapesTables t;
 
   @override
-  void runChunk(int chunk, int rows, int since) {}
+  void runChunk(int chunk, int from, int to, int since) {}
 }
 
 enum _Fault { foreign, undeclared, spawn, single }
@@ -365,7 +373,7 @@ final class _Bad extends ChunkSystem {
   final _Fault fault;
 
   @override
-  void runChunk(int chunk, int rows, int since) {
+  void runChunk(int chunk, int from, int to, int since) {
     switch (fault) {
       case _Fault.foreign:
         t.body.setSpeed(0, 9);
@@ -386,9 +394,9 @@ final class _Unlucky extends ChunkSystem {
   final ShapesTables t;
 
   @override
-  void runChunk(int chunk, int rows, int since) {
+  void runChunk(int chunk, int from, int to, int since) {
     final b = t.body..view(chunk);
-    for (var r = 0; r < rows; r++) {
+    for (var r = from; r < to; r++) {
       if (b.massAt(r) == 13) throw StateError('mass 13 is unlucky');
       b.setSpeedAt(r, r.toDouble());
     }
@@ -404,7 +412,7 @@ final class _Closer extends ChunkSystem {
   _Closer(ShapesTables t) : super('closer', Query(t.body.store, all: [t.body]));
 
   @override
-  void runChunk(int chunk, int rows, int since) {
+  void runChunk(int chunk, int from, int to, int since) {
     final store = query.store;
     if (store is FrameWriter) unawaited(store.close());
   }
@@ -429,9 +437,9 @@ final class _Sum extends ChunkSystem {
   final Float64List sums;
 
   @override
-  void runChunk(int chunk, int rows, int since) {
+  void runChunk(int chunk, int from, int to, int since) {
     final b = t.body..view(chunk);
-    for (var r = 0; r < rows; r++) {
+    for (var r = from; r < to; r++) {
       final id = b.idAt(r);
       sums[id] = b.speedAt(r) + (id > 0 ? t.body.speed(id - 1) : 0);
     }

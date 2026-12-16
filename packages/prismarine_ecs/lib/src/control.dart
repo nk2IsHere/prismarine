@@ -24,9 +24,11 @@ abstract final class _Job {
   /// 1 once the pool closes.
   static const closing = 9;
 
-  /// The workers that have not finished the stage, and 1 while the writer
-  /// waits on the condition variable of the end of a stage.
+  /// The workers that have not finished the stage.
   static const pending = 10;
+
+  /// 1 while the writer waits on the condition variable of the end of a
+  /// stage.
   static const writerWaits = 11;
 
   /// The index of each system of the stage in the systems of the pool and
@@ -45,20 +47,26 @@ abstract final class _Block {
   static const epoch = 0;
   static const state = 1;
 
-  /// The worker's range of the chunk list and the rows before it.
+  /// The worker's part of the chunk list, from row [fromRow] of chunk [from]
+  /// to row [toRow] of chunk [to].
   static const from = 2;
-  static const to = 3;
-  static const base = 4;
+  static const fromRow = 3;
+  static const to = 4;
+  static const toRow = 5;
+
+  /// The rows of the stage before the worker's part and after its end.
+  static const base = 6;
+  static const end = 7;
 
   /// 1 when the job failed, then the bytes of its error text.
-  static const failed = 5;
-  static const errorLength = 6;
+  static const failed = 8;
+  static const errorLength = 9;
 
   /// The pages that the worker stamped.
-  static const stamps = 7;
+  static const stamps = 10;
 
   /// The system that failed, its index in the stage.
-  static const failedSystem = 8;
+  static const failedSystem = 11;
 
   /// The count of each of the worker's logs.
   static const logs = 16;
@@ -97,7 +105,7 @@ final class _ControlLayout {
     const syncStride = 2 * syncBytes + syncScratchBytes;
     final syncs = take(syncStride * workers);
     final chunkList = take(4 * l.chunks);
-    final owners = take(l.chunks);
+    final stageChunks = take(4 * l.chunks);
     final logAreas = take(4 * l.capacity * logs);
     final pages = l.size >> chunkShift;
     final stamps = take(4 * pages * workers);
@@ -110,7 +118,7 @@ final class _ControlLayout {
       syncs,
       syncStride,
       chunkList,
-      owners,
+      stageChunks,
       logAreas,
       stamps,
       pages,
@@ -127,7 +135,7 @@ final class _ControlLayout {
     this.syncs,
     this.syncStride,
     this.chunkList,
-    this.owners,
+    this.stageChunks,
     this.logAreas,
     this.stamps,
     this.pages,
@@ -148,7 +156,7 @@ final class _ControlLayout {
   final int syncs;
   final int syncStride;
   final int chunkList;
-  final int owners;
+  final int stageChunks;
 
   /// The area of each log, one word per entity.
   final int logAreas;
@@ -167,8 +175,8 @@ final class _ControlLayout {
   int scratch(int w) => mutex(w) + 2 * syncBytes;
 }
 
-/// What a worker isolate gets to start. It holds numbers, lists of numbers,
-/// the schema, the setup function, the context and ports.
+/// The start of a worker isolate. It holds numbers, lists of numbers, the
+/// schema, the setup function, the context and ports.
 final class _WorkerStart {
   const _WorkerStart(
     this.index,

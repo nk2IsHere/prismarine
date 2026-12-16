@@ -221,10 +221,14 @@ abstract base class FrameStore {
   /// asserts.
   int structure = 0;
 
-  /// The isolate that owns each chunk while a stage runs, or null outside a
-  /// stage. [_share] is the owner of this isolate, 1 on the writer.
-  Uint8List? _stageOwners;
-  int _share = 1;
+  /// Per chunk while a stage runs, or null outside a stage. A chunk outside
+  /// the stage has 0. A chunk of the stage has the rows of the stage before
+  /// it plus 1, shifted left by 1, with bit 0 set when several isolates run
+  /// parts of it. This isolate runs the rows of the stage from [_rowFrom] to
+  /// [_rowTo].
+  Uint32List? _stageChunks;
+  int _rowFrom = 0;
+  int _rowTo = 0;
 
   /// The components that the systems of the running stage write, as a mask.
   Uint32List _stageWrites = _noWrites;
@@ -233,9 +237,9 @@ abstract base class FrameStore {
   /// worker.
   int _system = 0;
 
-  /// The owners of a stage without a pool, its chunk list and the rows
+  /// The chunks of a stage without a pool, its chunk list and the rows
   /// before each chunk of the list.
-  Uint8List? _localOwners;
+  Uint32List? _localChunks;
   Uint32List? _stageList;
   Uint32List? _stageRows;
 
@@ -398,10 +402,10 @@ abstract base class FrameStore {
       // alloc: the list is made once per store
       _stageRows ??= Uint32List(layout.chunks + 1);
 
-  /// Returns the owners of the chunks of a stage without a pool.
-  Uint8List _ownersOf() =>
-      // alloc: the owners are made once per store
-      _localOwners ??= Uint8List(layout.chunks);
+  /// Returns the chunks of a stage without a pool.
+  Uint32List _chunksOf() =>
+      // alloc: the list is made once per store
+      _localChunks ??= Uint32List(layout.chunks);
 }
 
 final _noWrites = Uint32List(0);

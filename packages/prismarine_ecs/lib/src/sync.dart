@@ -1,8 +1,8 @@
 // Mutexes and condition variables of the OS at addresses of native memory,
 // which every isolate of the process uses at the same address. A lock and a
 // wait leave the isolate in native code. A thread that holds a mutex may
-// stop for a collection, and the collector does not wait for a thread that
-// blocks in these calls. An unlock, a signal and the fence never block and
+// stop for a collection. The collector does not wait for a thread that
+// blocks in these calls. An unlock, a signal and the fence do not block and
 // are leaf calls.
 import 'dart:ffi';
 import 'dart:io' show Platform;

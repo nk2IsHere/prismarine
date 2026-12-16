@@ -1,11 +1,13 @@
-// Times a stage of two chunk systems over 4,096 agents with skeletons of 32
-// to 64 joints, on this isolate alone and on 1, 2, 4 and 8 workers. The
+// Times a stage of two chunk systems over 4,096 and over 256 agents with
+// skeletons of 32 to 64 joints, on this isolate alone and on 1, 2, 4 and 8
+// workers. The
 // first system samples each agent's clip from an asset table into its local
 // pose and the second composes the world pose by the skeleton's parents.
 // Every frame changes every pose. It also times the round trip of an empty
 // stage and checks that every run gives the bytes of the run on one isolate.
 // Compile it with dart compile exe for the numbers of an AOT build. The
-// first argument sets the counts of workers, such as 1,2,4,8.
+// first argument sets the counts of workers, such as 1,2,4,8, and the
+// second the counts of agents, such as 4096,256.
 import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
@@ -14,7 +16,6 @@ import 'package:prismarine_ecs/prismarine_ecs.dart';
 
 import 'agents.g.dart';
 
-const agents = 4096;
 const clipCount = 64;
 const skeletonCount = 16;
 const keysPerJoint = 30;
@@ -39,12 +40,12 @@ final class Sample extends ChunkSystem {
   final Float32List _data;
 
   @override
-  void runChunk(int chunk, int rows, int since) {
+  void runChunk(int chunk, int from, int to, int since) {
     final a = t.agent..view(chunk);
     final l = t.local..view(chunk);
     final f = t.agent.store.frame;
     final data = _data;
-    for (var r = 0; r < rows; r++) {
+    for (var r = from; r < to; r++) {
       final clip = a.clipAt(r);
       final nk = _keys[clip];
       final time = (a.phaseAt(r) + f * a.speedAt(r)) % nk;
@@ -98,12 +99,12 @@ final class Compose extends ChunkSystem {
   final _m = Float64List(12);
 
   @override
-  void runChunk(int chunk, int rows, int since) {
+  void runChunk(int chunk, int from, int to, int since) {
     final a = t.agent..view(chunk);
     final l = t.local..view(chunk);
     final o = t.world..view(chunk);
     final m = _m;
-    for (var r = 0; r < rows; r++) {
+    for (var r = from; r < to; r++) {
       final first = _parentsAt[a.skeletonAt(r)];
       final n = l.jointsLengthAt(r);
       for (var j = 0; j < n; j++) {
@@ -148,7 +149,7 @@ final class Noop extends ChunkSystem {
   Noop(AgentsTables t) : super('noop', Query(t.agent.store, all: [t.marker]));
 
   @override
-  void runChunk(int chunk, int rows, int since) {}
+  void runChunk(int chunk, int from, int to, int since) {}
 }
 
 /// The systems of the benchmark over [store]. [context] holds the
@@ -163,8 +164,8 @@ List<ChunkSystem> setup(FrameStore store, Object? context) {
   ];
 }
 
-/// Returns the skeletons: per skeleton its joint count and the parent of
-/// each joint, which comes before it.
+/// Returns the skeletons with the parent of each joint, which comes before
+/// it. Writes the joint count of each skeleton into [joints].
 AssetTable makeSkeletons(Random rand, Uint32List joints) {
   var total = 0;
   for (var s = 0; s < skeletonCount; s++) {
@@ -187,8 +188,8 @@ AssetTable makeSkeletons(Random rand, Uint32List joints) {
   return t;
 }
 
-/// Returns the clips: per clip its keys per joint and per joint and key a
-/// rotation and a translation. Clip c plays on skeleton c % 16.
+/// Returns the clips with their keys per joint and a rotation and a
+/// translation per joint and key. Clip c plays on skeleton c % 16.
 AssetTable makeClips(Random rand, Uint32List joints) {
   var total = 0;
   for (var c = 0; c < clipCount; c++) {
@@ -244,7 +245,12 @@ int hashOf(Int64List w) {
   return h;
 }
 
-Future<Run> run(int workers, Object context, Uint32List joints) async {
+Future<Run> run(
+  int workers,
+  int agents,
+  Object context,
+  Uint32List joints,
+) async {
   final store = FrameWriter.create(
     agentsSchema,
     capacity: agents,
@@ -329,45 +335,52 @@ Future<void> main(List<String> args) async {
   final skeletons = makeSkeletons(rand, joints);
   final clips = makeClips(rand, joints);
   final context = (clips.describe(), skeletons.describe());
-  var poseJoints = 0;
-  final pick = Random(11);
-  for (var i = 0; i < agents; i++) {
-    final clip = pick.nextInt(clipCount);
-    pick
-      ..nextDouble()
-      ..nextDouble();
-    poseJoints += joints[clip % skeletonCount];
-  }
-  stdout.writeln(
-    '$agents agents, $poseJoints joints, ${Platform.numberOfProcessors} '
-    'processors, $frames frames after $warmFrames',
-  );
-  final serial = await run(0, context, joints);
-  final base = pct(serial.times, 50);
-  stdout.writeln(
-    'workers  p50 ms  p90 ms  speed-up  same bytes  '
-    'empty stage p50/p90 us: back to back, after 1 ms, after 200 ms',
-  );
-  for (final r in [
-    serial,
-    for (final n in counts) await run(n, context, joints),
-  ]) {
-    final same =
-        r.hashes.length == serial.hashes.length &&
-        [
-          for (var i = 0; i < r.hashes.length; i++)
-            r.hashes[i] == serial.hashes[i],
-        ].every((x) => x);
-    final trips = [
-      for (final e in r.trips.entries)
-        '${us(pct(e.value, 50))}/${us(pct(e.value, 90))}',
-    ].join(', ');
+  final sizes = args.length < 2
+      ? const [4096, 256]
+      : [for (final s in args[1].split(',')) int.parse(s)];
+  for (final agents in sizes) {
+    var poseJoints = 0;
+    final pick = Random(11);
+    for (var i = 0; i < agents; i++) {
+      final clip = pick.nextInt(clipCount);
+      pick
+        ..nextDouble()
+        ..nextDouble();
+      poseJoints += joints[clip % skeletonCount];
+    }
     stdout.writeln(
-      '${r.workers.toString().padLeft(7)}  ${ms(pct(r.times, 50)).padLeft(6)}  '
-      '${ms(pct(r.times, 90)).padLeft(6)}  '
-      '${(base / pct(r.times, 50)).toStringAsFixed(2).padLeft(8)}  '
-      '${(same ? 'yes' : 'no').padLeft(10)}  $trips',
+      '$agents agents, $poseJoints joints, ${Platform.numberOfProcessors} '
+      'processors, $frames frames after $warmFrames',
     );
+    final serial = await run(0, agents, context, joints);
+    final base = pct(serial.times, 50);
+    stdout.writeln(
+      'workers  p50 ms  p90 ms  speed-up  same bytes  '
+      'empty stage p50/p90 us: back to back, after 1 ms, after 200 ms',
+    );
+    final runs = [
+      serial,
+      for (final n in counts) await run(n, agents, context, joints),
+    ];
+    for (final r in runs) {
+      final same =
+          r.hashes.length == serial.hashes.length &&
+          [
+            for (var i = 0; i < r.hashes.length; i++)
+              r.hashes[i] == serial.hashes[i],
+          ].every((x) => x);
+      final trips = [
+        for (final e in r.trips.entries)
+          '${us(pct(e.value, 50))}/${us(pct(e.value, 90))}',
+      ].join(', ');
+      stdout.writeln(
+        '${r.workers.toString().padLeft(7)}  '
+        '${ms(pct(r.times, 50)).padLeft(6)}  '
+        '${ms(pct(r.times, 90)).padLeft(6)}  '
+        '${(base / pct(r.times, 50)).toStringAsFixed(2).padLeft(8)}  '
+        '${(same ? 'yes' : 'no').padLeft(10)}  $trips',
+      );
+    }
   }
   clips.close();
   skeletons.close();

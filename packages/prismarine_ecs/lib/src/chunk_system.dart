@@ -3,16 +3,14 @@ part of 'store.dart';
 /// A system that runs over the chunks of the bound slot, one chunk at a
 /// time. Its [query] gives the archetypes that it visits. The query's
 /// `changed` table skips each chunk whose version of that component is not
-/// above the frame of the system's last run. The system filters the rows of
-/// a chunk itself, such as by `versionAt`.
+/// above the frame of the system's last run.
 ///
 /// [writes] lists the components that the system writes, each only in the
 /// rows of the chunk that it runs over. [readsOthers] lists the components
-/// that it reads of other entities, by id. The system reads the components
-/// of its own rows, single components and asset tables without a
-/// declaration. It writes no single component and makes no structural
-/// change. A [Schedule] runs chunk systems in stages, on the workers of a
-/// [WorkerPool] when it has one.
+/// that it reads of other entities, by id. It reads its own rows, single
+/// components and asset tables without a declaration. It writes no single
+/// component and makes no structural change. A [Schedule] runs chunk
+/// systems in stages, on the workers of a [WorkerPool] when it has one.
 abstract base class ChunkSystem extends System {
   // alloc-cold: a system is made once
   ChunkSystem(
@@ -38,9 +36,10 @@ abstract base class ChunkSystem extends System {
 
   _Stage? _alone;
 
-  /// Runs the system over [chunk] of the bound slot, which holds [rows] rows.
-  /// [since] is the frame of the system's last run.
-  void runChunk(int chunk, int rows, int since);
+  /// Runs the system over the rows from [from] to [to] of [chunk] of the
+  /// bound slot. [since] is the frame of the system's last run. A pool may
+  /// split a chunk between isolates at multiples of 32 rows.
+  void runChunk(int chunk, int from, int to, int since);
 
   /// Runs the system alone over its chunks on this isolate.
   @override
@@ -52,7 +51,8 @@ abstract base class ChunkSystem extends System {
   }
 }
 
-/// Chunk systems that run chunk by chunk, each chunk's systems in order.
+/// Chunk systems that run chunk by chunk, each chunk's systems in order. A
+/// pool splits the rows of a stage into parts that run the same way.
 final class _Stage {
   // alloc-cold: a stage is made once
   _Stage(this.store, this.systems, {required this.serial, WorkerPool? pool})
@@ -66,6 +66,7 @@ final class _Stage {
         writes[w] |= s.writes[w];
         readsOthers[w] |= s.readsOthers[w];
       }
+
       if (pool == null) continue;
       final at = pool.systems.indexOf(s);
       if (at < 0 && !serial) {
@@ -76,6 +77,10 @@ final class _Stage {
       }
       indices[j] = at;
     }
+    written = Int32List.fromList([
+      for (var c = 0; c < store.layout.slots.components; c++)
+        if ((writes[c >> 5] >> (c & 31)) & 1 != 0) c,
+    ]);
   }
 
   final FrameStore store;
@@ -87,6 +92,9 @@ final class _Stage {
   final Uint32List writes;
   final Uint32List readsOthers;
 
+  /// The components that the stage writes, in ascending order.
+  late final Int32List written;
+
   /// The frame of each system's last run, set before each run.
   final Uint32List sinces;
 
@@ -94,38 +102,39 @@ final class _Stage {
   final Int32List indices;
 
   /// Runs the stage over the bound slot, on the workers of [pool] when it
-  /// has one and the stage has two chunks or more.
+  /// has one and the stage has 64 rows or more.
   void run(WorkerPool? pool) {
     final list = pool?._chunkList ?? store._localList();
     final rows = store._localRows();
     final n = _collect(list, rows);
     if (n == 0) return;
-    if (pool != null && !serial && n > 1 && pool.workers > 0) {
+    if (pool != null && !serial && rows[n] >= 64 && pool.workers > 0) {
       pool._run(this, list, rows, n);
       return;
     }
-    final owners = store._ownersOf();
+    final chunks = store._chunksOf();
     for (var i = 0; i < n; i++) {
-      owners[list[i]] = 1;
+      chunks[list[i]] = (rows[i] + 1) << 1;
     }
     store
-      .._stageOwners = owners
-      .._share = 1
+      .._stageChunks = chunks
+      .._rowFrom = 0
+      .._rowTo = rows[n]
       .._stageWrites = writes;
     try {
-      _runRange(store, systems, sinces, systems.length, list, 0, n);
+      _runRange(store, systems, sinces, systems.length, list, 0, 0, n, 0);
     } finally {
       for (var i = 0; i < n; i++) {
-        owners[list[i]] = 0;
+        chunks[list[i]] = 0;
       }
       store
-        .._stageOwners = null
+        .._stageChunks = null
         .._stageWrites = _noWrites;
     }
   }
 
   /// Writes the chunks of the archetypes that a system of the stage matches
-  /// into [list], archetype by archetype and chunk by chunk, and the rows
+  /// into [list] archetype by archetype and chunk by chunk. Writes the rows
   /// before each chunk into [rows]. Returns the count of chunks.
   int _collect(Uint32List list, Uint32List rows) {
     final ss = systems;
@@ -156,10 +165,11 @@ final class _Stage {
   }
 }
 
-/// Runs the first [n] of [systems] over the chunks of [list] from [from] to
-/// [to] of the bound slot of [store]. For each chunk it runs each system in
-/// order whose query matches the chunk's archetype and whose change filter
-/// keeps the chunk. [sinces] holds the frame of each system's last run.
+/// Runs the first [n] of [systems] over the bound slot of [store], from row
+/// [fromRow] of chunk [from] of [list] to row [toRow] of chunk [to]. For
+/// each chunk it runs each system in order whose query matches the chunk's
+/// archetype and whose change filter keeps the chunk. [sinces] holds the
+/// frame of each system's last run.
 void _runRange(
   FrameStore store,
   List<ChunkSystem?> systems,
@@ -167,14 +177,18 @@ void _runRange(
   int n,
   Uint32List list,
   int from,
+  int fromRow,
   int to,
+  int toRow,
 ) {
   final ci = store.chunkInfo, ai = store.archetypeInfo, w = store._words;
   final e = store._e, hdr = store._hdr0;
-  for (var i = from; i < to; i++) {
+  final last = toRow > 0 ? to : to - 1;
+  for (var i = from; i <= last; i++) {
     final k = list[i];
     final a = ci[k * ChunkWord.size + ChunkWord.archetype];
-    final rows = ci[k * ChunkWord.size + ChunkWord.rows];
+    final r0 = i == from ? fromRow : 0;
+    final r1 = i == to ? toRow : ci[k * ChunkWord.size + ChunkWord.rows];
     for (var j = 0; j < n; j++) {
       final s = systems[j]!;
       final q = s.query;
@@ -185,7 +199,7 @@ void _runRange(
         continue;
       }
       store._system = j;
-      s.runChunk(k, rows, since);
+      s.runChunk(k, r0, r1, since);
     }
   }
 }

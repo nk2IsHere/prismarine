@@ -11,10 +11,10 @@ final class Spin extends ChunkSystem {
   final ShapesTables t;
 
   @override
-  void runChunk(int chunk, int rows, int since) {
+  void runChunk(int chunk, int from, int to, int since) {
     final b = t.body..view(chunk);
     final f = t.body.store.frame;
-    for (var r = 0; r < rows; r++) {
+    for (var r = from; r < to; r++) {
       final id = b.idAt(r);
       if ((id + f) % 3 == 0) continue;
       final s = b.speedAt(r) * 0.75 + id * 0.001 + f;
@@ -39,11 +39,11 @@ final class Pose extends ChunkSystem {
   final ShapesTables t;
 
   @override
-  void runChunk(int chunk, int rows, int since) {
+  void runChunk(int chunk, int from, int to, int since) {
     final s = t.skin..view(chunk);
     final b = t.body..view(chunk);
     final f = t.body.store.frame;
-    for (var r = 0; r < rows; r++) {
+    for (var r = from; r < to; r++) {
       if ((s.idAt(r) + f) % 4 == 0) continue;
       final speed = b.speedAt(r);
       final n = s.jointsLengthAt(r);
@@ -70,10 +70,10 @@ final class Follow extends ChunkSystem {
   final ShapesTables t;
 
   @override
-  void runChunk(int chunk, int rows, int since) {
+  void runChunk(int chunk, int from, int to, int since) {
     final g = t.tag..view(chunk);
     final b = t.body..view(chunk);
-    for (var r = 0; r < rows; r++) {
+    for (var r = from; r < to; r++) {
       if (b.versionAt(r) <= since) continue;
       final other = g.idAt(r) - 1;
       final v = other >= 0 && t.body.has(other) ? t.body.speed(other) : 0.0;

@@ -13,14 +13,12 @@ final class _WorkerStore extends FrameStore {
     List<int> addresses,
     List<Track> tracks,
     Uint32List stamps,
-    int share,
   ) : super._with(layout, checked, Uint32List(layout.size >> chunkShift), [
         for (final a in addresses)
           _Slot(layout, a, empty: false, tracks: tracks),
         _Slot(layout, addresses.first, empty: true),
       ]) {
     _stampList = stamps;
-    _share = share;
   }
 
   @override
@@ -36,9 +34,10 @@ final class _WorkerStore extends FrameStore {
   void resizePool(int pool, int id, int records) =>
       _structureOnWorker('resizePool');
 
-  /// Binds the slot of the job in [j] with the job's frame, the owners of the
-  /// stage's chunks and the components that it writes.
-  void _beginJob(Uint32List j, Uint8List owners, Uint32List writes) {
+  /// Binds the slot of the job in [j] with the job's frame, the chunks of the
+  /// stage, the rows of the worker's block at word [b] and the components
+  /// that the stage writes.
+  void _beginJob(Uint32List j, int b, Uint32List chunks, Uint32List writes) {
     final s = j[_Job.slot];
     final f = j[_Job.frame];
     _slots[s].frame = j[_Job.writable] != 0 ? f : -1;
@@ -50,13 +49,15 @@ final class _WorkerStore extends FrameStore {
     structure = j[_Job.structure];
     _stampCount = 0;
     _bind(s);
-    _stageOwners = owners;
+    _stageChunks = chunks;
+    _rowFrom = j[b + _Block.base];
+    _rowTo = j[b + _Block.end];
     _stageWrites = writes;
   }
 
   /// Ends the job and unbinds the slot.
   void _endJob() {
-    _stageOwners = null;
+    _stageChunks = null;
     _stageWrites = _noWrites;
     _slots[_bound].frame = -1;
     _bind(_empty);
@@ -86,9 +87,7 @@ final class _Worker {
     _time = OsSync.timeAt(_scratch);
     _done = base + l.done;
     _list = _u32(base + l.chunkList, _store.layout.chunks);
-    _owners = Pointer<Uint8>.fromAddress(
-      base + l.owners,
-    ).asTypedList(_store.layout.chunks);
+    _chunks = _u32(base + l.stageChunks, _store.layout.chunks);
     _writes = _u32(base + 4 * _Job.writes, _store.layout.slots.maskWords);
     _errors = Pointer<Uint8>.fromAddress(
       base + l.errors + _index * _errorBytes,
@@ -148,7 +147,6 @@ final class _Worker {
       a.addresses,
       tracks,
       stamps,
-      a.index + 2,
     );
     final systems = a.setup(store, a.context);
     if (systems.length != a.systems) {
@@ -188,7 +186,7 @@ final class _Worker {
   late final Int64List _time;
   late final int _done;
   late final Uint32List _list;
-  late final Uint8List _owners;
+  late final Uint32List _chunks;
   late final Uint32List _writes;
   late final Uint8List _errors;
   late final RawReceivePort _port;
@@ -249,6 +247,7 @@ final class _Worker {
   void _job() {
     final j = _words, b = _block, store = _store;
     final from = j[b + _Block.from], to = j[b + _Block.to];
+    final fromRow = j[b + _Block.fromRow], toRow = j[b + _Block.toRow];
     final base = j[b + _Block.base];
     final n = j[_Job.systems];
     for (var i = 0; i < n; i++) {
@@ -259,12 +258,12 @@ final class _Worker {
     for (var x = 0; x < tracks.length; x++) {
       tracks[x].length = base;
     }
-    store._beginJob(j, _owners, _writes);
+    store._beginJob(j, b, _chunks, _writes);
     try {
       for (var i = 0; i < n; i++) {
         _stage[i]!.query._refresh();
       }
-      _runRange(store, _stage, _sinces, n, _list, from, to);
+      _runRange(store, _stage, _sinces, n, _list, from, fromRow, to, toRow);
     } on Object catch (e, s) {
       _fail(e, s);
     }

@@ -175,7 +175,7 @@ abstract base class Table extends TableBase {
   void changedIn(int e, int l, int id) {
     final vi = (l & 0xFFFFFFFF) + archetypeInfo[e + _vo];
     if (rawU32[vi] != frame) {
-      _markRow(vi, (l >>> rowBits) & (maxChunks - 1), id);
+      _markRow(vi, (l >>> rowBits) & (maxChunks - 1), l & rowMask, id);
     }
   }
 
@@ -183,21 +183,30 @@ abstract base class Table extends TableBase {
   @pragma('vm:prefer-inline')
   void changedRow(int row) {
     final vi = versionBase + row;
-    if (rawU32[vi] != frame) _markRow(vi, viewChunk, rawU32[idBase + row]);
+    if (rawU32[vi] != frame) {
+      _markRow(vi, viewChunk, row, rawU32[idBase + row]);
+    }
   }
 
-  /// Stamps the row version at word [vi] in [chunk], the chunk's version of
-  /// the component and its page with the frame. Logs [id]. While a stage
-  /// runs, refuses a row outside the chunks of this isolate and a component
-  /// that the stage does not write.
+  /// Stamps the row version at word [vi] of [row] in [chunk], the chunk's
+  /// version of the component and its page with the frame. Logs [id]. While
+  /// a stage runs, refuses a row outside the rows of this isolate and a
+  /// component that the stage does not write. The writer stamps the version
+  /// of a chunk that several isolates share after the stage.
   @pragma('vm:never-inline')
-  void _markRow(int vi, int chunk, int id) {
+  void _markRow(int vi, int chunk, int row, int id) {
     final f = frame;
     if (f < 0) _readOnly(component, id);
     final s = store;
-    final owners = s._stageOwners;
-    if (owners != null) {
-      if (owners[chunk] != s._share) _foreignRow(s, component, chunk, id);
+    final chunks = s._stageChunks;
+    var shared = false;
+    if (chunks != null) {
+      final c = chunks[chunk];
+      final g = (c >> 1) - 1 + row;
+      if (c == 0 || g < s._rowFrom || g >= s._rowTo) {
+        _foreignRow(s, component, chunk, id);
+      }
+      shared = c & 1 != 0;
       final m = s._stageWrites;
       if ((m[component >> 5] >> (component & 31)) & 1 == 0) {
         _undeclared(s, component, id);
@@ -205,7 +214,7 @@ abstract base class Table extends TableBase {
     }
     final w = rawU32;
     w[vi] = f;
-    w[_hdr + (chunk << rowBits)] = f;
+    if (!shared) w[_hdr + (chunk << rowBits)] = f;
     s._stampPage(_chunkPage + chunk, f);
     track._add(id);
   }
@@ -280,7 +289,7 @@ abstract base class SingleTable extends TableBase {
   @pragma('vm:never-inline')
   void _markSingle() {
     if (frame < 0) _readOnlySingle(component);
-    if (store._stageOwners != null) _singleInStage(store, component);
+    if (store._stageChunks != null) _singleInStage(store, component);
     rawU32[_ver] = frame;
     store._stampByte(_ver << 2, frame);
   }

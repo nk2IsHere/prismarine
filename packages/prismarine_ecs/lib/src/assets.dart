@@ -5,8 +5,8 @@ import 'package:ffi/ffi.dart';
 
 import 'schema.dart';
 
-/// The data that [AssetTable.attach] takes on another isolate: the table's
-/// name, rows, fields, pool sizes and address.
+/// The data that [AssetTable.attach] takes on another isolate. It holds the
+/// table's name, rows, fields, pool sizes and address.
 final class AssetDescriptor {
   const AssetDescriptor._(
     this.name,
