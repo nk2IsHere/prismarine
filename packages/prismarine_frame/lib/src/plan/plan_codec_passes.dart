@@ -7,6 +7,13 @@ final class _NameSlots {
   int message = -1, used = 0;
 }
 
+/// The ids of a role's block and of its bytes as the writer last wrote
+/// them, -1 for none. An id is used again only while the table holds the
+/// same object at it.
+final class _RoleSlot {
+  int keyId = -1, bytesId = -1;
+}
+
 /// The render passes of a plan as kept passes by slot.
 extension _PassKeep on PlanWriter {
   /// Returns the slot of the next render pass named [name] in the plan being

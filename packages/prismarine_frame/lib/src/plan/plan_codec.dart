@@ -327,6 +327,12 @@ class PlanWriter {
   bool _known(Object o) {
     final id = _ids[o];
     if (id == null) return false;
+    _knownId(id);
+    return true;
+  }
+
+  /// Writes the reference to [id], an object that was sent and is kept.
+  void _knownId(int id) {
     _int(tagRef);
     _int(id);
     _lastUse[id] = _message;
@@ -343,7 +349,6 @@ class PlanWriter {
         }
       }
     }
-    return true;
   }
 
   void _name(int id) {
@@ -476,9 +481,21 @@ class PlanWriter {
     _int(value.size << 1 | (value.readBack ? 1 : 0));
   }
 
+  /// The ids of each role's block and of its bytes as last written, by the
+  /// role's block.
+  final _roleSlots = HashMap<Uint8List, _RoleSlot>.identity();
+
   void _roleOne(Uint8List key, Uint8List bytes) {
-    _block(key);
-    _roleBytes(key, bytes);
+    // alloc: a role's first message
+    final slot = _roleSlots[key] ??= _RoleSlot();
+    final k = slot.keyId;
+    if (k >= 0 && identical(_objects[k], key)) {
+      _knownId(k);
+    } else {
+      _block(key);
+      slot.keyId = _ids[key] ?? -1;
+    }
+    _roleBytes(key, bytes, slot);
   }
 
   void _plan(FramePlan p) {
