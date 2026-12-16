@@ -27,15 +27,20 @@ the latency of the backend's report, a few tens of µs. A part costs one more su
 the GPU is done, unless a later frame finished first. Vulkan orders a submission's fence only after that submission's
 work, so with two frames on the GPU their completions may come in reverse order, and the earlier picture then stays
 behind the later one (`PresentOrder`). A frame writes a copy that no unfinished frame writes, that is not `presented`
-and that the screen no longer reads. You call `showing` with the copy that each screen frame paints. The engine's
-raster thread draws a screen frame while the next one builds and the isolate runs completions and submits frames
-meanwhile. A copy painted in screen frame `s` is then written again from screen frame `s + 2` on. A frame that wrote
-it before would put a later picture into the frame on screen and the next frame would show an earlier one. Two frames
-on the GPU take three copies without `showing` and up to five with it, eight at most. With `output`, a `PresentProgram`, it draws that program into the copy in place of
-the copy of texels, for example to map the picture for a display of a high dynamic range. The program's vertex stage
-covers the target with three vertices and reads no buffers. Its pixel stage samples the present target as `source`
-through the sampler `s0` and reads one uniform block, whose bytes you may change between frames. The copy then has the
-program's format, half floats by default.
+and that the screen no longer reads. You call `showing` with the copy that each screen frame paints. A frame loop that
+paints the newest picture skips one when a frame finishes just after a screen frame starts and the next one just before
+the next screen frame starts. `takePicture` gives the older of two pictures that finished since the last call, else the
+newest, and keeps the newer one for the next screen frame: each picture shows once, a screen frame later at times. With
+`pictures` set to `PictureChoice.newest` it gives the newest picture, which shows a screen frame sooner at times and
+skips such a picture. The engine's raster thread draws a screen frame while the next one builds and the isolate runs
+completions and submits frames meanwhile. A copy painted in screen frame `s` is then written again from screen frame `s
++ 2` on. A frame that wrote it before would put a later picture into the frame on screen and the next frame would show
+an earlier one. Two frames on the GPU take three copies without `showing`, up to five with it and up to six with
+`takePicture`, eight at most. With `output`, a `PresentProgram`, it draws that program into the copy in place of the
+copy of texels, for example to map the picture for a display of a high dynamic range. The program's vertex stage covers
+the target with three vertices and reads no buffers. Its pixel stage samples the present target as `source` through the
+sampler `s0` and reads one uniform block, whose bytes you may change between frames. The copy then has the program's
+format, half floats by default.
 
 A draw with `constants` gets a pipeline for each combination of their values. A stage whose record declares
 specialization constants is specialized with the draw's constants, or with none for the defaults, which needs an engine

@@ -122,4 +122,70 @@ void main() {
     order.shown(b.$2);
     expect(order.next(), a.$2);
   });
+
+  test('a picture that finishes just after a screen frame shows in turn', () {
+    // Frames finish about a screen frame after their record. Frame b
+    // finishes just after screen frame 2 starts, frame c just before screen
+    // frame 3. The newest alone would show a at 1 and 2 and c at 3, never b.
+    final order = PresentOrder();
+    final a = submit(order), b = submit(order);
+    order.finished(a.$1, a.$2);
+    expect(order.take(), a.$2);
+    order.shown(a.$2);
+    expect(order.take(), a.$2);
+    order.shown(a.$2);
+    order.finished(b.$1, b.$2);
+    final c = submit(order);
+    order.finished(c.$1, c.$2);
+    expect(order.take(), b.$2);
+    order.shown(b.$2);
+    expect(order.take(), c.$2);
+    order.shown(c.$2);
+    // Nothing new: the last picture stays.
+    expect(order.take(), c.$2);
+  });
+
+  test('a caller that paints the newest picture keeps no older one', () {
+    final order = PresentOrder();
+    final a = submit(order), b = submit(order);
+    order.finished(a.$1, a.$2);
+    order.finished(b.$1, b.$2);
+    expect(order.next(), a.$2);
+  });
+
+  test('the picture kept for the next screen frame is not written', () {
+    final order = PresentOrder();
+    expect(order.take(), -1);
+    final a = submit(order), b = submit(order);
+    order.finished(a.$1, a.$2);
+    order.finished(b.$1, b.$2);
+    // a waits for the next screen frame and b is the newest.
+    expect(order.next(), isNot(anyOf(a.$2, b.$2)));
+    expect(order.take(), a.$2);
+    order.shown(a.$2);
+    expect(order.take(), b.$2);
+  });
+
+  test('of three pictures that no screen frame took the oldest is skipped', () {
+    final order = PresentOrder();
+    expect(order.take(), -1);
+    final a = submit(order), b = submit(order), c = submit(order);
+    order.finished(a.$1, a.$2);
+    order.finished(b.$1, b.$2);
+    order.finished(c.$1, c.$2);
+    expect(order.take(), b.$2);
+    order.shown(b.$2);
+    expect(order.take(), c.$2);
+  });
+
+  test('the newest picture skips one that finished before it', () {
+    final order = PresentOrder();
+    expect(order.take(PictureChoice.newest), -1);
+    final a = submit(order), b = submit(order);
+    order.finished(a.$1, a.$2);
+    order.finished(b.$1, b.$2);
+    expect(order.take(PictureChoice.newest), b.$2);
+    // No copy waits for a screen frame: a's is free once b is the newest.
+    expect(order.next(), a.$2);
+  });
 }

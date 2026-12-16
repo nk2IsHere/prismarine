@@ -347,6 +347,18 @@ class FrameRunner {
 
   final _presentOrder = PresentOrder();
 
+  /// Returns the copy for the screen frame that starts now, null before the
+  /// first, by [pictures]. Call it once a screen frame, then [showing] with
+  /// the copy that the frame paints.
+  gpu.Texture? takePicture() {
+    final k = _presentOrder.take(pictures);
+    return k < 0 ? null : _presented[k];
+  }
+
+  /// The picture that [takePicture] gives, each finished one in turn by
+  /// default.
+  PictureChoice pictures = PictureChoice.inTurn;
+
   /// Marks the start of a screen frame that paints [copy], a [presented]
   /// copy, or none. No frame writes that copy until the engine's raster
   /// thread is done with the screen frame. Without these calls a copy is
