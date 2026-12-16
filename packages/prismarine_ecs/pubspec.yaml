@@ -1,5 +1,5 @@
 name: prismarine_ecs
-description: An entity-component store in native memory that several isolates read at one address, with accessors generated from a schema, change versions, queries, systems and slots handed between isolates. Pure Dart.
+description: An entity-component store in native memory that several isolates read at one address, with accessors generated from a schema, change versions, queries, systems on worker isolates, asset tables and slots handed between isolates. Pure Dart.
 publish_to: none
 environment:
   sdk: ^3.10.0

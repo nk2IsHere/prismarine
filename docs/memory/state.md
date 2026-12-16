@@ -64,5 +64,6 @@ The runner of `prismarine_render` calls `onGpuSubmit` for the GPU pass log. mcsm
 `prismarine_ecs` follows [the ECS frame store design](../specs/2026-12-15-ecs-frame-store-design.md) up to the storage
 of step 3: an entity-component store in native memory with archetypes in chunks of 16 KB, tables generated from a
 schema with getters and setters by id and by row of a chunk, queries, systems and slots that one writer publishes to
-readers on other isolates and copies forward by what changed. mcsm writes its first components in step 2. Its builder
-reading the store through chunk views is next.
+readers on other isolates and copies forward by what changed. mcsm writes its first components in step 2. Chunk
+systems run in stages of a schedule, on a pool of worker isolates over the slot that the writer builds, with read-only
+asset tables of static data, as [the ECS workers design](../specs/2026-12-16-ecs-workers-design.md) describes.

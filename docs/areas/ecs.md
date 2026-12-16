@@ -74,6 +74,76 @@ chunks whose version is not above the frame and checks the row versions in the r
 entities that lost the component, unless the query lists it in `all`. A move of an entity during a walk fails an
 assert.
 
+## Chunk systems and stages
+
+A `ChunkSystem` runs over chunks. Its query gives the archetypes that it visits. The query's `changed` table skips
+each chunk whose version of that component is not above the frame of the system's last run. The system implements
+`runChunk(chunk, rows, since)`, points its tables to the chunk with `view` and reads and writes by row. `writes` lists
+the components that it writes, each only in the rows of the chunk that it runs over. `readsOthers` lists the
+components that it reads of other entities by id. It reads its own rows, single components and asset tables without a
+declaration.
+
+A `Schedule` groups its systems into stages in the order given. A plain `System` is a stage of its own. Chunk systems
+in a row share a stage unless one reads of other entities a component that the stage writes, or writes a component that
+the stage reads of other entities. A chunk system that reads of other entities a component that it writes is a stage
+of its own on the store's isolate alone. A stage holds up to 64 systems. `stageCount`, `stageOf`, `runsOnWorkers` and
+`stageMicros` describe the stages.
+
+A stage visits the chunks of the archetypes that any of its systems matches, archetype by archetype and chunk by chunk
+in entity order. For each chunk it runs each of its systems in order whose query matches and whose change filter keeps
+the chunk. A system that reads its own row of a component that an earlier system of the stage writes gets the new
+value. The order is the same on one isolate and on several, which keeps the bytes of the slot and the order of the
+change logs the same.
+
+While a stage runs, the store refuses the first change in a frame of a row outside the chunks of the isolate that
+writes it, a change of a component that no system of the stage writes, a structural change and a change of a single
+component. Each throws a `StateError` that gives the component. The checks run on one isolate too, which finds a
+wrong declaration before a pool runs the stage.
+
+## Worker pools
+
+`WorkerPool.spawn(store, workers: n, setup: f, context: c)` starts `n` worker isolates over a writer or a reader. Each
+attaches to the store's slots and calls `f(store, c)` with a store of its own. The pool also calls `f` on the store's
+isolate and keeps the result as `systems`, which a schedule with the pool runs. `f` is a top-level or static function
+that returns the same systems in the same order on every isolate. `c` is a value that isolates can send, such as the
+descriptors of asset tables. `onThread` runs on a worker's thread each time it leaves its event loop, such as
+`raiseThreadQos` of `prismarine_jobs`.
+
+A stage of two chunks or more on a pool splits its chunks into contiguous ranges balanced by rows, one for the store's
+isolate and one per worker. The store's isolate runs the first range itself and then waits for the workers. A worker
+writes the rows of its chunks and their versions, which belong to those chunks alone, appends the ids that it changes
+to logs of its own and lists the pages that it stamps. After the stage the writer appends the workers' logs to the
+slot's logs in worker order and stamps their pages. Over a reader the systems read the slot that the reader holds and
+write into memory of their own, such as an asset table.
+
+The pool's memory holds the job of a stage, the chunk list, an owner byte per chunk, a block, a mutex and a condition
+variable per worker, a log area of `capacity` words for each component that a system of the pool writes and the page
+stamps of each worker. The mutexes and condition variables are those of the OS: `pthread` on macOS and Linux,
+`SRWLOCK` and `CONDITION_VARIABLE` on Windows. A worker that finished a stage reads its epoch in a loop for `spin`, 50
+µs by default. It then waits on its condition variable for up to `park`, 100 ms by default. After that it waits in its
+event loop for a port message. A process ends at most `park` after its main isolate.
+
+An error in a worker's range fails the stage after every worker has finished it. `Schedule.run` then throws a
+`StateError` with the worker, the system and the error's text. The pool runs the next stage. A worker that does
+not finish a stage within `timeout`, 10 s by default, closes the pool. `close()` stops the workers and frees the pool's
+memory once each has exited. The writer's `close` and the reader's `close` close the pools of their store first.
+
+## Asset tables
+
+An `AssetTable` holds static data in native memory with one row per id, such as clips, skeletons or masks.
+`AssetTable.create(name, rows:, fields:, pools:)` takes `FieldDef`s: numbers, fixed arrays, bits and pool fields. The
+isolate that makes it fills the columns through their views, gives each row a run of a pool field with
+`place(field, row, records)` and sends `describe()` to the other isolates, where `AssetTable.attach` reads the same
+memory.
+
+| Member | Use |
+|---|---|
+| `field(name)` | The index of a field |
+| `f32(field)`, `f64`, `i32`, `u32`, `u16`, `u8` | The column of a field with `count` elements per row, or a pool's data |
+| `bits(field)`, `bit(field, row)`, `setBit` | The words of a bit field and one of its bits |
+| `offsets(field)`, `lengths(field)` | The first element and the records of each row's run in a pool field |
+| `close()` | Frees the table, on the isolate that made it |
+
 ## Speed
 
 Reads and writes of the test schema against plain typed lists, in nanoseconds per access over 4,096 entities, AOT on
