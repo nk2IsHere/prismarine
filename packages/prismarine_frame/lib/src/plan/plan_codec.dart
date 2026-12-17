@@ -22,7 +22,9 @@ part 'plan_codec_rows.dart';
 /// shares them as the plan of the builder does. A byte block that is sent
 /// again by id is compared with the copy sent. A block changed in place is
 /// sent again under a new id. A frame role (FrameRole) is sent by name once
-/// and its bytes with each plan. A draw of a plan's passes is kept on both
+/// and its bytes with each plan. With a [store] and the builder's list of
+/// the roles that changed ([FramePlan.roleDelta]), a plan sends only those,
+/// and the reader keeps the others. A draw of a plan's passes is kept on both
 /// sides from its first message, and one of the extra draws of a message
 /// from its second message in a row. It is sent by id after that and its
 /// resources cross once. Everything else goes by value.
@@ -90,6 +92,21 @@ class PlanWriter {
   /// The steady frame of the last plan written, or -2 after a message
   /// without a plan.
   int _lastSteadyFrame = -2;
+
+  /// Whether the plan being written is the builder's frame after the last
+  /// plan written.
+  bool _follows = false;
+
+  /// The count of the frame roles that the reader holds with each id, by
+  /// id. A held id is not swept.
+  final _pins = <int>[];
+
+  /// The role slots by role id ([FrameRole.id]).
+  final _slotsById = <_RoleSlot?>[];
+
+  /// Whether an id that a role of the reader holds was dropped. The next
+  /// plan then sends every role.
+  bool _rolesStale = false;
 
   /// The rewritten blocks of the plan being written
   /// (FramePlan.rewrittenBlocks).
@@ -198,10 +215,11 @@ class PlanWriter {
       // another place, then names them by id.
       _inPlan = true;
       // A plan of the builder that was not written in between leaves the
-      // reader without its bytes: its marks are not trusted.
-      if (plan.steadyFrame >= 0 && plan.steadyFrame == _lastSteadyFrame + 1) {
-        _steady = plan.steadyBlocks;
-      }
+      // reader without its bytes: its marks and its role delta are not
+      // trusted.
+      _follows =
+          plan.steadyFrame >= 0 && plan.steadyFrame == _lastSteadyFrame + 1;
+      if (_follows) _steady = plan.steadyBlocks;
       _lastSteadyFrame = plan.steadyFrame;
       _rewritten = plan.rewrittenBlocks;
       _grown = plan.grownBlocks;
@@ -240,7 +258,7 @@ class PlanWriter {
     final before = _message - planKeep;
     for (var id = 0; id < _objects.length; id++) {
       final o = _objects[id];
-      if (o != null && _lastUse[id] <= before) _drop(id);
+      if (o != null && _lastUse[id] <= before && _pins[id] == 0) _drop(id);
     }
   }
 
@@ -248,13 +266,19 @@ class PlanWriter {
   /// last [planKeepBlocks] messages.
   void _sweepBlocks() {
     final before = _message - planKeepBlocks;
-    final lengths = _sentLength, lastUse = _lastUse;
+    final lengths = _sentLength, lastUse = _lastUse, pins = _pins;
     for (var id = 0; id < lengths.length; id++) {
-      if (lengths[id] >= 0 && lastUse[id] <= before) _drop(id);
+      if (lengths[id] >= 0 && lastUse[id] <= before && pins[id] == 0) {
+        _drop(id);
+      }
     }
   }
 
   void _drop(int id) {
+    if (_pins[id] > 0) {
+      _pins[id] = 0;
+      _rolesStale = true;
+    }
     if (_native[id] case final a when a != 0) {
       store!.drop(a, _message);
       _native[id] = 0;
@@ -403,8 +427,10 @@ class PlanWriter {
       _checkedFrame.add(-1);
       _native.add(0);
       _kids.add(null);
+      _pins.add(0);
     }
     _objects[id] = o;
+    _pins[id] = 0;
     _lastUse[id] = _message;
     _sent[id] = hash;
     _sentLength[id] = length;
@@ -481,13 +507,24 @@ class PlanWriter {
     _int(value.size << 1 | (value.readBack ? 1 : 0));
   }
 
-  /// The ids of each role's block and of its bytes as last written, by the
-  /// role's block.
+  /// The ids of the block and of the bytes as last written of each key of
+  /// a plan's roles that is not a role's block.
   final _roleSlots = HashMap<Uint8List, _RoleSlot>.identity();
 
   void _roleOne(Uint8List key, Uint8List bytes) {
-    // alloc: a role's first message
+    if (FrameRole.of(key) case final role?) {
+      _roleRow(role, bytes);
+      return;
+    }
+    // alloc: a key's first message
     final slot = _roleSlots[key] ??= _RoleSlot();
+    _roleKey(key, slot);
+    _roleBytes(key, bytes, slot);
+  }
+
+  /// Writes the reference to [key], the block of a role, and notes its id
+  /// in [slot].
+  void _roleKey(Uint8List key, _RoleSlot slot) {
     final k = slot.keyId;
     if (k >= 0 && identical(_objects[k], key)) {
       _knownId(k);
@@ -495,7 +532,6 @@ class PlanWriter {
       _block(key);
       slot.keyId = _ids[key] ?? -1;
     }
-    _roleBytes(key, bytes, slot);
   }
 
   void _plan(FramePlan p) {
@@ -516,8 +552,7 @@ class PlanWriter {
     // iterator.
     _int(p.buffers.length);
     p.buffers.forEach(_bufferOne_);
-    _int(p.frameBlocks.length);
-    p.frameBlocks.forEach(_roleOne_);
+    _roles(p);
     _int(p.retained.length);
     p.retained.forEach(_retainedOne_);
     _int(p.passes.length);

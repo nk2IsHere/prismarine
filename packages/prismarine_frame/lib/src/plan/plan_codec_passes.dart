@@ -12,6 +12,9 @@ final class _NameSlots {
 /// same object at it.
 final class _RoleSlot {
   int keyId = -1, bytesId = -1;
+
+  /// The ids that this role holds on the reader, -1 for none.
+  int heldKey = -1, heldBytes = -1;
 }
 
 /// The render passes of a plan as kept passes by slot.

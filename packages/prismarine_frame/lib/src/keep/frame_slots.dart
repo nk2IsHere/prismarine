@@ -27,11 +27,17 @@ final class FrameSlots {
 
   /// The role maps, three in turn: a plan's map holds until the third plan
   /// after it, as the runner keeps three frames in flight.
-  final _roles = [
-    KeptMap<Uint8List, Uint8List>.identity(),
-    KeptMap<Uint8List, Uint8List>.identity(),
-    KeptMap<Uint8List, Uint8List>.identity(),
-  ];
+  final _roles = [RoleMap(), RoleMap(), RoleMap()];
+
+  /// The roles that changed in each frame, in the role maps' turn.
+  final _deltas = [RoleDelta(), RoleDelta(), RoleDelta()];
+
+  /// The frame of each role's last change by role id, -1 for none.
+  var _versions = Int32List(0);
+
+  /// Returns the frame in which the bytes of [role] last changed, or -1.
+  int roleVersion(FrameRole role) =>
+      role.id < _versions.length ? _versions[role.id] : -1;
   int _frame = -1;
 
   /// The frame's stamps (FramePlan.retained), in the role maps' turn.
@@ -129,7 +135,7 @@ final class FrameSlots {
   Map<String, BufferSpec>? _lastBuffers;
 
   /// Starts a frame: the scratch cleared, the next role map in turn.
-  Map<Uint8List, Uint8List> begin() {
+  RoleMap begin() {
     passes.clear();
     targets.clear();
     buffers.clear();
@@ -141,7 +147,7 @@ final class FrameSlots {
     _steady[_frame % 3].clear();
     _rewritten[_frame % 3].clear();
     _grown[_frame % 3].clear();
-    return _roles[_frame % 3]..clear();
+    return _roles[_frame % 3]..begin(_frame);
   }
 
   /// The scratch pass for this frame's next pass named [name], added to
@@ -206,6 +212,7 @@ final class FrameSlots {
     final b = _lastBuffers = _sameBuffers(_lastBuffers, buffers)
         ? _lastBuffers!
         : Map.of(buffers);
+    final delta = _deltaOf(roles);
     _lastPublished = _frame;
     return FramePlan(
       t,
@@ -217,7 +224,27 @@ final class FrameSlots {
       steadyFrame: _frame,
       rewrittenBlocks: _rewritten[_frame % 3],
       grownBlocks: _grown[_frame % 3],
+      roleDelta: delta,
     );
+  }
+
+  /// The roles of [roles] that changed since the frame before, or null when
+  /// [roles] is not this frame's map. A frame after one that was not
+  /// published lists no changes and is whole.
+  RoleDelta? _deltaOf(Map<Uint8List, Uint8List> roles) {
+    final now = _roles[_frame % 3];
+    if (!identical(roles, now)) return null;
+    if (_versions.length < FrameRole.count) {
+      // alloc-cold: room for the roles made since
+      _versions = Int32List(FrameRole.count * 2)
+        ..fillRange(0, FrameRole.count * 2, -1)
+        ..setRange(0, _versions.length, _versions);
+    }
+    final delta = _deltas[_frame % 3];
+    final last = _roles[(_frame + 2) % 3];
+    now.changesSince(last, _steady[_frame % 3], delta, _versions);
+    if (_lastPublished != _frame - 1) delta.whole = true;
+    return delta;
   }
 
   /// [p] as published: last frame's pass while its targets, rows and draws

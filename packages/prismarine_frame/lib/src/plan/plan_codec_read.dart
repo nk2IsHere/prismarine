@@ -299,13 +299,7 @@ class PlanReader {
     }
     _lastTargets = targets;
     final buffers = _buffers();
-    // Three role maps in turn, as on the writer. The map of a plan holds
-    // until the third plan after it.
-    final frameBlocks = _roleMaps[_plans++ % 3]..clear();
-    for (var n = _int(); n > 0; n--) {
-      final role = _block()!;
-      frameBlocks[role] = _block()!;
-    }
+    final frameBlocks = _roles(_plans++);
     // The stamps follow the turn of the role maps.
     final retained = _retainMaps[(_plans - 1) % 3]..clear();
     for (var n = _int(); n > 0; n--) {
@@ -345,11 +339,81 @@ class PlanReader {
     }
   }
 
+  /// The role maps, three in turn as on the writer. The map of a plan
+  /// holds until the third plan after it.
   final _roleMaps = [
     KeptMap<Uint8List, Uint8List>.identity(),
     KeptMap<Uint8List, Uint8List>.identity(),
     KeptMap<Uint8List, Uint8List>.identity(),
   ];
+
+  /// The roles of the last plan and their bytes.
+  final _heldRoles = KeptMap<Uint8List, Uint8List>.identity();
+
+  /// The roles that each of the last three plans sent, in the role maps'
+  /// turn.
+  final _sentRoles = [
+    KeptList<Uint8List>(),
+    KeptList<Uint8List>(),
+    KeptList<Uint8List>(),
+  ];
+
+  /// The plan that last sent every role.
+  int _wholeAt = -3;
+
+  /// Returns the role map of plan [k]. A plan sends every role or the
+  /// roles that changed since the plan before, a role that left without
+  /// bytes. The map of plan [k] held the roles of plan k - 3. It takes the
+  /// roles sent by the plans since, with their bytes as held now.
+  Map<Uint8List, Uint8List> _roles(int k) {
+    final whole = _int() == 1;
+    final sent = _sentRoles[k % 3]..clear();
+    final held = _heldRoles;
+    if (whole) {
+      held.clear();
+      _wholeAt = k;
+    }
+    for (var n = _int(); n > 0; n--) {
+      final role = _block()!;
+      final bytes = _block();
+      if (bytes == null) {
+        held.remove(role);
+      } else {
+        held[role] = bytes;
+      }
+      sent.add(role);
+    }
+    final map = _roleMaps[k % 3];
+    if (k - 2 <= _wholeAt) {
+      map.clear();
+      _filling = map;
+      held.forEach(_fillOne_);
+      _filling = null;
+      return map;
+    }
+    _takeHeld(map, _sentRoles[(k + 1) % 3]);
+    _takeHeld(map, _sentRoles[(k + 2) % 3]);
+    _takeHeld(map, sent);
+    return map;
+  }
+
+  /// Puts the roles of [sent] into [map] with their bytes as held now.
+  void _takeHeld(Map<Uint8List, Uint8List> map, List<Uint8List> sent) {
+    final held = _heldRoles;
+    for (var i = 0; i < sent.length; i++) {
+      final role = sent[i];
+      final bytes = held[role];
+      if (bytes == null) {
+        map.remove(role);
+      } else {
+        map[role] = bytes;
+      }
+    }
+  }
+
+  Map<Uint8List, Uint8List>? _filling;
+  late final _fillOne_ = _fillOne;
+  void _fillOne(Uint8List role, Uint8List bytes) => _filling![role] = bytes;
   // alloc: once per reader, as its three maps
   final _retainMaps = [
     // alloc: once per reader

@@ -1,6 +1,10 @@
 import 'dart:collection';
 import 'dart:typed_data';
 
+import 'frame_roles.dart';
+
+export 'frame_roles.dart';
+
 /// A frame's work, pass by pass, as plain data. A builder makes it on the
 /// CPU and a frame runner records it on the GPU. A plan can be checked and
 /// compared without a GPU.
@@ -16,6 +20,7 @@ class FramePlan {
     this.rewrittenBlocks = const {},
     this.grownBlocks = const {},
     this.fixedBlocks = false,
+    this.roleDelta,
   }) : buffers = buffers ?? {},
        frameBlocks = frameBlocks ?? HashMap.identity();
 
@@ -68,6 +73,10 @@ class FramePlan {
   /// a builder may write new bytes into the same object.
   final bool fixedBlocks;
 
+  /// The roles of [frameBlocks] that changed since the builder's frame
+  /// before ([FrameSlots.publish]), or null when the builder keeps no rows.
+  final RoleDelta? roleDelta;
+
   /// Returns the constant block [b] of a draw as this frame binds it. A role
   /// gives its bytes for the frame and any other block is returned as it is.
   Uint8List block(Uint8List b) => b.isEmpty ? frameBlocks[b] ?? b : b;
@@ -82,15 +91,28 @@ class FramePlan {
 /// frame ([FramePlan.frameBlocks]). An isolate has one role per name.
 final class FrameRole {
   factory FrameRole(String name) => _roles[name] ??= FrameRole._(name);
-  FrameRole._(this.name) {
+  FrameRole._(this.name) : id = _byId.length {
     _roleBlocks[block] = this;
+    _byId.add(this);
   }
   final String name;
   final Uint8List block = Uint8List(0);
 
+  /// The role's row in the role tables of its isolate, counted from 0 in
+  /// the order the roles were made.
+  final int id;
+
   /// Returns the role of [b], or null when [b] is a block of bytes.
   static FrameRole? of(Uint8List b) => b.isEmpty ? _roleBlocks[b] : null;
+
+  /// Returns the role with the row [id].
+  static FrameRole byId(int id) => _byId[id];
+
+  /// The number of roles made on this isolate.
+  static int get count => _byId.length;
 }
+
+final _byId = <FrameRole>[];
 
 final _roles = <String, FrameRole>{};
 final _roleBlocks = HashMap<Uint8List, FrameRole>.identity();
