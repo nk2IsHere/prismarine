@@ -19,15 +19,13 @@ part 'plan_codec_rows.dart';
 /// The objects that the frame runner keys its GPU objects and lookups on,
 /// such as byte blocks, samplers, file and constant textures and inline
 /// register maps, are sent once and then by id. The plan of the reader
-/// shares them as the plan of the builder does. A byte block that is sent
-/// again by id is compared with the copy sent. A block changed in place is
-/// sent again under a new id. A frame role (FrameRole) is sent by name once
-/// and its bytes with each plan. With a [store] and the builder's list of
-/// the roles that changed ([FramePlan.roleDelta]), a plan sends only those,
-/// and the reader keeps the others. A draw of a plan's passes is kept on both
-/// sides from its first message, and one of the extra draws of a message
-/// from its second message in a row. It is sent by id after that and its
-/// resources cross once. Everything else goes by value.
+/// shares them as the plan of the builder does. A byte block sent again by
+/// id is compared with the copy sent, and a block changed in place is sent
+/// under a new id. A frame role (FrameRole) is sent by name once and its
+/// bytes with each plan that changed them ([_roles]). A draw of a plan's
+/// passes is kept on both sides from its first message, and one of the
+/// extra draws of a message from its second message in a row. It is sent by
+/// id after that and its resources cross once. The rest goes by value.
 class PlanWriter {
   /// True when each message goes through a SendPort, whose send copies the
   /// blocks at once. The builder may then change them in place in the next
@@ -107,6 +105,10 @@ class PlanWriter {
   /// Whether an id that a role of the reader holds was dropped. The next
   /// plan then sends every role.
   bool _rolesStale = false;
+
+  /// The ids of role bytes that changed in this message while other roles
+  /// held them.
+  final _sharedDrops = KeptList<int>();
 
   /// The rewritten blocks of the plan being written
   /// (FramePlan.rewrittenBlocks).

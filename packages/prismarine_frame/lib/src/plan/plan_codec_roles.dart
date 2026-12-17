@@ -25,6 +25,7 @@ extension _RoleWrites on PlanWriter {
       for (var i = 0; i < gone.length; i++) {
         _roleGone(gone[i]);
       }
+      _checkSharedDrops();
       return;
     }
     _int(1);
@@ -32,6 +33,21 @@ extension _RoleWrites on PlanWriter {
     _releaseHeld();
     _int(p.frameBlocks.length);
     p.frameBlocks.forEach(_roleOne_);
+    _checkSharedDrops();
+  }
+
+  /// Makes the next plan send every role when a role that this message did
+  /// not send still holds bytes that another role's change dropped.
+  void _checkSharedDrops() {
+    final ids = _sharedDrops;
+    for (var i = 0; i < ids.length; i++) {
+      final id = ids[i];
+      if (_pins[id] > 0) {
+        _pins[id] = 0;
+        _rolesStale = true;
+      }
+    }
+    ids.clear();
   }
 
   /// Writes [role] and its [bytes] for this frame. With a store the ids
@@ -100,7 +116,15 @@ extension _RoleWrites on PlanWriter {
       _unpin(id);
       slot.heldBytes = -1;
     }
+    // A role sent later in this message lets go of the id. The check after
+    // the roles finds the others.
+    final pins = _pins[id];
+    if (pins > 0) {
+      _sharedDrops.add(id);
+      _pins[id] = 0;
+    }
     _drop(id);
+    _pins[id] = pins;
   }
 
   /// Writes the bytes [b] of [role] for this frame. It writes the bytes last

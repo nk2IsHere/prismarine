@@ -235,7 +235,7 @@ final class FrameSlots {
     final now = _roles[_frame % 3];
     if (!identical(roles, now)) return null;
     if (_versions.length < FrameRole.count) {
-      // alloc-cold: room for the roles made since
+      // alloc: room for the roles made since the last growth
       _versions = Int32List(FrameRole.count * 2)
         ..fillRange(0, FrameRole.count * 2, -1)
         ..setRange(0, _versions.length, _versions);

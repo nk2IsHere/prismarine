@@ -157,4 +157,26 @@ void main() {
     });
     expect(f.sent, 1, reason: 'a came back');
   });
+
+  test('two roles with the same bytes', () {
+    final f = _Frames();
+    final shared = Uint8List.fromList([1, 2, 3]);
+    f.frame((r) {
+      r[a.block] = shared;
+      r[b.block] = shared;
+    });
+    f.frame((r) {
+      shared[0] = 10;
+      r[a.block] = shared;
+      r[b.block] = shared;
+      f.slots.markRewritten(shared);
+    });
+    expect(f.sent, 2);
+    f.frame((r) {
+      r[a.block] = shared;
+      r[b.block] = shared;
+      f.slots.markSteady(shared);
+    });
+    expect(f.sent, 0, reason: 'no plan made whole');
+  });
 }
