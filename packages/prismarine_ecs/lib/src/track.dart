@@ -2,8 +2,9 @@ part of 'store.dart';
 
 /// The change log of one component in one slot. The log holds each id whose
 /// component changed in the slot's frame once. `publish` sorts it in the
-/// order of the store. The entities that have the component come first, by
-/// archetype and then by id. The entities that lost it follow by id.
+/// order of the store when a reader receives the slot. The entities that
+/// have the component come first, by archetype and then by id. The entities
+/// that lost it follow by id.
 final class Track {
   Track._(this.component, this.log);
 

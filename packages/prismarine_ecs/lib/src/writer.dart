@@ -238,17 +238,20 @@ final class FrameWriter extends FrameStore implements Finalizable {
   }
 
   /// Ends the frame, sorts its change logs and sends its slot to each reader.
-  /// The tables hold no slot until the next [begin].
+  /// A frame that no reader receives keeps its logs in the order of their
+  /// writes. The tables hold no slot until the next [begin].
   void publish() {
     final s = _writing;
     if (s < 0) _noFrame('publish');
     final v = _slots[s];
     final h = v.words;
     final tracks = v.tracks;
+    final sort = _hasReader;
     for (var c = 0; c < tracks.length; c++) {
-      if (layout.slots.versionSlot[c] >= 0) _sortLog(c);
+      if (sort && layout.slots.versionSlot[c] >= 0) _sortLog(c);
       h[Header.logLengths + c] = tracks[c].length;
     }
+    h[Header.unsortedLogs] = sort ? 0 : 1;
     h[Header.highWater] = highWater;
     h[Header.live] = live;
     h[Header.archetypes] = archetypes;
@@ -603,6 +606,13 @@ final class FrameWriter extends FrameStore implements Finalizable {
       _held[r] |= 1 << _given[i];
     }
     return n;
+  }
+
+  bool get _hasReader {
+    for (var r = 0; r < _readers.length; r++) {
+      if (_readers[r] != null) return true;
+    }
+    return false;
   }
 
   /// The index of the reader that [_addReader] added and the slots that it

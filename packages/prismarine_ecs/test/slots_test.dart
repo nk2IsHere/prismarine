@@ -65,6 +65,45 @@ void main() {
     expect(() => r.body.speed(0), throwsRangeError);
   });
 
+  test('a reader that attaches after frames without readers sees the changes '
+      'of the slot it gets first', () async {
+    writer.begin(1);
+    for (var i = 0; i < 20; i++) {
+      w.body.add(writer.spawn());
+    }
+    writer.publish();
+    writer.begin(2);
+    for (final id in [17, 2, 11, 5]) {
+      w.body.setSpeed(id, id + 0.5);
+    }
+    writer.publish();
+    final reader = FrameReader.attach(shapesSchema, writer.describe());
+    final r = ShapesTables(reader);
+    final changed = Query(reader, changed: r.body);
+    final seen = <String>[];
+    reader.listen((frame) {
+      final ids = [
+        for (
+          var id = changed.first(since: frame - 1);
+          id >= 0;
+          id = changed.next()
+        )
+          id,
+      ];
+      seen.add('$frame $ids');
+      reader.release();
+    });
+    await settle();
+    writer.begin(3);
+    for (final id in [9, 1]) {
+      w.body.setSpeed(id, 2);
+    }
+    writer.publish();
+    await settle();
+    expect(seen, ['2 [2, 5, 11, 17]', '3 [1, 9]']);
+    await writer.close();
+  });
+
   test(
     'a released slot is unbound on the reader and poisoned on the writer',
     () async {

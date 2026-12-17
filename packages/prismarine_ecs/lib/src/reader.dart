@@ -52,6 +52,13 @@ final class FrameReader extends FrameStore {
   int _held = -1;
   int _lastFrame = 0;
 
+  /// False for a slot whose logs keep the order of their writes. Queries by
+  /// change then scan the versions.
+  bool _sortedLogs = true;
+
+  @override
+  bool get _logsReadable => _sortedLogs;
+
   /// The slots kept unbound in the order they arrived, and their frames.
   bool _keep = false;
   final _kept = Int32List(8);
@@ -205,6 +212,7 @@ final class FrameReader extends FrameStore {
     highWater = h[Header.highWater];
     live = h[Header.live];
     archetypes = h[Header.archetypes];
+    _sortedLogs = h[Header.unsortedLogs] == 0;
     final tracks = v.tracks;
     for (var c = 0; c < tracks.length; c++) {
       tracks[c].length = h[Header.logLengths + c];

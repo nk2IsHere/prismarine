@@ -36,6 +36,10 @@ abstract final class Header {
   /// The number of archetypes, the void one included.
   static const archetypes = 5;
 
+  /// 1 when the change logs keep the order of their writes. A slot that no
+  /// reader received at its publish has such logs.
+  static const unsortedLogs = 6;
+
   /// The first of the change log lengths, one per component.
   static const logLengths = 8;
 

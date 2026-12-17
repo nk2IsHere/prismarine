@@ -65,7 +65,9 @@ integer. An isolate holds up to 1,024 open tables of one component. A store hold
 Each component has a version per row and per chunk, which is the frame of its last change. Each entity has the frame of
 its last loss of each component. A change log per slot holds the ids changed in the slot's frame. An add, a remove, a
 despawn and a setter that changes bits mark the entity once per frame. `publish` sorts each log in the store's order:
-the entities that have the component by archetype and id, then those that lost it by id.
+the entities that have the component by archetype and id, then those that lost it by id. A store without readers, such
+as one that only its workers attach to, skips the sort, and its slots keep their logs in the order of their writes. A
+reader that attaches later and gets such a slot first walks its changes by the versions.
 
 A query visits its archetypes in the order they were made, then their chunks and rows. `firstChunk`, `nextChunk`,
 `firstRow` and `nextRow` walk by chunk. `first` and `next` walk by id in the same order. With `changed`, a walk from the
