@@ -128,8 +128,21 @@ final class RoleMap extends MapBase<Uint8List, Uint8List> {
     return _bytes[id];
   }
 
+  /// Removes the row [id] from this frame.
+  void drop(int id) {
+    if (!has(id)) return;
+    _given[id] = 0;
+    _count--;
+  }
+
   @override
-  void clear() => begin(_frame);
+  void clear() {
+    final ids = _ids;
+    for (var i = 0; i < ids.length; i++) {
+      _given[ids[i]] = _listed[ids[i]] = 0;
+    }
+    begin(_frame);
+  }
 
   /// Calls [f] with each role's block and bytes in the order first given,
   /// then with the other keys.

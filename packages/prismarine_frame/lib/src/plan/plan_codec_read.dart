@@ -340,23 +340,20 @@ class PlanReader {
   }
 
   /// The role maps, three in turn as on the writer. The map of a plan
-  /// holds until the third plan after it.
+  /// holds until the third plan after it. A map keeps its rows from plan to
+  /// plan.
   final _roleMaps = [
-    KeptMap<Uint8List, Uint8List>.identity(),
-    KeptMap<Uint8List, Uint8List>.identity(),
-    KeptMap<Uint8List, Uint8List>.identity(),
+    RoleMap()..begin(0),
+    RoleMap()..begin(0),
+    RoleMap()..begin(0),
   ];
 
   /// The roles of the last plan and their bytes.
-  final _heldRoles = KeptMap<Uint8List, Uint8List>.identity();
+  final _heldRoles = RoleMap()..begin(0);
 
-  /// The roles that each of the last three plans sent, in the role maps'
-  /// turn.
-  final _sentRoles = [
-    KeptList<Uint8List>(),
-    KeptList<Uint8List>(),
-    KeptList<Uint8List>(),
-  ];
+  /// The roles that each of the last three plans sent, by role id, in the
+  /// role maps' turn.
+  final _sentRoles = [KeptList<int>(), KeptList<int>(), KeptList<int>()];
 
   /// The plan that last sent every role.
   int _wholeAt = -3;
@@ -374,14 +371,20 @@ class PlanReader {
       _wholeAt = k;
     }
     for (var n = _int(); n > 0; n--) {
-      final role = _block()!;
+      final key = _block()!;
       final bytes = _block();
-      if (bytes == null) {
-        held.remove(role);
+      final role = FrameRole.of(key);
+      if (role == null) {
+        // A key that is not a role's block comes only in a plan that sends
+        // every role.
+        held[key] = bytes!;
+      } else if (bytes == null) {
+        held.drop(role.id);
+        sent.add(role.id);
       } else {
-        held[role] = bytes;
+        held.give(role, bytes);
+        sent.add(role.id);
       }
-      sent.add(role);
     }
     final map = _roleMaps[k % 3];
     if (k - 2 <= _wholeAt) {
@@ -398,15 +401,14 @@ class PlanReader {
   }
 
   /// Puts the roles of [sent] into [map] with their bytes as held now.
-  void _takeHeld(Map<Uint8List, Uint8List> map, List<Uint8List> sent) {
+  void _takeHeld(RoleMap map, List<int> sent) {
     final held = _heldRoles;
     for (var i = 0; i < sent.length; i++) {
-      final role = sent[i];
-      final bytes = held[role];
-      if (bytes == null) {
-        map.remove(role);
+      final id = sent[i];
+      if (held.has(id)) {
+        map.give(FrameRole.byId(id), held.bytesOf(id));
       } else {
-        map[role] = bytes;
+        map.drop(id);
       }
     }
   }
