@@ -13,6 +13,7 @@ import 'sync.dart';
 part 'chunk_system.dart';
 part 'control.dart';
 part 'copy.dart';
+part 'grow.dart';
 part 'pool.dart';
 part 'query.dart';
 part 'reader.dart';

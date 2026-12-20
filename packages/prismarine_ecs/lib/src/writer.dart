@@ -6,8 +6,9 @@ part of 'store.dart';
 /// reader.
 final class FrameWriter extends FrameStore implements Finalizable {
   /// Makes a store of [schema] for [capacity] entities, with one arena per
-  /// slot. [pools] gives the records of each pool field by its component and
-  /// field, as `Skin.joints`. [chunks] is the number of chunks, by default
+  /// slot. A store of one slot cannot begin a frame after its first publish,
+  /// which suits a store that no reader reads. [pools] gives the records of
+  /// each pool field by its component and field, as `Skin.joints`. [chunks] is the number of chunks, by default
   /// room for the capacity in the archetype of every component, and
   /// [archetypes] the largest number of archetypes. A [checked] store
   /// poisons the slots that no one holds and checks every release.
@@ -20,8 +21,8 @@ final class FrameWriter extends FrameStore implements Finalizable {
     int archetypes = 256,
     bool checked = false,
   }) {
-    if (slots < 2 || slots > 8) {
-      throw ArgumentError.value(slots, 'slots', 'not in 2 to 8');
+    if (slots < 1 || slots > 8) {
+      throw ArgumentError.value(slots, 'slots', 'not in 1 to 8');
     }
     final records = <int>[];
     final keys = <String>{};
@@ -56,6 +57,19 @@ final class FrameWriter extends FrameStore implements Finalizable {
       for (final p in raw) (p.address + chunkBytes - 1) & ~(chunkBytes - 1),
     ]);
   }
+
+  /// Makes a store laid out for [capacity] entities and [pools] records,
+  /// which holds [old]'s entities with their ids, generations, components,
+  /// rows and pool ranges in the frame that [old] writes. A pool field that
+  /// [pools] leaves out keeps its size. No size may be below [old]'s. [old]
+  /// must be in a frame and have no reader and no worker pool. The new store
+  /// has published no frame, and [old] stays open until its owner closes it.
+  /// The copy takes a few block copies of the bytes in use.
+  factory FrameWriter.grown(
+    FrameWriter old, {
+    required int capacity,
+    Map<String, int> pools = const {},
+  }) => _grown(old, capacity, pools);
 
   FrameWriter._(Layout layout, bool checked, this._raw, List<int> addresses)
     : _free = Uint32List(layout.capacity),
@@ -430,6 +444,10 @@ final class FrameWriter extends FrameStore implements Finalizable {
     final r = _pools[pool];
     return records <= r.reserved[id] || r.fits(records);
   }
+
+  /// Returns the end of the highest range in use of the pool field [pool],
+  /// in records. A range for [resizePool] is found below it first.
+  int poolTop(int pool) => _pools[pool]._top;
 
   // alloc-cold: the end of a store
   /// Closes the worker pools of the store and frees the slots once every

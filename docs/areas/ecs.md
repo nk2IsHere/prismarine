@@ -16,11 +16,16 @@ entity. Pool data is in its own regions. Each entity's offset and length in a po
 
 `FrameWriter.create` takes the number of chunks, by default room for the capacity in the archetype of every component,
 and the largest number of archetypes, 256 by default. A store that runs out of either throws and is made again larger.
+`FrameWriter.grown(old, capacity:, pools:)` makes a store with a larger capacity or larger pools that holds `old`'s
+entities in the frame that `old` writes. Their ids, generations, rows and pool ranges keep their places, which takes a
+few block copies of the bytes in use and no work per entity. `poolTop(pool)` gives the end of a pool's highest range in
+use, which tells a writer how full the pool is. A store with readers or worker pools cannot grow.
 `archetypeOf`, `chunkOf`, `rowOf`, `firstChunk`, `nextChunk`, `rowsOf` and `idAt` read the structure of the bound slot.
 
 ## Slots
 
-A store has one arena per slot, three by default. The writer's `begin(frame)` takes a slot that no reader holds and
+A store has one arena per slot, three by default. A store of one slot, which suits a store that no reader reads,
+cannot begin a frame after its first publish. The writer's `begin(frame)` takes a slot that no reader holds and
 copies into it what changed in the last published slot since the frame that the slot last held: the pages of 16 KB
 written since then and, in a chunk whose rows kept their number and order, only the changed rows of the changed
 components or their whole columns, whichever costs less. `copiedBytes` gives the bytes of the last `begin`. Its writes
