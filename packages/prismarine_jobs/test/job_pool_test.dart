@@ -251,4 +251,35 @@ void main() {
     expect(sw.elapsedMilliseconds, greaterThanOrEqualTo(50));
     pool.close();
   });
+
+  test('a step starts no job past stepWorkers until it ends', () async {
+    final pool = JobPool(workers: 2, stepWorkers: 0);
+    await pool.run(() => 0);
+    pool.beginStep();
+    var done = false;
+    final job = pool.run(_value(5)).then((v) {
+      done = true;
+      return v;
+    });
+    await Future<void>.delayed(const Duration(milliseconds: 40));
+    expect(done, isFalse);
+    pool.endStep();
+    expect(await job, 5);
+    pool.close();
+  });
+
+  test('a step with stepWorkers 1 runs one job at a time', () async {
+    final pool = JobPool(workers: 3, stepWorkers: 1);
+    await pool.run(() => 0);
+    pool.beginStep();
+    var peak = 0;
+    final t = Timer.periodic(const Duration(milliseconds: 2), (_) {
+      if (pool.running > peak) peak = pool.running;
+    });
+    await Future.wait([for (var i = 0; i < 4; i++) pool.run(() => _sleep(15))]);
+    pool.endStep();
+    t.cancel();
+    expect(peak, 1);
+    pool.close();
+  });
 }

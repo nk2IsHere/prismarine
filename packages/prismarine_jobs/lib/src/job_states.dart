@@ -19,6 +19,13 @@ const jobRunning = 1;
 const jobDropped = 2;
 
 const _chunk = 1024;
+
+// The control block: the mutex, the condition variable, the scratch of the
+// caller's waits and three words, the step flag, the running jobs and the
+// limit of running jobs in a step.
+const _counts = 2 * syncBytes + syncScratchBytes;
+const _size = _counts + 16;
+const _step = 0, _running = 1, _limit = 2;
 const _genMask = 0x1fffffff;
 
 /// The state words of the jobs of one pool. The pool's isolate takes and
@@ -26,10 +33,19 @@ const _genMask = 0x1fffffff;
 /// [startAt].
 final class JobStates {
   // alloc-cold: once per pool
-  JobStates() : _sync = OsSync.os {
-    _control = calloc<Uint8>(2 * syncBytes + syncScratchBytes);
+  /// Makes the words of a pool whose caller's steps leave [stepWorkers] jobs
+  /// running at most. [workers] is the pool's worker count.
+  JobStates({required int stepWorkers, required this.workers})
+    : _sync = OsSync.os {
+    _control = calloc<Uint8>(_size);
     _sync.init(lock, lock + syncBytes, lock + 2 * syncBytes);
+    _words = Pointer<Int32>.fromAddress(lock + _counts).asTypedList(3);
+    _words[_limit] = stepWorkers;
   }
+
+  /// The pool's worker count.
+  final int workers;
+  late final Int32List _words;
 
   final OsSync _sync;
   late final Pointer<Uint8> _control;
@@ -84,6 +100,24 @@ final class JobStates {
     return ok;
   }
 
+  /// Marks a step of the caller as running. A worker starts a job in it only
+  /// while fewer than the step limit run.
+  void beginStep() {
+    _sync.lock(lock);
+    _words[_step] = 1;
+    _sync.unlock(lock);
+  }
+
+  /// Ends the step of [beginStep] and wakes the workers that wait for it.
+  void endStep() {
+    _sync.lock(lock);
+    _words[_step] = 0;
+    for (var i = 0; i < workers; i++) {
+      _sync.signal(lock + syncBytes);
+    }
+    _sync.unlock(lock);
+  }
+
   /// Gives [slot] back for a later [take]. A job's slot is freed once its
   /// result arrived or it was dropped.
   void free(int slot) => _free.add(slot);
@@ -100,14 +134,48 @@ final class JobStates {
   }
 
   /// Moves the job of generation [gen] at [address] from queued to running
-  /// under the mutex at [lock]. Returns false for a job that was dropped or
-  /// whose slot holds a later job. A worker calls it before it runs a job.
-  static bool startAt(OsSync sync, int lock, int address, int gen) {
+  /// under the mutex of the control block at [lock]. While a step of the
+  /// caller runs with its limit of jobs running, it waits on the block's
+  /// condition variable first. Returns false for a job that was dropped or
+  /// whose slot holds a later job. A worker calls it before it runs a job,
+  /// with [scratch] of [syncScratchBytes] and its view [time], and calls
+  /// [finishAt] after the job.
+  static bool startAt(
+    OsSync sync,
+    int lock,
+    int address,
+    int gen,
+    int scratch,
+    Int64List time,
+  ) {
     final p = Pointer<Int32>.fromAddress(address);
+    final w = Pointer<Int32>.fromAddress(lock + _counts);
     sync.lock(lock);
+    while (p.value == gen << 2 | jobQueued &&
+        w[_step] != 0 &&
+        w[_running] >= w[_limit]) {
+      sync.wait(lock + syncBytes, lock, _stepWait, scratch, time);
+    }
     final ok = p.value == gen << 2 | jobQueued;
-    if (ok) p.value = gen << 2 | jobRunning;
+    if (ok) {
+      p.value = gen << 2 | jobRunning;
+      w[_running]++;
+    }
     sync.unlock(lock);
     return ok;
   }
+
+  /// Counts the end of a job that [startAt] started and wakes a worker that
+  /// waits for a step's limit.
+  static void finishAt(OsSync sync, int lock) {
+    final w = Pointer<Int32>.fromAddress(lock + _counts);
+    sync.lock(lock);
+    w[_running]--;
+    sync.signal(lock + syncBytes);
+    sync.unlock(lock);
+  }
 }
+
+/// The longest wait of a worker for a step's end, in microseconds, before it
+/// checks again.
+const _stepWait = 5000;

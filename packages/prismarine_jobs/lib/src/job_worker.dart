@@ -4,7 +4,10 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:developer' show Timeline;
+import 'dart:ffi';
 import 'dart:isolate';
+
+import 'package:ffi/ffi.dart';
 
 import 'job_messages.dart';
 import 'job_states.dart';
@@ -30,11 +33,19 @@ final class _Worker {
   final int _lock;
   final SendPort _owner;
   final _sync = OsSync.os;
+  // The worker's scratch for its waits, freed with the isolate's end.
+  final _scratch = calloc<Uint8>(syncScratchBytes);
+  late final _time = OsSync.timeAt(_scratch.address);
   final _port = RawReceivePort(null, 'prismarine_jobs worker');
   final _inbox = SplayTreeSet<List<Object?>>(compareJobs);
   bool _busy = false;
   bool _next = false;
   bool _exiting = false;
+
+  void _close() {
+    _port.close();
+    calloc.free(_scratch);
+  }
 
   void _start() {
     _port.handler = _onMessage;
@@ -44,7 +55,7 @@ final class _Worker {
   void _onMessage(Object? m) {
     if (m == null) {
       _exiting = true;
-      if (!_busy) _port.close();
+      if (!_busy) _close();
       return;
     }
     _inbox.add(m as List<Object?>);
@@ -70,6 +81,8 @@ final class _Worker {
         _lock,
         j[jAddress] as int,
         j[jGen] as int,
+        _scratch.address,
+        _time,
       )) {
         _queue.send([qDone, _index, slot, j[jGen]]);
         continue;
@@ -115,10 +128,11 @@ final class _Worker {
       _owner.send([oDone, slot, gen, remote, remote.stackTrace, start, run]);
     }
     if (lower) restoreThreadQos(prev);
+    JobStates.finishAt(_sync, _lock);
     _busy = false;
     _queue.send([qDone, _index, slot, gen]);
     if (_exiting) {
-      _port.close();
+      _close();
     } else if (_inbox.isNotEmpty) {
       _schedule();
     }

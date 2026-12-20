@@ -45,11 +45,24 @@ workers, and its function runs in the step. Its future completes with the same r
 that runs. It does the work itself, as it would without a pool, or waits between steps on the job's future, as a
 game's adds of a scene do.
 
+A result that a worker finished during a step does not reach that step. An isolate gets port messages only between
+the turns of its event loop, and a Dart object goes to another isolate only as a copy in a message or through
+`Isolate.exit`, which ends the worker.
+
+### Steps of the caller
+
+The workers' garbage collects with the caller's heap, and a collection stops every isolate of the group, the caller's
+step included. `beginStep` and `endStep` mark a step of the caller, such as a game's tick. While it runs, a worker
+starts a job only while fewer than `stepWorkers` jobs run. It waits for that on a condition variable of the OS, which
+`endStep` and the end of each job signal. A pool without the marks, or with `stepWorkers` equal to `workers`, starts
+its jobs at any time. The flag, the count of running jobs and the limit are words beside the mutex. The marks take two
+locks of the mutex and allocate nothing.
+
 ### Threads and memory
 
-A job of the `preload` or `background` priority runs in the background role of the thread roles below. The worker
-gives its thread back the previous role after the synchronous part of the job, since the threads of the VM serve other
-isolates next. The queue isolate does no work of its own and keeps the thread role that the VM gives it.
+A job of the `preload` or `background` priority runs in the background role of the thread roles below, the copy of its
+result included. The worker gives its thread back the previous role after the copy and before a wait of an
+asynchronous job, since the threads of the VM serve other isolates next. The queue isolate does no work of its own and keeps the thread role that the VM gives it.
 
 The workers of a pool are isolates of the caller's isolate group. They share its heap, and their garbage collects with
 it. A worker keeps the statics that jobs fill between its jobs, for at most `idleExit` after its last job and at most

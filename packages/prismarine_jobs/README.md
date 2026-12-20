@@ -9,8 +9,9 @@ their use. The details are on [the area page](../../docs/areas/jobs.md).
 `JobPool` runs jobs on worker isolates that live as long as the pool, at most `workers` of them at a time. `run` takes
 a function, a `JobPriority` and an optional `JobToken`. It returns the result of the function, which the worker copies
 to the caller. Queued jobs start by priority and then in order, also while the caller's isolate is busy. A cancelled
-token fails the jobs that have not started with `JobCancelled`. `runHere` runs a job that still waits on the caller. A
-background job runs in the background role.
+token fails the jobs that have not started with `JobCancelled`. `runHere` runs a job that still waits on the caller.
+`beginStep` and `endStep` around a step of the caller, such as a game's tick, keep the jobs that run in it at
+`stepWorkers`. A background job runs in the background role.
 
 `raiseThreadQos` gives the calling thread the frame role, for the work that holds up a frame, such as the tick of a
 simulation. `lowerThreadQos` gives it the background role and returns the value for `restoreThreadQos`. None of these

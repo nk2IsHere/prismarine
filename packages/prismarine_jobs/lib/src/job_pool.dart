@@ -75,7 +75,9 @@ class JobPool {
     int? backgroundWorkers,
     this.onStats,
     this.idleExit = const Duration(seconds: 30),
-  }) : backgroundWorkers = backgroundWorkers ?? workers;
+    int? stepWorkers,
+  }) : backgroundWorkers = backgroundWorkers ?? workers,
+       stepWorkers = stepWorkers ?? workers;
 
   /// The number of jobs that run at once, 6 by default.
   final int workers;
@@ -89,6 +91,11 @@ class JobPool {
   /// The time without a job after which a worker ends, with the statics
   /// that its jobs filled.
   final Duration idleExit;
+
+  /// The number of jobs that run at once, at most, while the caller's step
+  /// runs between [beginStep] and [endStep]. The garbage of the jobs stops
+  /// the step at the group's collections. All [workers] by default.
+  final int stepWorkers;
 
   JobStates? _states;
   RawReceivePort? _port;
@@ -179,6 +186,13 @@ class JobPool {
     return (value: v);
   }
 
+  /// Marks the start of a step of the caller, such as a game's tick. Jobs
+  /// start in it while fewer than [stepWorkers] run.
+  void beginStep() => _states?.beginStep();
+
+  /// Marks the end of the step of [beginStep].
+  void endStep() => _states?.endStep();
+
   /// True after [close] was called.
   bool get closed => _closed;
 
@@ -221,7 +235,7 @@ class JobPool {
 
   // alloc-cold: once per pool
   JobStates _open() {
-    final s = JobStates();
+    final s = JobStates(stepWorkers: stepWorkers, workers: workers);
     final port = _port = RawReceivePort(_onMessage, 'prismarine_jobs pool')
       ..keepIsolateAlive = false;
     _early = [];
@@ -284,6 +298,7 @@ class JobPool {
       case oExited:
         _port!.close();
         _states!.dispose();
+        _states = null;
     }
   }
 
