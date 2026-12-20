@@ -56,6 +56,15 @@ abstract interface class RenderAssets {
   /// view when [srgb] is set.
   gpu.Texture texture(String stem, {bool srgb = false});
 
+  /// Loads texture [stem] in steps of about [budgetMs] of this isolate's
+  /// time, its file read off this isolate and its levels uploaded a few at a
+  /// time. Returns true once [texture] returns it without a load.
+  Future<bool> textureSome(
+    String stem, {
+    bool srgb = false,
+    required double budgetMs,
+  });
+
   /// Returns the vertex and index buffers of the mesh [stem].
   RenderMesh mesh(String stem);
 

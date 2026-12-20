@@ -197,8 +197,8 @@ extension RunnerWarm on FrameRunner {
   /// first frame (Pulled.sceneAhead). The pulled passes of the first frame
   /// of a scene read its cooked scene and every pool and texture array that
   /// its draws use. Returns true when it is all read. A call while one runs
-  /// does nothing.
-  Future<bool> cookedAhead(String scene) async {
+  /// does nothing. A texture array is uploaded in steps of about [budgetMs].
+  Future<bool> cookedAhead(String scene, {double budgetMs = 2}) async {
     final p = pulled;
     final w = _warm;
     if (p == null) return true;
@@ -209,7 +209,7 @@ extension RunnerWarm on FrameRunner {
     if (w.cookedBusy) return false;
     w.cookedBusy = true;
     try {
-      final done = await p.sceneAhead(name);
+      final done = await p.sceneAhead(name, budgetMs: budgetMs);
       if (done) w._cooked.add(name);
       return done;
     } finally {

@@ -111,6 +111,17 @@ class PbrAssets implements RenderAssets {
     return t;
   }
 
+  /// Loads the texture whole in one step.
+  @override
+  Future<bool> textureSome(
+    String stem, {
+    bool srgb = false,
+    required double budgetMs,
+  }) async {
+    texture(stem, srgb: srgb);
+    return true;
+  }
+
   @override
   RenderMesh mesh(String stem) => _meshes[stem] ??= _makeMesh(stem);
 

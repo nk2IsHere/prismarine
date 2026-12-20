@@ -107,10 +107,11 @@ class Pulled {
   /// Runs the next step of reading the cooked scene [name], the stem of a
   /// scene file, ahead of its first frame. The first step reads its JSON on
   /// the I/O thread. Each next step reads a pool on the I/O thread and
-  /// copies it to the GPU, then each step reads a texture array, as sRGB
-  /// when it is stored so. Returns true when it is all read or has no cooked
-  /// data.
-  Future<bool> sceneAhead(String name) async {
+  /// copies it to the GPU, then the next steps load each texture array, as
+  /// sRGB when it is stored so, in pieces of about [budgetMs]
+  /// ([RenderAssets.textureSome]). Returns true when it is all read or has
+  /// no cooked data.
+  Future<bool> sceneAhead(String name, {double budgetMs = 2}) async {
     if (!_cooked.$2.containsValue(name)) return true;
     final s = _scenes[name];
     if (s == null) {
@@ -126,7 +127,13 @@ class Pulled {
       await s.poolAhead(step);
     } else {
       final a = arrays[step - pools];
-      s.textures.texture(a.file, srgb: _srgbFormats.contains(a.vkFormat));
+      final done = await s.textures.textureSome(
+        a.file,
+        srgb: _srgbFormats.contains(a.vkFormat),
+        budgetMs: budgetMs,
+      );
+      // The same array again at the next step, unless a release reset it.
+      if (!done && _aheadAt[name] == step + 1) _aheadAt[name] = step;
     }
     return false;
   }
