@@ -53,10 +53,28 @@ the turns of its event loop, and a Dart object goes to another isolate only as a
 
 The workers' garbage collects with the caller's heap, and a collection stops every isolate of the group, the caller's
 step included. `beginStep` and `endStep` mark a step of the caller, such as a game's tick. While it runs, a worker
-starts a job only while fewer than `stepWorkers` jobs run. It waits for that on a condition variable of the OS, which
-`endStep` and the end of each job signal. A pool without the marks, or with `stepWorkers` equal to `workers`, starts
-its jobs at any time. The flag, the count of running jobs and the limit are words beside the mutex. The marks take two
-locks of the mutex and allocate nothing.
+starts a job only while fewer than `stepWorkers` jobs run. It waits for that on a semaphore of the OS, which `endStep`
+and the end of each job post. A pool without the marks, or with `stepWorkers` equal to `workers`, starts its jobs at
+any time. The flag, the count of running jobs and the limit are words beside the mutex. The marks take two locks of
+the mutex and allocate nothing.
+
+### Time limits
+
+No lock or wait of the pool blocks for longer than its limit. A wait that reaches its limit sends one line to
+`onWarning`, which writes to stderr by default. The pool goes on.
+
+| Wait | Limit | At the limit |
+|---|---|---|
+| A lock of the pool's mutex | `lockLimit`, 5 s without any thread taking it | The mutex is reset and taken |
+| A worker's wait for a step's end | `stepLimit`, 3 s from `beginStep` | The step's mark is closed |
+| One wait on the semaphore | 5 ms | The worker checks the step again |
+
+Every isolate takes the mutex with tries, and a thread holds it for a few words only. A thread that stopped for a
+collection holds it longer. A mutex that a dead isolate's thread holds is not taken again. The limit counts only
+the time in which no other thread took the mutex. A worker's wait on the semaphore holds no mutex. A step whose caller
+threw between the marks, such as a tick with an error, stays open until its limit. The queue isolate ends the running
+job of a worker that died, which gives its place in a step back. The job's future fails with a `RemoteError`. A
+queue isolate that ends on its own fails every job of the pool and refuses later ones.
 
 ### Threads and memory
 
@@ -91,7 +109,8 @@ through a tick of 100 ms made its own parses about twice as slow.
 `OsSync` locks and waits on mutexes and condition variables of the OS at addresses of native memory: `pthread` on macOS
 and Linux, `SRWLOCK` and `CONDITION_VARIABLE` on Windows. Every isolate of the process uses one at the same address.
 A lock and a wait leave the isolate in native code, where a collection does not wait for them. The job pool's job
-states and the worker pools of `prismarine_ecs` use them.
+states and the worker pools of `prismarine_ecs` use them. `OsWake` is a semaphore of the OS at an address: a POSIX
+semaphore on Linux, a dispatch semaphore on macOS and a semaphore handle on Windows. Its wait holds no mutex.
 
 ## Thread roles
 
