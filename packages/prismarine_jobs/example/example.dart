@@ -8,7 +8,7 @@ Future<void> main() async {
   final data = List<int>.generate(1 << 20, (i) => i & 0xff);
 
   // The pool starts queued jobs by priority. A token cancels a job that has
-  // not started yet.
+  // not started yet, and its future fails at once.
   final music = pool.run(() => checksum(data), label: 'music');
   final token = JobToken();
   final old = pool.run(() => checksum(data), label: 'old', token: token);
@@ -18,12 +18,12 @@ Future<void> main() async {
     label: 'level',
   );
   token.cancel();
-  print('music ${await music}, level ${await level}');
   try {
     await old;
   } on JobCancelled catch (e) {
     print('cancelled ${e.label}');
   }
+  print('music ${await music}, level ${await level}');
 
   // A read far ahead of its use pays off only with memory to spare.
   final room = MemoryRoom();

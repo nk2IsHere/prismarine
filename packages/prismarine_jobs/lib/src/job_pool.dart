@@ -1,11 +1,15 @@
-// The job system is a bounded pool of one-shot worker isolates. Each job runs
-// in its own Isolate.run. Its result returns through Isolate.exit and reaches
-// the caller without a copy. Queued jobs start by priority, then in order.
+// The job system: worker isolates that live as long as their pool, fed by a
+// queue isolate. The caller's isolate only sends jobs and takes results, and
+// workers start and finish jobs while it runs. docs/areas/jobs.md has the
+// design.
 import 'dart:async';
 import 'dart:collection';
+import 'dart:developer' show Timeline;
 import 'dart:isolate';
 
-import 'thread_qos.dart';
+import 'job_messages.dart';
+import 'job_queue.dart';
+import 'job_states.dart';
 
 /// The urgency of a job. A frame needs its job now, a preload soon and a
 /// background warm-up eventually.
@@ -21,11 +25,19 @@ class JobCancelled implements Exception {
   String toString() => 'JobCancelled($label)';
 }
 
-/// Cancels a job that has not started yet.
+/// Cancels the jobs that it was given while they wait in the queue. A job
+/// that runs finishes.
 class JobToken {
   bool _cancelled = false;
+  final _jobs = <_Job<Object?>>{};
   bool get cancelled => _cancelled;
-  void cancel() => _cancelled = true;
+
+  void cancel() {
+    _cancelled = true;
+    for (final j in [..._jobs]) {
+      j.pool._drop(j);
+    }
+  }
 }
 
 /// The time of one finished job in the queue and on its worker.
@@ -43,57 +55,27 @@ class JobStats {
   final bool ok;
 }
 
-abstract class _Queued {
-  _Queued(this.priority, this.label, this.token, this.seq);
+final class _Job<T> {
+  _Job(this.pool, this.fn, this.priority, this.label, this.token, this.slot);
+  final JobPool pool;
+  final FutureOr<T> Function() fn;
   final JobPriority priority;
   final String label;
   final JobToken? token;
-  final int seq;
-  final wait = Stopwatch()..start();
-
-  Future<void> start(void Function(JobStats) stats);
-  void fail(Object error);
-}
-
-class _Job<T> extends _Queued {
-  _Job(this.fn, super.priority, super.label, super.token, super.seq);
-  final FutureOr<T> Function() fn;
+  final int slot;
   final completer = Completer<T>();
+  final added = Timeline.now;
 
-  @override
-  Future<void> start(void Function(JobStats) stats) async {
-    wait.stop();
-    final sw = Stopwatch()..start();
-    var ok = true;
-    try {
-      completer.complete(
-        await Isolate.run(
-          priority == JobPriority.frame ? fn : _background(fn),
-          debugName: label,
-        ),
-      );
-    } catch (e, st) {
-      ok = false;
-      completer.completeError(e, st);
-    }
-    stats(
-      JobStats(
-        label,
-        priority,
-        wait.elapsedMicroseconds / 1000,
-        sw.elapsedMicroseconds / 1000,
-        ok: ok,
-      ),
-    );
-  }
-
-  @override
-  void fail(Object error) => completer.completeError(error);
+  void complete(Object? r) => completer.complete(r as T);
 }
 
 class JobPool {
-  JobPool({this.workers = 6, int? backgroundWorkers, this.onStats})
-    : backgroundWorkers = backgroundWorkers ?? workers;
+  JobPool({
+    this.workers = 6,
+    int? backgroundWorkers,
+    this.onStats,
+    this.idleExit = const Duration(seconds: 30),
+  }) : backgroundWorkers = backgroundWorkers ?? workers;
 
   /// The number of jobs that run at once, 6 by default.
   final int workers;
@@ -104,52 +86,117 @@ class JobPool {
   final int backgroundWorkers;
   final void Function(JobStats)? onStats;
 
-  final _queue = SplayTreeSet<_Queued>((a, b) {
-    final p = a.priority.index.compareTo(b.priority.index);
-    return p != 0 ? p : a.seq.compareTo(b.seq);
-  });
-  int _seq = 0, _running = 0, _runningBackground = 0;
+  /// The time without a job after which a worker ends, with the statics
+  /// that its jobs filled.
+  final Duration idleExit;
+
+  JobStates? _states;
+  RawReceivePort? _port;
+  SendPort? _queue;
+  List<List<Object?>>? _early;
+  final _bySlot = <int, _Job<Object?>>{};
+  final _byFuture = HashMap<Future<Object?>, _Job<Object?>>.identity();
+  int _seq = 0;
   Completer<void>? _idle;
+  bool _closed = false;
 
-  int get queued => _queue.length;
-  int get running => _running;
-  int get runningBackground => _runningBackground;
+  /// The jobs that wait for a worker.
+  int get queued => _count(jobQueued, null);
 
+  /// The jobs that run on a worker.
+  int get running => _count(jobRunning, null);
+
+  /// The background jobs that run on a worker.
+  int get runningBackground => _count(jobRunning, JobPriority.background);
+
+  int _count(int state, JobPriority? priority) {
+    final s = _states;
+    if (s == null) return 0;
+    var n = 0;
+    for (final j in _bySlot.values) {
+      if (s.state(j.slot) == state &&
+          (priority == null || j.priority == priority)) {
+        n++;
+      }
+    }
+    return n;
+  }
+
+  // alloc: a job's message and its future, once per job
   /// Runs [job] on a worker isolate. [job] and the values that it captures must
   /// be sendable, such as strings, numbers and lists. Open files and ports are
-  /// not sendable.
+  /// not sendable. The result is copied to this isolate on the worker.
   Future<T> run<T>(
     FutureOr<T> Function() job, {
     JobPriority priority = JobPriority.background,
     String label = '',
     JobToken? token,
   }) {
-    if (_closed) return Future.error(JobCancelled(label));
-    final j = _Job<T>(job, priority, label, token, _seq++);
-    _queue.add(j);
-    _pump();
+    if (_closed || (token?.cancelled ?? false)) {
+      return Future.error(JobCancelled(label));
+    }
+    final s = _states ??= _open();
+    final slot = s.take();
+    final j = _Job<T>(this, job, priority, label, token, slot);
+    _bySlot[slot] = j;
+    _byFuture[j.completer.future] = j;
+    token?._jobs.add(j);
+    _send([
+      mJob,
+      slot,
+      s.generation(slot),
+      s.address(slot),
+      priority.index,
+      _seq++,
+      job,
+    ]);
+    _port!.keepIsolateAlive = true;
     return j.completer.future;
   }
 
-  bool _closed = false;
+  /// Runs the function of [job], a future that [run] returned, on this
+  /// isolate when the job still waits for a worker, and completes [job] with
+  /// its result. Returns the result in a record, or null when a worker runs or
+  /// ran the job. An error of the function completes [job] and is thrown. A
+  /// function that returns a future completes [job] with it and returns null.
+  ({T value})? runHere<T>(Future<T> job) {
+    final j = _byFuture[job];
+    if (j == null || !_states!.drop(j.slot)) return null;
+    _forget(j);
+    final T v;
+    try {
+      final r = (j as _Job<T>).fn();
+      if (r is Future<T>) {
+        j.completer.complete(r);
+        return null;
+      }
+      v = r;
+    } on Object catch (e, st) {
+      j.completer.completeError(e, st);
+      rethrow;
+    }
+    j.completer.complete(v);
+    return (value: v);
+  }
 
   /// True after [close] was called.
   bool get closed => _closed;
 
-  /// Cancels the queue and refuses every later job. Running jobs finish.
+  /// Cancels the queue and refuses every later job. Running jobs finish. The
+  /// workers end after them.
   void close() {
+    if (_closed) return;
     _closed = true;
-    _holdTimer?.cancel();
     cancelAll();
+    if (_states != null) _send(const [mClose]);
   }
 
   /// Fails every queued job with [JobCancelled]. Running jobs finish.
   void cancelAll() {
-    final q = [..._queue];
-    _queue.clear();
-    for (final j in q) {
-      j.fail(JobCancelled(j.label));
+    for (final j in [..._bySlot.values]) {
+      _drop(j);
     }
+    if (_states != null) _send(const [mClear]);
     _checkIdle();
   }
 
@@ -157,11 +204,9 @@ class JobPool {
   /// loop. The callbacks of a finished job may queue more jobs.
   Future<void> idle() async {
     do {
-      if (_queue.isNotEmpty || _running > 0) {
-        await (_idle ??= Completer<void>()).future;
-      }
+      if (_bySlot.isNotEmpty) await (_idle ??= Completer<void>()).future;
       await Future<void>.delayed(Duration.zero);
-    } while (_queue.isNotEmpty || _running > 0);
+    } while (_bySlot.isNotEmpty);
   }
 
   // alloc-cold: once per scene switch
@@ -169,64 +214,98 @@ class JobPool {
   /// after it. Use it for the first frames of a new scene, which the garbage
   /// of background jobs would stop.
   void holdBackground(Duration d) {
-    final until = DateTime.now().add(d);
-    if (_heldUntil case final h? when h.isAfter(until)) return;
-    _heldUntil = until;
-    _holdTimer?.cancel();
-    _holdTimer = Timer(d, () {
-      _heldUntil = null;
-      _holdTimer = null;
-      _pump();
-    });
+    if (_closed) return;
+    _states ??= _open();
+    _send([mHold, d.inMicroseconds]);
   }
 
-  DateTime? _heldUntil;
-  Timer? _holdTimer;
+  // alloc-cold: once per pool
+  JobStates _open() {
+    final s = JobStates();
+    final port = _port = RawReceivePort(_onMessage, 'prismarine_jobs pool')
+      ..keepIsolateAlive = false;
+    _early = [];
+    Isolate.spawn<QueueArgs>(queueMain, (
+      port.sendPort,
+      workers,
+      backgroundWorkers,
+      idleExit.inMicroseconds,
+      s.lock,
+      Isolate.current,
+    ), debugName: 'prismarine_jobs queue');
+    return s;
+  }
 
-  void _pump() {
-    while (_running < workers && _queue.isNotEmpty) {
-      final j = _queue.first;
-      final bg = j.priority == JobPriority.background;
-      // Background jobs queue last. Every job left in the queue waits too while
-      // they are at their limit or held.
-      if (bg &&
-          (_runningBackground >= backgroundWorkers || _heldUntil != null)) {
-        break;
-      }
-      _queue.remove(j);
-      if (j.token?.cancelled ?? false) {
-        j.fail(JobCancelled(j.label));
-        continue;
-      }
-      _running++;
-      if (bg) _runningBackground++;
-      j.start(onStats ?? (_) {}).whenComplete(() {
-        _running--;
-        if (bg) _runningBackground--;
-        _pump();
-        _checkIdle();
-      });
+  void _send(List<Object?> m) {
+    final q = _queue;
+    if (q != null) {
+      q.send(m);
+    } else {
+      _early!.add(m);
     }
+  }
+
+  void _onMessage(Object? m) {
+    final l = m as List<Object?>;
+    switch (l[0]) {
+      case oDone:
+        final j = _bySlot[l[1] as int];
+        if (j == null || _states!.generation(j.slot) != l[2]) return;
+        _forget(j);
+        final st = l[4] as StackTrace?;
+        if (st == null) {
+          j.complete(l[3]);
+        } else {
+          j.completer.completeError(l[3]!, st);
+        }
+        onStats?.call(
+          JobStats(
+            j.label,
+            j.priority,
+            ((l[5] as int) - j.added) / 1000,
+            (l[6] as int) / 1000,
+            ok: st == null,
+          ),
+        );
+      case oLost:
+        final j = _bySlot[l[1] as int];
+        if (j == null || _states!.generation(j.slot) != l[2]) return;
+        _forget(j);
+        j.completer.completeError(
+          RemoteError('The worker of ${j.label} ended.', ''),
+          StackTrace.empty,
+        );
+      case oQueue:
+        final q = _queue = l[1] as SendPort;
+        for (final e in _early!) {
+          q.send(e);
+        }
+        _early = null;
+      case oExited:
+        _port!.close();
+        _states!.dispose();
+    }
+  }
+
+  void _drop(_Job<Object?> j) {
+    if (!identical(_bySlot[j.slot], j) || !_states!.drop(j.slot)) return;
+    _forget(j);
+    j.completer.completeError(JobCancelled(j.label));
+  }
+
+  void _forget(_Job<Object?> j) {
+    _bySlot.remove(j.slot);
+    _byFuture.remove(j.completer.future);
+    j.token?._jobs.remove(j);
+    _states!.free(j.slot);
     _checkIdle();
   }
 
   void _checkIdle() {
-    if (_queue.isEmpty && _running == 0) {
-      final c = _idle;
-      _idle = null;
-      c?.complete();
-    }
+    if (_bySlot.isNotEmpty) return;
+    _port?.keepIsolateAlive = false;
+    final c = _idle;
+    _idle = null;
+    c?.complete();
   }
 }
-
-/// Returns [fn] wrapped to run in the background role of thread_roles.dart.
-/// The role of the thread is restored after the synchronous part of [fn],
-/// since the threads of the pool serve other isolates next.
-FutureOr<T> Function() _background<T>(FutureOr<T> Function() fn) => () {
-  final prev = lowerThreadQos();
-  try {
-    return fn();
-  } finally {
-    restoreThreadQos(prev);
-  }
-};

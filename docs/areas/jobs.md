@@ -4,9 +4,58 @@ The package runs work off the frame and sets the priority of threads on macOS, W
 
 ## Job pool
 
-`JobPool` is a bounded pool of one-shot worker isolates. Each job runs in its own `Isolate.run`. Its result returns
-through `Isolate.exit` without a copy. Queued jobs start by priority, then in order. A job takes a cancellation token,
-and the pool keeps counts of started, finished and failed jobs.
+`JobPool` runs jobs on worker isolates that live as long as the pool. `run` takes a function that the worker calls and
+returns its result as a future. A job has a priority (`frame`, `preload` or `background`), a label for its stats and an
+optional `JobToken` that cancels it while it waits. Queued jobs start by priority, then in order. At most
+`backgroundWorkers` background jobs run at once, and `holdBackground` starts none for a while, such as for the first
+frames of a new scene. `onStats` gets each finished job's wait in the queue and its run on the worker.
+
+The pool works without the caller's event loop. A game's sim adds jobs in its step and finishes a step of 30 ms while
+the workers run and start the next jobs. Only the results reach the caller on its event loop, as completed futures.
+
+### The queue isolate
+
+`run` sends the job to the pool's queue isolate with `SendPort.send`, which returns at once and needs no turn of the
+caller's event loop. The queue isolate keeps the jobs by priority and order. It gives each worker one job to run and,
+for a job that is not background, one more to wait in the worker's inbox. A worker that finishes a job starts the one
+in its inbox at once and tells the queue isolate, which sends the next. A frame job goes to the worker with the fewest
+jobs at once. A worker runs its inbox by priority and order. A job of a lower priority therefore delays a frame or
+preload job by one job at most.
+
+The queue isolate starts a worker when a job waits and fewer than `workers` run. It ends a worker that had no job for
+`idleExit`, 30 s by default. The statics that jobs fill on a worker, such as a slice's file lists or open archives,
+then go with it. `close` cancels the queued jobs and refuses later ones. Running jobs finish and deliver their
+results. The queue isolate then ends its workers and itself. It also ends them when the caller's isolate ends.
+
+### Results
+
+A worker sends a job's result to the caller's port. The copy of the result is made on the worker's thread, and the
+caller receives it without a copy. A result of typed data can be sent as `TransferableTypedData`, which is not copied
+at all. An error that a port cannot send reaches the caller as a `RemoteError` with its text and stack.
+
+### Job states and taking a job
+
+Each job has a word in native memory with its state, queued, running or dropped, and a generation. A slot of a
+finished job is used again with the next generation. A mutex of the OS guards the changes. A worker sets a job from
+queued to running before it calls it and skips a job that is no longer queued. A token's `cancel`, `cancelAll` and
+`close` set queued jobs to dropped and fail their futures at once.
+
+A step that needs the result of a job that waits takes it with `JobPool.runHere`. The job is then dropped on the
+workers, and its function runs in the step. Its future completes with the same result. A step never waits for a job
+that runs. It does the work itself, as it would without a pool, or waits between steps on the job's future, as a
+game's adds of a scene do.
+
+### Threads and memory
+
+A job of the `preload` or `background` priority runs in the background role of the thread roles below. The worker
+gives its thread back the previous role after the synchronous part of the job, since the threads of the VM serve other
+isolates next. The queue isolate does no work of its own and keeps the thread role that the VM gives it.
+
+The workers of a pool are isolates of the caller's isolate group. They share its heap, and their garbage collects with
+it. A worker keeps the statics that jobs fill between its jobs, for at most `idleExit` after its last job and at most
+as long as the pool. A game makes one pool per session, which bounds them to the session's data.
+
+The state words take 4 KB for each 1,024 jobs in the queue at once, which the pool frees when it ends.
 
 ## Thread roles
 

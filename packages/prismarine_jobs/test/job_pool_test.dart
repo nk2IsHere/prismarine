@@ -1,14 +1,38 @@
 import 'dart:async';
+import 'dart:developer' show Timeline;
 import 'dart:isolate';
 
 import 'package:prismarine_jobs/prismarine_jobs.dart';
 import 'package:test/test.dart';
 
 int _square(int x) => x * x;
+// A closure made in a test that awaits holds the test's context, the pool
+// with its ports included, which a port cannot send.
+int Function() _value(int i) =>
+    () => i;
 List<int> _big(int n) => List<int>.generate(n, (i) => i);
 Future<int> _sleep(int ms) async {
   await Future<void>.delayed(Duration(milliseconds: ms));
   return 0;
+}
+
+// Busy for [ms] on the calling thread and returns the time at the end.
+int _spin(int ms) {
+  final sw = Stopwatch()..start();
+  while (sw.elapsedMilliseconds < ms) {}
+  return Timeline.now;
+}
+
+// A static of the worker isolate that runs the job.
+var _calls = 0;
+int _count() => ++_calls;
+
+// A job starts once a worker takes it, after the run that queued it.
+Future<void> _until(bool Function() done) async {
+  for (var i = 0; i < 500 && !done(); i++) {
+    await Future<void>.delayed(const Duration(milliseconds: 2));
+  }
+  expect(done(), isTrue);
 }
 
 void main() {
@@ -68,7 +92,8 @@ void main() {
       'when the pool drains', () async {
     final pool = JobPool(workers: 1);
     final block = pool.run(() => _sleep(30));
-    final q = [for (var i = 0; i < 3; i++) pool.run(() => i)];
+    await _until(() => pool.running == 1);
+    final q = [for (var i = 0; i < 3; i++) pool.run(_value(i))];
     pool.cancelAll();
     for (final f in q) {
       await expectLater(f, throwsA(isA<JobCancelled>()));
@@ -118,12 +143,112 @@ void main() {
     () async {
       final pool = JobPool(workers: 1);
       final block = pool.run(() => _sleep(20));
-      final queued = pool.run(() => 1);
+      await _until(() => pool.running == 1);
+      final queued = pool.run(_value(1));
       pool.close();
       await expectLater(queued, throwsA(isA<JobCancelled>()));
-      await expectLater(pool.run(() => 2), throwsA(isA<JobCancelled>()));
+      await expectLater(pool.run(_value(2)), throwsA(isA<JobCancelled>()));
       expect(pool.closed, isTrue);
       await block;
     },
   );
+
+  test('workers start and finish jobs while the caller is busy', () async {
+    final pool = JobPool(workers: 2);
+    await pool.run(() => 0);
+    final jobs = [for (var i = 0; i < 8; i++) pool.run(() => _spin(5))];
+    final end = _spin(60);
+    final ends = await Future.wait(jobs);
+    expect(
+      ends.every((t) => t < end),
+      isTrue,
+      reason: 'all 8 ended in the busy step',
+    );
+    pool.close();
+  });
+
+  test(
+    'a worker keeps its statics between jobs and ends after idleExit',
+    () async {
+      final pool = JobPool(
+        workers: 1,
+        idleExit: const Duration(milliseconds: 50),
+      );
+      expect(await pool.run(_count), 1);
+      expect(await pool.run(_count), 2);
+      await Future<void>.delayed(const Duration(milliseconds: 200));
+      expect(await pool.run(_count), 1, reason: 'a new worker');
+      pool.close();
+    },
+  );
+
+  test('runHere runs a queued job on the caller and completes it', () async {
+    final pool = JobPool(workers: 1);
+    final block = pool.run(() => _sleep(30));
+    await _until(() => pool.running == 1);
+    final queued = pool.run(_value(7));
+    expect(pool.runHere(queued)?.value, 7);
+    expect(await queued, 7);
+    expect(pool.runHere(block), isNull, reason: 'a running job stays');
+    await block;
+    expect(await pool.run(_value(8)), 8);
+    pool.close();
+  });
+
+  test('a token cancels its queued jobs; its running job finishes', () async {
+    final pool = JobPool(workers: 1);
+    final token = JobToken();
+    final block = pool.run(() => _sleep(30), token: token);
+    await _until(() => pool.running == 1);
+    final q = [for (var i = 0; i < 3; i++) pool.run(_value(i), token: token)];
+    token.cancel();
+    for (final f in q) {
+      await expectLater(f, throwsA(isA<JobCancelled>()));
+    }
+    expect(await block, 0);
+    await expectLater(
+      pool.run(_value(1), token: token),
+      throwsA(isA<JobCancelled>()),
+    );
+    pool.close();
+  });
+
+  test('a worker that ends during a job fails it; the pool goes on', () async {
+    final pool = JobPool(workers: 1);
+    await expectLater(
+      pool.run<int>(() => Isolate.exit()),
+      throwsA(isA<RemoteError>()),
+    );
+    expect(await pool.run(_value(3)), 3);
+    pool.close();
+  });
+
+  test(
+    'a queued frame job starts before a preload job in a worker inbox',
+    () async {
+      final pool = JobPool(workers: 1);
+      final order = <String>[];
+      final block = pool.run(() => _sleep(30), priority: JobPriority.preload);
+      await _until(() => pool.running == 1);
+      final a = pool
+          .run(_value(1), priority: JobPriority.preload)
+          .then((_) => order.add('preload'));
+      final b = pool
+          .run(_value(2), priority: JobPriority.frame)
+          .then((_) => order.add('frame'));
+      await Future.wait([block, a, b]);
+      expect(order, ['frame', 'preload']);
+      pool.close();
+    },
+  );
+
+  test('holdBackground starts no background job until it ends', () async {
+    final pool = JobPool(workers: 2);
+    await pool.run(() => 0, priority: JobPriority.preload);
+    pool.holdBackground(const Duration(milliseconds: 60));
+    final sw = Stopwatch()..start();
+    await pool.run(() => 0);
+    expect(sw.elapsedMilliseconds, greaterThanOrEqualTo(50));
+    pool.close();
+  });
 }

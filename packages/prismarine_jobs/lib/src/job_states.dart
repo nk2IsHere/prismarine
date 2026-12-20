@@ -1,0 +1,113 @@
+// The state word of each job of a pool in native memory, which the pool's
+// isolate and its workers change under one mutex of the OS. A word holds the
+// job's generation above its state. A worker compares both, which makes a
+// message of a job whose slot was taken again a job to skip.
+import 'dart:ffi';
+import 'dart:typed_data';
+
+import 'package:ffi/ffi.dart';
+
+import 'sync.dart';
+
+/// A job that waits in the queue or in a worker's inbox.
+const jobQueued = 0;
+
+/// A job that a worker runs.
+const jobRunning = 1;
+
+/// A job that a token, a cancel or [JobStates.drop] took off the queue.
+const jobDropped = 2;
+
+const _chunk = 1024;
+const _genMask = 0x1fffffff;
+
+/// The state words of the jobs of one pool. The pool's isolate takes and
+/// frees slots. A worker only moves a job from queued to running with
+/// [startAt].
+final class JobStates {
+  // alloc-cold: once per pool
+  JobStates() : _sync = OsSync.os {
+    _control = calloc<Uint8>(2 * syncBytes + syncScratchBytes);
+    _sync.init(lock, lock + syncBytes, lock + 2 * syncBytes);
+  }
+
+  final OsSync _sync;
+  late final Pointer<Uint8> _control;
+  final _chunks = <Pointer<Int32>>[];
+  final _views = <Int32List>[];
+  final _free = <int>[];
+  int _top = 0;
+  bool _freed = false;
+
+  /// The address of the mutex that guards every word.
+  int get lock => _control.address;
+
+  // alloc-cold: a slot for a job, with a new chunk of words each 1,024 jobs
+  // that wait at once
+  /// Takes a free slot, gives it the next generation in the queued state and
+  /// returns the slot.
+  int take() {
+    final slot = _free.isNotEmpty ? _free.removeLast() : _top++;
+    if (slot >> 10 == _chunks.length) {
+      final p = calloc<Int32>(_chunk);
+      _chunks.add(p);
+      _views.add(p.asTypedList(_chunk));
+    }
+    final v = _views[slot >> 10];
+    _sync.lock(lock);
+    v[slot & (_chunk - 1)] =
+        ((((v[slot & (_chunk - 1)] >> 2) + 1) & _genMask) << 2) | jobQueued;
+    _sync.unlock(lock);
+    return slot;
+  }
+
+  /// The generation of [slot] since its last [take].
+  int generation(int slot) => _views[slot >> 10][slot & (_chunk - 1)] >> 2;
+
+  /// The state of [slot], one of [jobQueued], [jobRunning] and [jobDropped].
+  int state(int slot) => _views[slot >> 10][slot & (_chunk - 1)] & 3;
+
+  /// The address of [slot]'s word, which a worker gives [startAt].
+  int address(int slot) =>
+      _chunks[slot >> 10].address + 4 * (slot & (_chunk - 1));
+
+  /// Moves [slot] from queued to dropped. Returns false when a worker runs
+  /// or ran the job.
+  bool drop(int slot) {
+    final v = _views[slot >> 10];
+    final i = slot & (_chunk - 1);
+    _sync.lock(lock);
+    final w = v[i];
+    final ok = w & 3 == jobQueued;
+    if (ok) v[i] = (w & ~3) | jobDropped;
+    _sync.unlock(lock);
+    return ok;
+  }
+
+  /// Gives [slot] back for a later [take]. A job's slot is freed once its
+  /// result arrived or it was dropped.
+  void free(int slot) => _free.add(slot);
+
+  /// Frees the native memory. No worker may use the words after it.
+  void dispose() {
+    if (_freed) return;
+    _freed = true;
+    _sync.destroy(lock, lock + syncBytes);
+    for (final p in _chunks) {
+      calloc.free(p);
+    }
+    calloc.free(_control);
+  }
+
+  /// Moves the job of generation [gen] at [address] from queued to running
+  /// under the mutex at [lock]. Returns false for a job that was dropped or
+  /// whose slot holds a later job. A worker calls it before it runs a job.
+  static bool startAt(OsSync sync, int lock, int address, int gen) {
+    final p = Pointer<Int32>.fromAddress(address);
+    sync.lock(lock);
+    final ok = p.value == gen << 2 | jobQueued;
+    if (ok) p.value = gen << 2 | jobRunning;
+    sync.unlock(lock);
+    return ok;
+  }
+}
