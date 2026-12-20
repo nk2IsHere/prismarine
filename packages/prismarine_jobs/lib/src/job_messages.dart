@@ -36,6 +36,10 @@ const oQueue = 22;
 /// The queue isolate and every worker ended.
 const oExited = 23;
 
+/// A wait of a worker or of the queue isolate that ran past its limit: the
+/// line that says so.
+const oWarn = 24;
+
 /// The key of the job of [slot] and generation [gen].
 int jobKey(int slot, int gen) => slot << 30 | gen;
 

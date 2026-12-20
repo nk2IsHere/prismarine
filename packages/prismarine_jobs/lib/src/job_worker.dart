@@ -4,18 +4,14 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:developer' show Timeline;
-import 'dart:ffi';
 import 'dart:isolate';
-
-import 'package:ffi/ffi.dart';
 
 import 'job_messages.dart';
 import 'job_states.dart';
-import 'sync.dart';
 import 'thread_qos.dart';
 
 /// The arguments of [workerMain]: the queue isolate's port, the worker's
-/// index, the address of the pool's mutex and the caller's port.
+/// index, the address of the pool's control block and the caller's port.
 typedef WorkerArgs = (SendPort queue, int index, int lock, SendPort owner);
 
 /// Runs a worker. A top-level function for `Isolate.spawn`.
@@ -32,10 +28,7 @@ final class _Worker {
   final int _index;
   final int _lock;
   final SendPort _owner;
-  final _sync = OsSync.os;
-  // The worker's scratch for its waits, freed with the isolate's end.
-  final _scratch = calloc<Uint8>(syncScratchBytes);
-  late final _time = OsSync.timeAt(_scratch.address);
+  late final _block = JobBlock(_lock, (s) => _owner.send([oWarn, s]));
   final _port = RawReceivePort(null, 'prismarine_jobs worker');
   final _inbox = SplayTreeSet<List<Object?>>(compareJobs);
   bool _busy = false;
@@ -44,7 +37,7 @@ final class _Worker {
 
   void _close() {
     _port.close();
-    calloc.free(_scratch);
+    _block.close();
   }
 
   void _start() {
@@ -76,14 +69,7 @@ final class _Worker {
       final j = _inbox.first;
       _inbox.remove(j);
       final slot = j[jSlot] as int;
-      if (!JobStates.startAt(
-        _sync,
-        _lock,
-        j[jAddress] as int,
-        j[jGen] as int,
-        _scratch.address,
-        _time,
-      )) {
+      if (!_block.startJob(j[jAddress] as int, j[jGen] as int)) {
         _queue.send([qDone, _index, slot, j[jGen]]);
         continue;
       }
@@ -128,7 +114,7 @@ final class _Worker {
       _owner.send([oDone, slot, gen, remote, remote.stackTrace, start, run]);
     }
     if (lower) restoreThreadQos(prev);
-    JobStates.finishAt(_sync, _lock);
+    _block.finishJob(j[jAddress] as int, gen, 'a worker that ends a job');
     _busy = false;
     _queue.send([qDone, _index, slot, gen]);
     if (_exiting) {

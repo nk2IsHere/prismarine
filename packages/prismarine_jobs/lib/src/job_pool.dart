@@ -5,6 +5,7 @@
 import 'dart:async';
 import 'dart:collection';
 import 'dart:developer' show Timeline;
+import 'dart:io' show stderr;
 import 'dart:isolate';
 
 import 'job_messages.dart';
@@ -76,8 +77,12 @@ class JobPool {
     this.onStats,
     this.idleExit = const Duration(seconds: 30),
     int? stepWorkers,
+    this.stepLimit = const Duration(seconds: 3),
+    this.lockLimit = const Duration(seconds: 5),
+    void Function(String)? onWarning,
   }) : backgroundWorkers = backgroundWorkers ?? workers,
-       stepWorkers = stepWorkers ?? workers;
+       stepWorkers = stepWorkers ?? workers,
+       onWarning = onWarning ?? stderr.writeln;
 
   /// The number of jobs that run at once, 6 by default.
   final int workers;
@@ -97,8 +102,22 @@ class JobPool {
   /// the step at the group's collections. All [workers] by default.
   final int stepWorkers;
 
+  /// The time after which a step that [endStep] did not end counts as
+  /// ended, such as the step of a caller that threw between the marks.
+  final Duration stepLimit;
+
+  /// The time without any thread taking the pool's lock after which a wait
+  /// for it resets the lock. A thread holds it for microseconds. A thread
+  /// that holds it longer stopped for a collection or does not return.
+  final Duration lockLimit;
+
+  /// Gets one line for each wait of the pool that ran past its limit, and
+  /// for a queue isolate that ended on its own. Writes to stderr by default.
+  final void Function(String) onWarning;
+
   JobStates? _states;
   RawReceivePort? _port;
+  RawReceivePort? _queueExit;
   SendPort? _queue;
   List<List<Object?>>? _early;
   final _bySlot = <int, _Job<Object?>>{};
@@ -239,18 +258,29 @@ class JobPool {
 
   // alloc-cold: once per pool
   JobStates _open() {
-    final s = JobStates(stepWorkers: stepWorkers, workers: workers);
+    final s = JobStates(
+      stepWorkers: stepWorkers,
+      stepLimit: stepLimit,
+      lockLimit: lockLimit,
+      warn: onWarning,
+    );
     final port = _port = RawReceivePort(_onMessage, 'prismarine_jobs pool')
       ..keepIsolateAlive = false;
+    final exit = _queueExit = RawReceivePort(_queueEnded, 'prismarine_jobs');
     _early = [];
-    Isolate.spawn<QueueArgs>(queueMain, (
-      port.sendPort,
-      workers,
-      backgroundWorkers,
-      idleExit.inMicroseconds,
-      s.lock,
-      Isolate.current,
-    ), debugName: 'prismarine_jobs queue');
+    Isolate.spawn<QueueArgs>(
+      queueMain,
+      (
+        port.sendPort,
+        workers,
+        backgroundWorkers,
+        idleExit.inMicroseconds,
+        s.lock,
+        Isolate.current,
+      ),
+      onExit: exit.sendPort,
+      debugName: 'prismarine_jobs queue',
+    ).then<void>((_) {}, onError: (Object _) => _queueEnded(null));
     return s;
   }
 
@@ -302,11 +332,35 @@ class JobPool {
           q.send(e);
         }
         _early = null;
+      case oWarn:
+        onWarning(l[1] as String);
       case oExited:
+        _queueExit?.close();
+        _queueExit = null;
         _port!.close();
         _states!.dispose();
         _states = null;
     }
+  }
+
+  // alloc-cold: a queue isolate that ended without its exit message
+  // A queue isolate ends on its own only by a fault of its own, before the
+  // pool's close. The pool fails its jobs and refuses later ones. The state
+  // words stay, since workers may still use them.
+  void _queueEnded(Object? _) {
+    _queueExit?.close();
+    _queueExit = null;
+    if (_states == null || _closed) return;
+    onWarning(
+      'prismarine_jobs: the job queue isolate ended on its own. The pool '
+      'fails its ${_bySlot.length} jobs and refuses later ones.',
+    );
+    _closed = true;
+    for (final j in [..._bySlot.values]) {
+      _forget(j);
+      j.completer.completeError(JobCancelled(j.label));
+    }
+    _checkIdle();
   }
 
   void _drop(_Job<Object?> j) {

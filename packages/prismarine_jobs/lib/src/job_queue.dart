@@ -8,11 +8,13 @@ import 'dart:isolate';
 
 import 'job_messages.dart';
 import 'job_pool.dart' show JobPriority;
+import 'job_states.dart';
 import 'job_worker.dart';
 
 /// The arguments of [queueMain]: the caller's port, the worker count, the
 /// background worker count, the idle time before a worker ends in
-/// microseconds, the address of the pool's mutex and the caller's isolate.
+/// microseconds, the address of the pool's control block and the caller's
+/// isolate.
 typedef QueueArgs = (
   SendPort owner,
   int workers,
@@ -31,9 +33,9 @@ final class _Slot {
   SendPort? port;
   RawReceivePort? exitPort;
 
-  /// The jobs that the worker has, by [jobKey], and whether each is
-  /// background.
-  final jobs = <int, bool>{};
+  /// The jobs that the worker has, by [jobKey], with the address of each
+  /// one's state word and whether it is background.
+  final jobs = <int, ({int address, bool background})>{};
   int background = 0;
   Timer? idle;
   bool ending = false;
@@ -54,6 +56,7 @@ final class _Queue {
   final Duration _idleExit;
   final int _lock;
   final Isolate _caller;
+  late final _block = JobBlock(_lock, (s) => _owner.send([oWarn, s]));
   final _port = RawReceivePort(null, 'prismarine_jobs queue');
   final _jobs = SplayTreeSet<List<Object?>>(compareJobs);
   final _workers = <_Slot>[];
@@ -90,7 +93,7 @@ final class _Queue {
         final w = _find(l[1] as int);
         if (w == null) return;
         final had = w.jobs.remove(jobKey(l[2] as int, l[3] as int));
-        if (had ?? false) {
+        if (had?.background ?? false) {
           w.background--;
           _background--;
         }
@@ -145,7 +148,10 @@ final class _Queue {
       _jobs.remove(j);
       w.idle?.cancel();
       w.idle = null;
-      w.jobs[jobKey(j[jSlot] as int, j[jGen] as int)] = bg;
+      w.jobs[jobKey(j[jSlot] as int, j[jGen] as int)] = (
+        address: j[jAddress] as int,
+        background: bg,
+      );
       if (bg) {
         w.background++;
         _background++;
@@ -204,9 +210,12 @@ final class _Queue {
     _workers.remove(w);
     w.exitPort?.close();
     w.idle?.cancel();
-    // The jobs of a worker that ended on its own fail on the caller.
+    // The jobs of a worker that ended on its own fail on the caller. The
+    // one that it ran gives its place in a step back.
     for (final e in w.jobs.entries) {
-      _owner.send([oLost, e.key >> 30, e.key & 0x3fffffff]);
+      final gen = e.key & 0x3fffffff;
+      _block.finishJob(e.value.address, gen, 'the end of a lost job');
+      _owner.send([oLost, e.key >> 30, gen]);
     }
     _background -= w.background;
     if (_closing) {
@@ -231,5 +240,6 @@ final class _Queue {
     if (_workers.isNotEmpty) return;
     _owner.send(const [oExited]);
     _port.close();
+    _block.close();
   }
 }

@@ -1,9 +1,9 @@
 // Mutexes and condition variables of the OS at addresses of native memory,
-// which every isolate of the process uses at the same address. A lock and a
-// wait leave the isolate in native code. A thread that holds a mutex may
-// stop for a collection. The collector does not wait for a thread that
-// blocks in these calls. An unlock, a signal and the fence do not block and
-// are leaf calls.
+// which every isolate of the process uses at the same address. A lock, a
+// wait and a pause leave the isolate in native code. A thread that holds a
+// mutex may stop for a collection. The collector does not wait for a thread
+// that blocks in these calls. An unlock, a try, a signal and the fence do not
+// block and are leaf calls.
 import 'dart:ffi';
 import 'dart:io' show Platform;
 import 'dart:typed_data';
@@ -29,6 +29,10 @@ final class OsSync {
     this.fence,
     this._init,
     this._destroy,
+    this._try,
+    this._reset,
+    this._pause,
+    this.yieldThread,
   );
 
   /// The calls of this OS, looked up once per isolate.
@@ -45,16 +49,34 @@ final class OsSync {
   final int Function() fence;
   final void Function(int mutex, int cond, int scratch) _init;
   final void Function(int mutex, int cond) _destroy;
+  final _Call _try;
+  final void Function(int mutex) _reset;
+  final void Function(int micros) _pause;
+
+  /// Gives the rest of the thread's time slice to another thread.
+  final int Function() yieldThread;
 
   /// Makes the mutex at [mutex] and the condition variable at [cond], each
   /// of [syncBytes] in zeroed memory. [scratch] has [syncScratchBytes].
   void init(int mutex, int cond, int scratch) => _init(mutex, cond, scratch);
 
-  /// Ends the mutex and the condition variable that [init] made.
+  /// Ends the mutex and the condition variable that [init] made. A [cond]
+  /// of 0 ends the mutex alone.
   void destroy(int mutex, int cond) => _destroy(mutex, cond);
 
   void lock(int mutex) => _lock(mutex);
   void unlock(int mutex) => _unlock(mutex);
+
+  /// Takes [mutex] when no thread holds it. Returns false at once otherwise.
+  bool tryLock(int mutex) => _try(mutex) == 0;
+
+  /// Makes a mutex at [mutex] in zeroed memory, or makes a mutex unlocked
+  /// again, whichever thread held it. Only for a mutex that is taken with
+  /// [tryLock] alone and that no thread waits on with [wait].
+  void reset(int mutex) => _reset(mutex);
+
+  /// Sleeps for about [micros], at least for one tick of the OS's timer.
+  void pause(int micros) => _pause(micros);
 
   /// Wakes one thread that waits on [cond].
   void signal(int cond) => _signal(cond);
@@ -109,6 +131,7 @@ OsSync _posix() {
     'pthread_self',
     isLeaf: true,
   );
+  final usleep = lib.lookupFunction<Int32 Function(Uint32), _Call>('usleep');
   final _Call3 wait;
   void Function(int, int) condAttr;
   if (Platform.isMacOS) {
@@ -150,8 +173,15 @@ OsSync _posix() {
     },
     (mutex, cond) {
       mutexDestroy(mutex);
-      condDestroy(cond);
+      if (cond != 0) condDestroy(cond);
     },
+    leaf('pthread_mutex_trylock'),
+    (mutex) => mutexInit(mutex, 0),
+    usleep,
+    lib.lookupFunction<Int32 Function(), int Function()>(
+      'sched_yield',
+      isLeaf: true,
+    ),
   );
 }
 
@@ -175,6 +205,13 @@ OsSync _windows() {
     'GetCurrentThreadId',
     isLeaf: true,
   );
+  final tryAcquire = k.lookupFunction<Uint8 Function(IntPtr), _Call>(
+    'TryAcquireSRWLockExclusive',
+    isLeaf: true,
+  );
+  final sleepMs = k.lookupFunction<Void Function(Uint32), void Function(int)>(
+    'Sleep',
+  );
   // A zeroed SRWLOCK and CONDITION_VARIABLE are ready and need no end.
   return OsSync._(
     (m) {
@@ -193,6 +230,13 @@ OsSync _windows() {
     threadId,
     (mutex, cond, scratch) {},
     (mutex, cond) {},
+    (m) => tryAcquire(m) != 0 ? 0 : 1,
+    (m) => Pointer<IntPtr>.fromAddress(m).value = 0,
+    (micros) => sleepMs((micros + 999) ~/ 1000),
+    k.lookupFunction<Int32 Function(), int Function()>(
+      'SwitchToThread',
+      isLeaf: true,
+    ),
   );
 }
 
