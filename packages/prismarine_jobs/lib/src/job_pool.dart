@@ -266,7 +266,9 @@ class JobPool {
     );
     final port = _port = RawReceivePort(_onMessage, 'prismarine_jobs pool')
       ..keepIsolateAlive = false;
-    final exit = _queueExit = RawReceivePort(_queueEnded, 'prismarine_jobs');
+    // A pool that is never closed does not keep the caller's isolate alive.
+    final exit = _queueExit = RawReceivePort(_queueEnded, 'prismarine_jobs')
+      ..keepIsolateAlive = false;
     _early = [];
     Isolate.spawn<QueueArgs>(
       queueMain,
