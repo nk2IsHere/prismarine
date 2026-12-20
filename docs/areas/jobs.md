@@ -70,6 +70,22 @@ as long as the pool. A game makes one pool per session, which bounds them to the
 
 The state words take 4 KB for each 1,024 jobs in the queue at once, which the pool frees when it ends.
 
+### Numbers
+
+A game's scene switch of about 270 jobs of 0.4 to 2 ms, replayed headless in real time on 4 cores with 4 workers, gave
+these figures against one-shot isolates for each job.
+
+| Figure | One-shot isolates | Workers of the pool |
+|---|---|---|
+| Wait of a job in the queue, mean | 165 to 231 ms | 8 to 73 ms |
+| Wait of a job in the queue, longest | 262 to 367 ms | 23 to 162 ms |
+| Run of all jobs of the 10 s replay | 1,150 to 2,510 ms | 270 to 520 ms |
+| Copy of the results of 346 jobs | none | 24 to 34 ms, at most 6.6 ms for one |
+
+A job runs faster on a worker that kept the statics of its last jobs, such as an index of files. The ticks of the
+switch took as long as before within the noise of the shared machine. Without step marks, four workers that ran
+through a tick of 100 ms made its own parses about twice as slow.
+
 ## Mutexes of the OS
 
 `OsSync` locks and waits on mutexes and condition variables of the OS at addresses of native memory: `pthread` on macOS
