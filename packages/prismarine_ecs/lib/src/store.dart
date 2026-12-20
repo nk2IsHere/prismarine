@@ -5,10 +5,11 @@ import 'dart:isolate';
 import 'dart:typed_data';
 
 import 'package:ffi/ffi.dart';
+import 'package:prismarine_jobs/prismarine_jobs.dart'
+    show OsSync, syncBytes, syncScratchBytes;
 
 import 'layout.dart';
 import 'schema.dart';
-import 'sync.dart';
 
 part 'chunk_system.dart';
 part 'control.dart';
