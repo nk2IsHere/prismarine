@@ -1,5 +1,5 @@
 name: prismarine_jobs
-description: A bounded pool of one-shot worker isolates with priorities, cancellation tokens and stats. Results return through Isolate.exit. Pure Dart.
+description: A pool of worker isolates that live as long as the pool, with priorities, cancellation tokens, stats and time limits on its locks and waits, and the thread roles and memory readings of the OS. Pure Dart.
 publish_to: none
 environment:
   sdk: ^3.10.0
