@@ -85,45 +85,36 @@ final class _Worker {
     final gen = j[jGen] as int;
     final start = Timeline.now;
     final lower = j[jPriority] != 0;
+    // The role covers the copy of the result too. The thread is given back
+    // its role before a wait, since another isolate may run on it meanwhile.
+    var prev = lower ? lowerThreadQos() : null;
+    Object? v;
+    Object? error;
+    StackTrace? stack;
     try {
-      final prev = lower ? lowerThreadQos() : null;
-      FutureOr<Object?> v;
-      try {
-        v = (j[jFn] as FutureOr<Object?> Function())();
-      } finally {
+      v = (j[jFn] as FutureOr<Object?> Function())();
+      if (v is Future<Object?>) {
         if (lower) restoreThreadQos(prev);
-      }
-      if (v is Future<Object?>) v = await v;
-      final run = Timeline.now - start;
-      try {
-        _owner.send([oDone, slot, gen, v, null, start, run]);
-      } on Object catch (e, st) {
-        _owner.send([
-          oDone,
-          slot,
-          gen,
-          RemoteError('$e', '$st'),
-          StackTrace.empty,
-          start,
-          run,
-        ]);
+        try {
+          v = await v;
+        } finally {
+          prev = lower ? lowerThreadQos() : null;
+        }
       }
     } on Object catch (e, st) {
-      final run = Timeline.now - start;
-      try {
-        _owner.send([oDone, slot, gen, e, st, start, run]);
-      } on Object {
-        _owner.send([
-          oDone,
-          slot,
-          gen,
-          RemoteError('$e', '$st'),
-          StackTrace.empty,
-          start,
-          run,
-        ]);
-      }
+      error = e;
+      stack = st;
     }
+    final run = Timeline.now - start;
+    try {
+      _owner.send([oDone, slot, gen, error ?? v, stack, start, run]);
+    } on Object catch (e, st) {
+      final remote = error == null
+          ? RemoteError('$e', '$st')
+          : RemoteError('$error', '$stack');
+      _owner.send([oDone, slot, gen, remote, remote.stackTrace, start, run]);
+    }
+    if (lower) restoreThreadQos(prev);
     _busy = false;
     _queue.send([qDone, _index, slot, gen]);
     if (_exiting) {
