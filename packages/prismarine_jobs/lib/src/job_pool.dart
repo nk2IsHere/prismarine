@@ -176,14 +176,17 @@ class JobPool {
       final r = (j as _Job<T>).fn();
       if (r is Future<T>) {
         j.completer.complete(r);
+        _checkIdle();
         return null;
       }
       v = r;
     } on Object catch (e, st) {
       j.completer.completeError(e, st);
+      _checkIdle();
       rethrow;
     }
     j.completer.complete(v);
+    _checkIdle();
     return (value: v);
   }
 
@@ -282,6 +285,8 @@ class JobPool {
             ok: st == null,
           ),
         );
+        // After the job's own callbacks, which may queue more jobs.
+        _checkIdle();
       case oLost:
         final j = _bySlot[l[1] as int];
         if (j == null || _states!.generation(j.slot) != l[2]) return;
@@ -290,6 +295,7 @@ class JobPool {
           RemoteError('The worker of ${j.label} ended.', ''),
           StackTrace.empty,
         );
+        _checkIdle();
       case oQueue:
         final q = _queue = l[1] as SendPort;
         for (final e in _early!) {
@@ -307,6 +313,7 @@ class JobPool {
     if (!identical(_bySlot[j.slot], j) || !_states!.drop(j.slot)) return;
     _forget(j);
     j.completer.completeError(JobCancelled(j.label));
+    _checkIdle();
   }
 
   void _forget(_Job<Object?> j) {
@@ -314,7 +321,6 @@ class JobPool {
     _byFuture.remove(j.completer.future);
     j.token?._jobs.remove(j);
     _states!.free(j.slot);
-    _checkIdle();
   }
 
   void _checkIdle() {

@@ -282,4 +282,22 @@ void main() {
     expect(peak, 1);
     pool.close();
   });
+
+  test(
+    'idle waits for a job that a finished job queues in the next turn',
+    () async {
+      final pool = JobPool(workers: 1);
+      var second = false;
+      unawaited(
+        pool.run(_value(1)).then((_) {
+          Timer.run(() {
+            unawaited(pool.run(_value(2)).then((_) => second = true));
+          });
+        }),
+      );
+      await pool.idle();
+      expect(second, isTrue);
+      pool.close();
+    },
+  );
 }
