@@ -57,6 +57,13 @@ as long as the pool. A game makes one pool per session, which bounds them to the
 
 The state words take 4 KB for each 1,024 jobs in the queue at once, which the pool frees when it ends.
 
+## Mutexes of the OS
+
+`OsSync` locks and waits on mutexes and condition variables of the OS at addresses of native memory: `pthread` on macOS
+and Linux, `SRWLOCK` and `CONDITION_VARIABLE` on Windows. Every isolate of the process uses one at the same address.
+A lock and a wait leave the isolate in native code, where a collection does not wait for them. The job pool's job
+states and the worker pools of `prismarine_ecs` use them.
+
 ## Thread roles
 
 A thread has one of two roles. The frame role is for the work that a frame waits for, such as the simulation tick or

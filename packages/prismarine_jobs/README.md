@@ -6,14 +6,18 @@ their use. The details are on [the area page](../../docs/areas/jobs.md).
 
 ## Usage
 
-`JobPool` runs one-shot jobs on worker isolates, at most `workers` of them at a time. `run` takes a function, a
-`JobPriority` and an optional `JobToken`. It returns the result of the function, which comes back from the worker
-without a copy. Queued jobs start by priority and then in order. A cancelled token fails a job that has not started with
-`JobCancelled`. A background job runs in the background role.
+`JobPool` runs jobs on worker isolates that live as long as the pool, at most `workers` of them at a time. `run` takes
+a function, a `JobPriority` and an optional `JobToken`. It returns the result of the function, which the worker copies
+to the caller. Queued jobs start by priority and then in order, also while the caller's isolate is busy. A cancelled
+token fails the jobs that have not started with `JobCancelled`. `runHere` runs a job that still waits on the caller. A
+background job runs in the background role.
 
 `raiseThreadQos` gives the calling thread the frame role, for the work that holds up a frame, such as the tick of a
 simulation. `lowerThreadQos` gives it the background role and returns the value for `restoreThreadQos`. None of these
 calls needs privileges.
+
+`OsSync.os` gives the mutexes and condition variables of the OS at addresses of native memory, which every isolate of
+the process uses at the same address.
 
 `MemoryRoom.deep` is true when the memory readings of the OS show room for reads far ahead, such as the decode of the
 next level. It reads the OS at most once a second. The variables `PRISMARINE_AHEAD_BUDGET_MB`,
@@ -36,7 +40,7 @@ Future<void> main() async {
   final data = List<int>.generate(1 << 20, (i) => i & 0xff);
 
   // The pool starts queued jobs by priority. A token cancels a job that has
-  // not started yet.
+  // not started yet, and its future fails at once.
   final music = pool.run(() => checksum(data), label: 'music');
   final token = JobToken();
   final old = pool.run(() => checksum(data), label: 'old', token: token);
@@ -46,12 +50,12 @@ Future<void> main() async {
     label: 'level',
   );
   token.cancel();
-  print('music ${await music}, level ${await level}');
   try {
     await old;
   } on JobCancelled catch (e) {
     print('cancelled ${e.label}');
   }
+  print('music ${await music}, level ${await level}');
 
   // A read far ahead of its use pays off only with memory to spare.
   final room = MemoryRoom();
