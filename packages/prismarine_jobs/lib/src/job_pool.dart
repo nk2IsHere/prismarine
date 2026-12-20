@@ -129,7 +129,7 @@ class JobPool {
     return n;
   }
 
-  // alloc: a job's message and its future, once per job
+  // alloc-cold: a job's message and its future, once per job of a load
   /// Runs [job] on a worker isolate. [job] and the values that it captures must
   /// be sendable, such as strings, numbers and lists. Open files and ports are
   /// not sendable. The result is copied to this isolate on the worker.
@@ -161,6 +161,7 @@ class JobPool {
     return j.completer.future;
   }
 
+  // alloc-cold: a job of a load that the caller runs itself
   /// Runs the function of [job], a future that [run] returned, on this
   /// isolate when the job still waits for a worker, and completes [job] with
   /// its result. Returns the result in a record, or null when a worker runs or
