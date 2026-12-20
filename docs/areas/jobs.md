@@ -102,7 +102,9 @@ these figures against one-shot isolates for each job.
 
 A job runs faster on a worker that kept the statics of its last jobs, such as an index of files. The ticks of the
 switch took as long as before within the noise of the shared machine. Without step marks, four workers that ran
-through a tick of 100 ms made its own parses about twice as slow.
+through a tick of 100 ms made its own parses about twice as slow. On a Windows laptop of 4 cores and 8 threads with 4
+workers, the waits at the same switch were 254 to 337 ms with one-shot isolates, 71 to 78 ms with 1 job in a step and
+22 to 25 ms with 2, with the switch's ticks as long on all three.
 
 ## Mutexes of the OS
 
@@ -167,4 +169,5 @@ null there.
 ## Checks
 
 Run `dart test` in `packages/prismarine_jobs`. The tests check the logic of the thread roles for each OS with fake
-system calls on any host.
+system calls on any host. They check each time limit of the pool with a step that throws, a worker that ends during a
+job, a lock that an ended isolate holds and a wait without a post.
