@@ -25,11 +25,7 @@
       "sdk": 1
     },
     "packages/prismarine_jobs": {
-      "new": 8,
-      "closure": 3,
-      "iterate": 1,
-      "async": 1,
-      "sdk": 7
+      "sdk": 1
     },
     "packages/prismarine_kept": {
       "new": 1

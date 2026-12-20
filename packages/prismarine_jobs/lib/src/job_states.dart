@@ -85,6 +85,7 @@ final class JobBlock {
 
   void unlock() => _sync.unlock(base);
 
+  // alloc-cold: a lock that the first try did not take
   void _lockSlow(String what) {
     var start = Timeline.now;
     var seen = _int[_holds];
@@ -180,6 +181,7 @@ final class JobBlock {
   void _beginStep() {
     lock('the start of a step');
     _int[_step] = 1;
+    // alloc: the time of the step's start, an int stored in native memory
     _long[_stepStart] = Timeline.now;
     unlock();
   }
