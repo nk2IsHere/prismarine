@@ -97,7 +97,7 @@ final class _PoolRanges {
     }
   }
 
-  // alloc: a list of free ranges longer than any before
+  // alloc-cold: a list of free ranges longer than any before
   void _longer() {
     final n = _count * 2;
     _start = Uint32List(n)..setRange(0, _count, _start);
