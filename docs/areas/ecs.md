@@ -20,6 +20,15 @@ and the largest number of archetypes, 256 by default. A store that runs out of e
 entities in the frame that `old` writes. Their ids, generations, rows and pool ranges keep their places, which takes a
 few block copies of the bytes in use and no work per entity. `poolTop(pool)` gives the end of a pool's highest range in
 use, which tells a writer how full the pool is. A store with readers or worker pools cannot grow.
+
+A store made with a `room` of a capacity and pool sizes grows in place. Its arenas are address space that the OS
+reserves for the room, with `mmap` on Linux and macOS and `VirtualAlloc` on Windows, and every region is placed for
+the room's sizes. A page takes memory once it is written. Windows commits the pages of each region up to the store's
+own sizes, at its making and at each grow. A grow within the room takes over `old`'s arenas and copies no bytes, after
+which `old` must not be written. The writer's lists of a word per entity, the free ids and each pool's ranges, are in
+reserved address space too. A grow past the room copies as above, into a room doubled until it fits. A checked store
+has no room. A property store of 120,000 sets and a million records grows in about 0.2 ms with room and in about
+35 ms by a copy, AOT on the workstation.
 `archetypeOf`, `chunkOf`, `rowOf`, `firstChunk`, `nextChunk`, `rowsOf` and `idAt` read the structure of the bound slot.
 
 ## Slots
@@ -226,6 +235,9 @@ for 3,000 frames, once with a checked store and once copying forward. `PRISMARIN
 frames. The test of the generator checks that `test/gen/shapes.g.dart` is the output for `test/schema/shapes.yaml`. The
 alloc lint walks the store's frame paths and the generated tables of the test schema, which it reads through
 `alloc.extra_dirs` of its config. The workers test checks a stage on 1, 2 and 4 workers against one isolate byte for
-byte, with its change logs, over 3,000 entities and over 200 entities in shared chunks. The benchmarks are
+byte, with its change logs, over 3,000 entities and over 200 entities in shared chunks. The room test grows stores
+with room in place beside stores without room that grow by a copy, with one slot and with three slots and a reader,
+and checks that both hold the same entities and that a grow past the room copies into a wider room. Windows is
+checked on a Windows machine, where an access to a page that was not committed ends the process. The benchmarks are
 `benchmark/accessors.dart`, `benchmark/locality.dart` and `benchmark/workers.dart`. Compile them with `dart compile exe`
 for the numbers of an AOT build.
