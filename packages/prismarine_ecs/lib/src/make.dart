@@ -1,7 +1,7 @@
 part of 'store.dart';
 
-/// Makes a store of [layout] with [slots] new arenas.
 // alloc-cold: once per store
+/// Makes a store of [layout] with [slots] new arenas.
 FrameWriter _make(Layout layout, int slots, bool checked) {
   if (layout.room == null) {
     final raw = [
@@ -56,10 +56,10 @@ Uint32List _sideList(Layout l, int side, int part) => side == 0
     ? Uint32List(l.capacity)
     : _u32(side + 4 * l.room!.capacity * part, l.capacity);
 
+// alloc-cold: once per store
 /// Returns the records of each pool field of [schema] in [pools], by
 /// [Schema.pools]. A field that [pools] leaves out takes its size in
 /// [base], and without [base] it is an error.
-// alloc-cold: once per store
 List<int> _poolSizes(
   Schema schema,
   Map<String, int> pools,

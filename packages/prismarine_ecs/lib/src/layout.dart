@@ -513,9 +513,9 @@ final class Layout {
     return true;
   }
 
+  // alloc-cold: once per store and per grow
   /// Returns the start and the end of each region up to the layout's own
   /// sizes, as pairs of byte offsets.
-  // alloc-cold: once per store and per grow
   List<int> spans() {
     final out = <int>[0, header];
     void add(int start, int bytes) {

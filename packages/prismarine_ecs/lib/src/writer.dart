@@ -13,11 +13,9 @@ final class FrameWriter extends FrameStore implements Finalizable {
   /// [archetypes] the largest number of archetypes. A [checked] store
   /// poisons the slots that no one holds and checks every release.
   ///
-  /// A [room] of a capacity and pool sizes reserves address space for them.
-  /// Each pool field that it leaves out has no room beyond its size. The
-  /// store takes memory only for the pages that it writes, and
-  /// [FrameWriter.grown] grows it in place up to the room. A checked store
-  /// has no room.
+  /// A [room] of a capacity and pool sizes, by default the pools' own,
+  /// reserves address space, and [FrameWriter.grown] grows the store in
+  /// place within it. A checked store has no room.
   factory FrameWriter.create(
     Schema schema, {
     required int capacity,
