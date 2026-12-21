@@ -12,6 +12,7 @@ import 'config.dart';
 import 'debug.dart';
 import 'host.dart';
 import 'libs.dart';
+import 'meter.dart';
 import 'number.dart';
 import 'opcodes.dart';
 import 'proto.dart';
@@ -173,6 +174,9 @@ class LuaVm {
   /// outlive a Lua state and pass to the next VM.
   final LuaRng rng;
 
+  /// The meters of the chunks loaded with one.
+  final meters = LuaMeters();
+
   /// Raised errors carry the text of `debug.traceback`.
   bool captureTracebacks = true;
 
@@ -183,8 +187,18 @@ class LuaVm {
   };
 
   /// `lua_load`. Loads a chunk as a function whose first upvalue, `_ENV`, is
-  /// [env] or else the globals. A text chunk goes through [compiler].
-  LuaClosure load(Uint8List chunk, String chunkName, {LuaTable? env}) {
+  /// [env] or else the globals. A text chunk goes through [compiler]. With a
+  /// [meter] the steps of the chunk are charged to it. A metered chunk is
+  /// text, since the VM trusts the code of a binary chunk.
+  LuaClosure load(
+    Uint8List chunk,
+    String chunkName, {
+    LuaTable? env,
+    LuaMeter? meter,
+  }) {
+    if (meter != null && chunk.isNotEmpty && chunk[0] == 0x1B) {
+      throw LuaLoadError('a metered chunk must be text');
+    }
     LuaProto p;
     if (chunk.isNotEmpty && chunk[0] == 0x1B) {
       p = undumpLua(
@@ -203,6 +217,7 @@ class LuaVm {
       p = c.compile(String.fromCharCodes(chunk), chunkName);
     }
     specialiseProto(p, numberMode);
+    if (meter != null) p = meteredProto(p, meter);
     LuaChunk(chunkName, chunk, p);
     final cl = LuaClosure(p, [
       for (var i = 0; i < p.upvalues.length; i++) UpVal.closed(),

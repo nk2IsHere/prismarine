@@ -117,6 +117,10 @@ const opSingle = 48;
 const opSubSingle = 49, opMulSingle = 50, opDivSingle = 51;
 const opModSingle = 52, opPowSingle = 53;
 
+/// Charges one step to the meter of the function ([LuaMeter]). Only the code
+/// of a metered chunk has it.
+const opCharge = 54;
+
 /// The standard opcode of each opcode, specialised ones included.
 final _standard = Uint8List.fromList([
   for (var o = 0; o < 64; o++)
@@ -130,6 +134,8 @@ final _standard = Uint8List.fromList([
         ? Op.FORPREP
         : o < opSingle + 6
         ? Op.ADD + o - opSingle
+        : o == opCharge
+        ? Op.JMP
         : o,
 ]);
 

@@ -3,6 +3,7 @@
 
 import 'dart:typed_data';
 
+import 'meter.dart' show LuaMeter;
 import 'table.dart' show luaHashSeed, luaStringHash;
 
 /// An upvalue descriptor. The upvalue is the register [index] of the
@@ -69,6 +70,9 @@ class LuaProto {
   final String? source;
   final Int32List lineInfo;
   final List<LocVar> locVars;
+
+  /// The meter that [code] charges, or null for a chunk without one.
+  LuaMeter? meter;
 
   /// The closure cache of `getcached` and `pushclosure` in lvm.c.
   Object? cache;

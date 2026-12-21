@@ -2,6 +2,7 @@
 
 import 'dart:typed_data';
 
+import '../meter.dart';
 import '../number.dart';
 import '../proto.dart';
 import '../state.dart';
@@ -259,20 +260,21 @@ int _loadAux(LuaThread L, LuaClosure? f, String? err, int envIdx) {
 }
 
 /// `luaD_protectedparser` from Dart. Returns a loaded function, or the error
-/// text.
+/// text. The steps of the chunk are charged to [meter].
 (LuaClosure?, String?) loadBytes(
   LuaThread L,
   Uint8List chunk,
   String name,
-  String? mode,
-) {
+  String? mode, {
+  LuaMeter? meter,
+}) {
   final binary = chunk.isNotEmpty && chunk[0] == 0x1B;
   final kind = binary ? 'binary' : 'text';
   if (mode != null && !mode.contains(kind[0])) {
     return (null, "attempt to load a $kind chunk (mode is '$mode')");
   }
   try {
-    return (L.vm.load(chunk, name), null);
+    return (L.vm.load(chunk, name, meter: meter), null);
   } on LuaLoadError catch (e) {
     return (null, e.message);
   }
@@ -311,7 +313,17 @@ int _load(LuaThread L) {
     }
     chunk = sb.toString();
   }
-  final (f, err) = loadBytes(L, _bytes(chunk), name, mode);
+  // A coroutine whose body is `load` has no caller to take a meter from.
+  if (!L.vm.meters.isEmpty && !hasLuaCaller(L)) {
+    return _loadAux(L, null, 'load needs a Lua function as its caller', 0);
+  }
+  final (f, err) = loadBytes(
+    L,
+    _bytes(chunk),
+    name,
+    mode,
+    meter: callerMeter(L),
+  );
   return _loadAux(L, f, err, env);
 }
 

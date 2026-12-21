@@ -5,6 +5,7 @@
 
 import 'config.dart';
 import 'debug.dart';
+import 'meter.dart' show checkStringSize, outOfSteps;
 import 'number.dart';
 import 'opcodes.dart';
 import 'proto.dart';
@@ -329,6 +330,7 @@ void concat(LuaThread L, int total) {
         }
         s[top - n] = sb.toString();
       }
+      checkStringSize(L, (s[top - n] as String).length);
     }
     total -= n - 1;
     L.top -= n - 1;
@@ -752,6 +754,9 @@ void execute(LuaThread L) {
           for (var j = 0; j < b; j++) {
             stack[ra + j] = j < n ? stack[base - n + j] : null;
           }
+        case opCharge:
+          final m = p.meter!;
+          if (--m.left < 0) outOfSteps(L, m);
         default:
           throw StateError('bad opcode ${i & 0x3F}');
       }

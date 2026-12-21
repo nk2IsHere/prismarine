@@ -11,6 +11,7 @@ export 'src/host.dart';
 export 'src/lib/base.dart' show loadBytes;
 export 'src/lib/math.dart' show openStandardMath;
 export 'src/libs.dart' show openLibs;
+export 'src/meter.dart' show LuaMeter, LuaMeters;
 export 'src/number.dart';
 export 'src/opcodes.dart';
 export 'src/proto.dart';

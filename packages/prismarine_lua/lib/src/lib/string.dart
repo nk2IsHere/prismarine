@@ -4,6 +4,7 @@
 import 'dart:typed_data';
 
 import '../codec.dart';
+import '../meter.dart' show checkStringSize;
 import '../number.dart';
 import '../runtime.dart';
 import '../state.dart';
@@ -60,6 +61,7 @@ int _rep(LuaThread L) {
   } else if (s.length + sep.length >= maxSize ~/ n) {
     L.luaError('resulting string too large');
   } else {
+    checkStringSize(L, (s.length + sep.length) * n);
     final sb = StringBuffer();
     for (var i = n; i > 1; i--) {
       sb
@@ -255,6 +257,7 @@ int _gsub(LuaThread L) {
     if (e != -1) {
       n++;
       _addValue(ms, b, s, e, tr);
+      checkStringSize(L, b.length);
     }
     if (e != -1 && e > s) {
       s = e;

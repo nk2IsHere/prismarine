@@ -1,5 +1,6 @@
 // Ported from Lua 5.2.3 ltablib.c (MIT, see LICENSE-lua).
 
+import '../meter.dart' show checkStringSize;
 import '../state.dart';
 import '../table.dart';
 import '../value.dart';
@@ -67,6 +68,7 @@ int _concat(LuaThread L) {
   for (; i < last; i++) {
     _addField(L, b, i);
     b.write(sep);
+    checkStringSize(L, b.length);
   }
   if (i == last) _addField(L, b, i);
   L.push(b.toString());

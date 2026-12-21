@@ -4,6 +4,7 @@
 
 import 'dart:typed_data';
 
+import '../meter.dart';
 import '../state.dart';
 
 const _maxCaptures = 32;
@@ -29,11 +30,15 @@ int cToLower(int c) => cIsUpper(c) ? c + 0x20 : c;
 int cToUpper(int c) => cIsLower(c) ? c - 0x20 : c;
 
 class MatchState {
-  MatchState(this.L, this.src, this.pat);
+  MatchState(this.L, this.src, this.pat) : _meter = callerMeter(L);
   final LuaThread L;
   final String src;
   final String pat;
   int matchDepth = _maxCCalls;
+
+  /// The meter of the calling function. Each [match] charges it, since a
+  /// pattern can take exponential time.
+  final LuaMeter? _meter;
   int level = 0;
   // Made as typed lists when a pattern first opens a capture. Most patterns
   // have none.
@@ -223,6 +228,8 @@ class MatchState {
   /// or -1.
   int match(int si, int pi) {
     if (matchDepth-- == 0) L.luaError('pattern too complex');
+    final m = _meter;
+    if (m != null && --m.left < 0) outOfSteps(L, m);
     init:
     while (true) {
       if (pi != pEnd) {

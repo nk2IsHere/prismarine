@@ -358,7 +358,15 @@ void registerLuaSnap(SnapRegistry reg) {
           return true;
         }();
         w.str(o.name);
-        w.boolean(fromHost);
+        // The kind is 0 for a chunk with its bytes, 1 for a resource of the
+        // host and 2 more for a metered chunk, whose meter follows.
+        final meter = o.protos.first.meter;
+        w.byte((fromHost ? 1 : 0) + (meter == null ? 0 : 2));
+        if (meter != null) {
+          w.str(meter.name);
+          w.boolean(meter.stopped);
+          if (meter.stopped) w.str(meter.reason!);
+        }
         if (fromHost) {
           w.uint(o.bytes.length);
           w.int_(luaChunkHash(o.bytes));
@@ -369,8 +377,11 @@ void registerLuaSnap(SnapRegistry reg) {
       make: (r) {
         final vm = _envR(r).vm;
         final name = r.str();
+        final kind = r.byte();
+        final meter = kind < 2 ? null : vm.meters[r.str()];
+        if (meter != null && r.boolean()) meter.stop(r.str());
         final Uint8List bytes;
-        if (r.boolean()) {
+        if (kind.isOdd) {
           final n = r.uint(), h = r.int_();
           final b = vm.host.readResource(_resourceOf(name));
           if (b == null || b.length != n || luaChunkHash(b) != h) {
@@ -380,7 +391,7 @@ void registerLuaSnap(SnapRegistry reg) {
         } else {
           bytes = r.bytes();
         }
-        final c = vm.load(bytes, name).p.chunk!;
+        final c = vm.load(bytes, name, meter: meter).p.chunk!;
         return c..fromHost = null;
       },
       // Every prototype of a written chunk, for their closure caches.

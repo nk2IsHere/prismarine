@@ -40,6 +40,21 @@ numeric `for` instructions rewritten to opcodes of its mode and the execute loop
 
 `math.random` draws from the xorshift128 generator of the VM, which the host can share between VMs.
 
+## Meters
+
+A host loads text that it does not trust, such as a mod's script, with a `LuaMeter`: `vm.load(bytes, name, meter:
+vm.meters['mod'])`. Each entry of a function and each turn of a loop in that chunk charges one step to the meter. The
+chunk gets a Lua error when the steps run out and each of its functions raises the same error from then on. The host
+calls `refill` once a tick to give the steps back. The count is the same in every run, which keeps a replay exact.
+
+- The code of a metered chunk is rewritten as it loads (`meter.dart`). One opcode, `opCharge`, starts each function and
+  stands on the way of each backward jump. A chunk without a meter keeps its code and pays nothing.
+- A chunk that a metered function loads gets the same meter. A metered chunk is text, as the VM trusts binary code.
+- Pattern matching charges the meter of the function that calls it, since a pattern can take exponential time.
+- `vm.meters.maxString` limits the strings that `..`, `string.rep`, `string.gsub` and `table.concat` make. The limit is
+  the whole VM's. Tables have none.
+- A snapshot writes a metered chunk with its meter's name and the reason that stopped it.
+
 ## Compiler
 
 `NativeLuaCompiler(mode:)` picks one of two builds of the stock C. The double build serves `float64` and the float32
