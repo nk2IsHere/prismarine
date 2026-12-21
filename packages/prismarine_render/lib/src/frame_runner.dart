@@ -159,7 +159,8 @@ class FrameRunner {
   /// with unsteady records.
   List<int> get lastKeptCounts => _kept.runCounts;
 
-  /// The draw objects that the last run drew for the first time.
+  /// The draw objects that the last run drew for the first time. Draws
+  /// that a warm-up made ready between runs are not counted.
   int lastNewDraws = 0;
   int _newDraws = 0;
 
@@ -441,6 +442,7 @@ class FrameRunner {
   }) async {
     final loadsBefore = assets.loadMs;
     _pipelineMs = 0;
+    _newDraws = 0;
     // A prepare for this frame runs after this point and sets it.
     lastPrepareMs = 0;
     // Only draws not recorded before load. A recorded draw is the same
