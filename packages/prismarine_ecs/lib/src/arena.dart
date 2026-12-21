@@ -1,6 +1,6 @@
-/// Address space from the OS for the arenas of a store with room. Its pages
-/// read as zero and take memory once written. On Windows a page must be
-/// committed with [commitArena] before its first access.
+/// Address space from the OS for the arenas of a store with room. A page
+/// must be committed with [commitArena] before its first access. A committed
+/// page reads as zero and takes memory once written.
 library;
 
 import 'dart:ffi';
@@ -15,24 +15,27 @@ int reserveArena(int bytes) {
     if (at == 0) _refused('reserve', bytes);
   } else {
     // MAP_PRIVATE and MAP_ANON on macOS, MAP_PRIVATE, MAP_ANONYMOUS and
-    // MAP_NORESERVE on Linux.
+    // MAP_NORESERVE on Linux, with PROT_NONE.
     final flags = Platform.isMacOS ? 0x1002 : 0x4022;
-    at = _mmap(nullptr, bytes, 3, flags, -1, 0).address;
+    at = _mmap(nullptr, bytes, 0, flags, -1, 0).address;
     if (at == -1 || at == 0) _refused('reserve', bytes);
   }
   return at;
 }
 
-/// Commits the pages of the bytes from [start] to [end] of the arena at
-/// [address]. Does nothing outside Windows, where the pages of a reserved
-/// arena are committed at their first write. Throws a [StateError] when
-/// the OS refuses it.
+/// Commits the blocks of [arenaGrain] bytes that hold the bytes from [start]
+/// to [end] of the arena at [address], which starts at a multiple of
+/// [arenaGrain]. Throws a [StateError] when the OS refuses it.
 void commitArena(int address, int start, int end) {
-  if (!Platform.isWindows || end <= start) return;
-  final from = (address + start) & ~(_page - 1);
-  final to = (address + end + _page - 1) & ~(_page - 1);
+  if (end <= start) return;
+  final from = address + (start & ~(arenaGrain - 1));
+  final to = address + ((end + arenaGrain - 1) & ~(arenaGrain - 1));
   final p = Pointer<Void>.fromAddress(from);
-  if (_virtualAlloc(p, to - from, _memCommit, _pageReadWrite) == nullptr) {
+  if (Platform.isWindows) {
+    if (_virtualAlloc(p, to - from, _memCommit, _pageReadWrite) == nullptr) {
+      _refused('commit', to - from);
+    }
+  } else if (_mprotect(p, to - from, 3) != 0) {
     _refused('commit', to - from);
   }
 }
@@ -47,8 +50,9 @@ void releaseArena(int address, int bytes) {
   }
 }
 
-/// The page that Windows commits, the smallest of its platforms.
-const _page = 4096;
+/// The bytes of a block that [commitArena] commits, a multiple of the OS's
+/// page. A store copies its slots forward in blocks of this size.
+const arenaGrain = 16384;
 const _memCommit = 0x1000, _memReserve = 0x2000, _memRelease = 0x8000;
 const _pageNoAccess = 0x01, _pageReadWrite = 0x04;
 
@@ -79,6 +83,12 @@ final _mmap = DynamicLibrary.process()
       Pointer<Void> Function(Pointer<Void>, IntPtr, Int32, Int32, Int32, Int64),
       Pointer<Void> Function(Pointer<Void>, int, int, int, int, int)
     >('mmap');
+
+final _mprotect = DynamicLibrary.process()
+    .lookupFunction<
+      Int32 Function(Pointer<Void>, IntPtr, Int32),
+      int Function(Pointer<Void>, int, int)
+    >('mprotect');
 
 final _munmap = DynamicLibrary.process()
     .lookupFunction<

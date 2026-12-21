@@ -32,8 +32,15 @@ FrameWriter _make(Layout layout, int slots, bool checked) {
 }
 
 /// The bytes of the writer's own lists of a store with room, a word per
-/// entity of the room for the free ids and for each pool's ranges.
-int _sideBytes(Layout l) => 4 * l.room!.capacity * (1 + l.pools.length);
+/// entity of the room for the free ids and for each pool's ranges. Each list
+/// starts at a multiple of [arenaGrain] from the first one.
+int _sideBytes(Layout l) => _sidePart(l) * (1 + l.pools.length) + arenaGrain;
+
+int _sidePart(Layout l) =>
+    (4 * l.room!.capacity + arenaGrain - 1) & ~(arenaGrain - 1);
+
+/// The first list of the writer's lists reserved at [side].
+int _sideBase(int side) => (side + arenaGrain - 1) & ~(arenaGrain - 1);
 
 /// Commits the regions of [layout] up to its own sizes in each arena and
 /// the writer's lists in [side].
@@ -44,9 +51,9 @@ void _commit(Layout layout, List<int> addresses, int side) {
       commitArena(a, spans[i], spans[i + 1]);
     }
   }
-  final room = 4 * layout.room!.capacity;
+  final part = _sidePart(layout);
   for (var p = 0; p <= layout.pools.length; p++) {
-    commitArena(side, p * room, p * room + 4 * layout.capacity);
+    commitArena(_sideBase(side), p * part, p * part + 4 * layout.capacity);
   }
 }
 
@@ -54,7 +61,7 @@ void _commit(Layout layout, List<int> addresses, int side) {
 /// [side] or new when the store has no room.
 Uint32List _sideList(Layout l, int side, int part) => side == 0
     ? Uint32List(l.capacity)
-    : _u32(side + 4 * l.room!.capacity * part, l.capacity);
+    : _u32(_sideBase(side) + _sidePart(l) * part, l.capacity);
 
 // alloc-cold: once per store
 /// Returns the records of each pool field of [schema] in [pools], by
