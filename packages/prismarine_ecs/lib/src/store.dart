@@ -8,6 +8,7 @@ import 'package:ffi/ffi.dart';
 import 'package:prismarine_jobs/prismarine_jobs.dart'
     show OsSync, syncBytes, syncScratchBytes;
 
+import 'arena.dart';
 import 'layout.dart';
 import 'schema.dart';
 
@@ -15,6 +16,7 @@ part 'chunk_system.dart';
 part 'control.dart';
 part 'copy.dart';
 part 'grow.dart';
+part 'make.dart';
 part 'pool.dart';
 part 'query.dart';
 part 'reader.dart';
@@ -46,6 +48,7 @@ final class StoreDescriptor {
     this.pools,
     this.chunks,
     this.archetypes,
+    this.room,
     this.addresses,
     this.checked,
     this.port,
@@ -59,6 +62,9 @@ final class StoreDescriptor {
   final List<int> pools;
   final int chunks;
   final int archetypes;
+
+  /// The sizes that the regions are placed for, or null for the store's own.
+  final Room? room;
 
   /// The address of each slot's arena.
   final List<int> addresses;

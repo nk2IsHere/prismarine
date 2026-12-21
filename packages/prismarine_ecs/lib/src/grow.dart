@@ -1,8 +1,9 @@
 part of 'store.dart';
 
-/// Makes the store of [FrameWriter.grown]. The regions of the slot that
-/// [old] writes are copied in blocks to the same entities, chunks and pool
-/// records of the larger layout, and the writer's free lists with them.
+/// Makes the store of [FrameWriter.grown]. Within [old]'s room the store
+/// takes over [old]'s arenas. Else the regions of the slot that [old] writes
+/// are copied in blocks to the same entities, chunks and pool records of
+/// the larger layout. The writer's free lists go with them.
 // alloc-cold: a store that outgrew its layout
 FrameWriter _grown(FrameWriter old, int capacity, Map<String, int> pools) {
   if (old._writing < 0) _noFrame('grown');
@@ -37,14 +38,32 @@ FrameWriter _grown(FrameWriter old, int capacity, Map<String, int> pools) {
     }
   }
   final fit = Layout(schema, capacity, records, archetypes: ol.archetypes);
-  final w = FrameWriter.create(
-    schema,
-    capacity: capacity,
-    pools: sizes,
-    slots: old.slots,
-    chunks: fit.chunks < ol.chunks ? ol.chunks : fit.chunks,
-    archetypes: ol.archetypes,
-    checked: old.checked,
+  final chunks = fit.chunks < ol.chunks ? ol.chunks : fit.chunks;
+  if (ol.roomFor(capacity, records, chunks)) {
+    return _grownInPlace(
+      old,
+      Layout(
+        schema,
+        capacity,
+        records,
+        chunks: chunks,
+        archetypes: ol.archetypes,
+        room: ol.room,
+      ),
+    );
+  }
+  final room = ol.room;
+  final w = _make(
+    Layout(
+      schema,
+      capacity,
+      records,
+      chunks: chunks,
+      archetypes: ol.archetypes,
+      room: room == null ? null : _wider(schema, room, fit, chunks),
+    ),
+    old.slots,
+    old.checked,
   )..begin(old.frame);
   final nl = w.layout;
   final src = old._slots[old._writing], dst = w._slots[w._writing];
@@ -77,9 +96,9 @@ FrameWriter _grown(FrameWriter old, int capacity, Map<String, int> pools) {
     final a = old._pools[p], b = w._pools[p];
     copy(ol.poolData[p], nl.poolData[p], a._top * a.stride * a.bytes);
     b.reserved.setRange(0, ol.capacity, a.reserved);
-    b._start.setRange(0, a._count, a._start);
-    b._size.setRange(0, a._count, a._size);
     b
+      .._start = Uint32List.fromList(a._start)
+      .._size = Uint32List.fromList(a._size)
       .._count = a._count
       .._top = a._top;
   }
@@ -88,6 +107,58 @@ FrameWriter _grown(FrameWriter old, int capacity, Map<String, int> pools) {
     nl.chunkStart + chunkBytes,
     (old._chunkTop - 1) * chunkBytes,
   );
+  _takeState(old, w);
+  _stampSpans(w, old.frame);
+  return w;
+}
+
+/// Makes the store of [layout], which has [old]'s room, over [old]'s arenas.
+/// The slot that [old] writes becomes the new store's slot 0.
+FrameWriter _grownInPlace(FrameWriter old, Layout layout) {
+  final ol = old.layout;
+  final n = old.slots, first = old._writing;
+  final raw = [for (var s = 0; s < n; s++) old._raw[(first + s) % n]];
+  final addresses = [
+    for (var s = 0; s < n; s++) old._slots[(first + s) % n].address,
+  ];
+  _commit(layout, addresses, old._side);
+  FrameWriter._finalizer.detach(old);
+  FrameWriter._roomFinalizer.detach(old);
+  old._givenAway = true;
+  final w = FrameWriter._(
+    layout,
+    old.checked,
+    raw,
+    addresses,
+    reserved: old._reserved,
+    side: old._side,
+  )..archetypes = old.archetypes;
+  w.begin(old.frame);
+  final src = old._slots[first], dst = w._slots[w._writing];
+  for (var c = 0; c < ol.lost.length; c++) {
+    if (ol.lost[c] < 0) continue;
+    final t = src.tracks[c];
+    dst.tracks[c]
+      ..length = t.length
+      .._sorted = t._sorted
+      .._sortedAt = t._sortedAt;
+  }
+  for (var p = 0; p < old._pools.length; p++) {
+    final a = old._pools[p];
+    w._pools[p]
+      .._start = a._start
+      .._size = a._size
+      .._count = a._count
+      .._top = a._top;
+  }
+  _takeState(old, w, lists: false);
+  _stampSpans(w, old.frame);
+  return w;
+}
+
+/// Gives [w] the counts, the free lists and the edges of [old]. Without
+/// [lists] the free ids are in the writer's lists that [w] took over.
+void _takeState(FrameWriter old, FrameWriter w, {bool lists = true}) {
   w
     ..highWater = old.highWater
     ..live = old.live
@@ -97,11 +168,56 @@ FrameWriter _grown(FrameWriter old, int capacity, Map<String, int> pools) {
     .._freeChunkCount = old._freeChunkCount
     .._freeCount = old._freeCount;
   w._freeChunks.setRange(0, old._freeChunkCount, old._freeChunks);
-  w._free.setRange(0, old._freeCount, old._free);
+  if (lists) w._free.setRange(0, old._freeCount, old._free);
   w._addEdge.setAll(0, old._addEdge);
   w._removeEdge.setAll(0, old._removeEdge);
-  w._pages.fillRange(0, w._pages.length, old.frame);
-  return w;
+}
+
+/// Stamps the pages of [w]'s regions up to its sizes with [frame]. A store
+/// with room leaves the pages beyond them unstamped, which are not
+/// committed on Windows.
+void _stampSpans(FrameWriter w, int frame) {
+  final pages = w._pages;
+  if (w.layout.room == null) {
+    pages.fillRange(0, pages.length, frame);
+    return;
+  }
+  final spans = w.layout.spans();
+  for (var i = 0; i < spans.length; i += 2) {
+    final from = spans[i] >> chunkShift;
+    final to = (spans[i + 1] + chunkBytes - 1) >> chunkShift;
+    pages.fillRange(from, to, frame);
+  }
+}
+
+/// Returns [room] with each size that [fit] and [chunks] pass doubled until
+/// it holds them.
+Room _wider(Schema schema, Room room, Layout fit, int chunks) {
+  int twice(int size, int need, int most) {
+    var n = size < 1 ? 1 : size;
+    while (n < need) {
+      n *= 2;
+    }
+    return n > most ? most : n;
+  }
+
+  final capacity = twice(room.capacity, fit.capacity, maxCapacity);
+  final roomChunks = Layout(
+    schema,
+    capacity,
+    room.pools,
+    archetypes: fit.archetypes,
+  ).chunks;
+  return Room(
+    capacity,
+    [
+      for (var p = 0; p < fit.pools.length; p++)
+        twice(room.pools[p], fit.pools[p], 1 << 62),
+    ],
+    chunks: roomChunks < chunks
+        ? twice(room.chunks, chunks, maxChunks)
+        : roomChunks,
+  );
 }
 
 /// Moves the column places of [w]'s first [archetypes] archetypes by

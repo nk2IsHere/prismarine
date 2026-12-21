@@ -6,14 +6,11 @@ part of 'store.dart';
 /// from the first free range that fits, else from the top. The offset and
 /// the length of each entity's range are columns of its row.
 final class _PoolRanges {
-  _PoolRanges(this.records, int capacity, Layout l, this.component, int field)
+  _PoolRanges(this.records, this.reserved, Layout l, this.component, int field)
     : stride = l.schema.components[component].fields[field].count,
       bytes = l.schema.components[component].fields[field].type.bytes,
       slot = l.slots.fieldSlots[component][field],
-      data = l.poolData[l.schema.pools.indexOf((component, field))],
-      reserved = Uint32List(capacity),
-      _start = Uint32List(capacity + 1),
-      _size = Uint32List(capacity + 1);
+      data = l.poolData[l.schema.pools.indexOf((component, field))];
 
   /// The capacity of the pool in records.
   final int records;
@@ -32,8 +29,10 @@ final class _PoolRanges {
   /// The records of the range of each entity.
   final Uint32List reserved;
 
-  final Uint32List _start;
-  final Uint32List _size;
+  /// The free ranges, [_count] of them. The lists double when they are
+  /// full.
+  Uint32List _start = Uint32List(16);
+  Uint32List _size = Uint32List(16);
   int _count = 0;
   int _top = 0;
 
@@ -85,6 +84,7 @@ final class _PoolRanges {
       _start[i] = at;
       _size[i] += n;
     } else {
+      if (_count == _start.length) _longer();
       _start.setRange(i + 1, _count + 1, _start, i);
       _size.setRange(i + 1, _count + 1, _size, i);
       _start[i] = at;
@@ -95,6 +95,13 @@ final class _PoolRanges {
       _top = _start[i];
       _removeAt(i);
     }
+  }
+
+  // alloc: a list of free ranges longer than any before
+  void _longer() {
+    final n = _count * 2;
+    _start = Uint32List(n)..setRange(0, _count, _start);
+    _size = Uint32List(n)..setRange(0, _count, _size);
   }
 
   void _removeAt(int i) {

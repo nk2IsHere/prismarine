@@ -189,6 +189,7 @@ final class WorkerPool {
             l.pools,
             l.chunks,
             l.archetypes,
+            l.room,
             addresses,
             store.checked,
             List.of(_logs),

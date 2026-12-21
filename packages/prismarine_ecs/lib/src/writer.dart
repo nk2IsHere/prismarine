@@ -12,6 +12,12 @@ final class FrameWriter extends FrameStore implements Finalizable {
   /// room for the capacity in the archetype of every component, and
   /// [archetypes] the largest number of archetypes. A [checked] store
   /// poisons the slots that no one holds and checks every release.
+  ///
+  /// A [room] of a capacity and pool sizes reserves address space for them.
+  /// Each pool field that it leaves out has no room beyond its size. The
+  /// store takes memory only for the pages that it writes, and
+  /// [FrameWriter.grown] grows it in place up to the room. A checked store
+  /// has no room.
   factory FrameWriter.create(
     Schema schema, {
     required int capacity,
@@ -20,42 +26,29 @@ final class FrameWriter extends FrameStore implements Finalizable {
     int chunks = 0,
     int archetypes = 256,
     bool checked = false,
+    ({int capacity, Map<String, int> pools})? room,
   }) {
     if (slots < 1 || slots > 8) {
       throw ArgumentError.value(slots, 'slots', 'not in 1 to 8');
     }
-    final records = <int>[];
-    final keys = <String>{};
-    for (final (c, f) in schema.pools) {
-      final component = schema.components[c];
-      final key = '${component.name}.${component.fields[f].name}';
-      final n = pools[key];
-      if (n == null) {
-        throw ArgumentError('The pool field $key has no size in pools.');
-      }
-      records.add(n);
-      keys.add(key);
+    if (checked && room != null) {
+      throw ArgumentError.value(room, 'room', 'a checked store has no room');
     }
-    for (final key in pools.keys) {
-      if (!keys.contains(key)) {
-        throw ArgumentError(
-          '$key in pools is not a pool field of the schema ${schema.name}.',
-        );
-      }
-    }
+    final records = _poolSizes(schema, pools, 'pools', null);
     final layout = Layout(
       schema,
       capacity,
       records,
       chunks: chunks,
       archetypes: archetypes,
+      room: room == null
+          ? null
+          : Room(
+              room.capacity,
+              _poolSizes(schema, room.pools, 'room.pools', records),
+            ),
     );
-    final raw = [
-      for (var s = 0; s < slots; s++) calloc<Uint8>(layout.size + chunkBytes),
-    ];
-    return FrameWriter._(layout, checked, raw, [
-      for (final p in raw) (p.address + chunkBytes - 1) & ~(chunkBytes - 1),
-    ]);
+    return _make(layout, slots, checked);
   }
 
   /// Makes a store laid out for [capacity] entities and [pools] records,
@@ -65,71 +58,106 @@ final class FrameWriter extends FrameStore implements Finalizable {
   /// must be in a frame and have no reader and no worker pool. The new store
   /// has published no frame, and [old] stays open until its owner closes it.
   /// The copy takes a few block copies of the bytes in use.
+  ///
+  /// A store whose sizes fit [old]'s room takes over [old]'s arenas, and
+  /// no bytes are copied. [old] then must not be written again. A store
+  /// beyond the room gets a copy and a room doubled until it fits.
   factory FrameWriter.grown(
     FrameWriter old, {
     required int capacity,
     Map<String, int> pools = const {},
   }) => _grown(old, capacity, pools);
 
-  FrameWriter._(Layout layout, bool checked, this._raw, List<int> addresses)
-    : _free = Uint32List(layout.capacity),
-      _holds = Int32List(addresses.length),
-      _slotFrames = Int64List(addresses.length),
-      _pools = [
-        for (var p = 0; p < layout.pools.length; p++)
-          _PoolRanges(
-            layout.pools[p],
-            layout.capacity,
-            layout,
-            layout.schema.pools[p].$1,
-            layout.schema.pools[p].$2,
-          ),
-      ],
-      _poolsOf = [
-        for (var c = 0; c < layout.slots.components; c++)
-          [
-            for (var p = 0; p < layout.pools.length; p++)
-              if (layout.schema.pools[p].$1 == c) p,
-          ],
-      ],
-      _freeChunks = Uint32List(layout.chunks),
-      _addEdge = Int32List(layout.archetypes * layout.slots.components)
-        ..fillRange(0, layout.archetypes * layout.slots.components, -1),
-      _removeEdge = Int32List(layout.archetypes * layout.slots.components)
-        ..fillRange(0, layout.archetypes * layout.slots.components, -1),
-      _mask = Uint32List(layout.slots.maskWords),
-      _keys = Uint64List(layout.capacity),
-      _keys2 = Uint64List(layout.capacity),
-      _sortCounts = Uint32List(1024),
-      _ce = layout.slots.columnsAt,
-      _slotShift = Int32List.fromList(layout.slots.shift),
-      _slotPer = Int32List.fromList(layout.slots.perRow),
-      _versionSlot = Int32List.fromList(layout.slots.versionSlot),
-      _slotsEnd = Int32List.fromList(layout.slots.slotsEnd),
-      _slotAt = Int32List(layout.slots.length),
-      _slotLen = Int32List(layout.slots.length),
-      _rowList = Int32List(maxRows),
-      super._(
-        layout,
-        checked,
-        addresses,
-        Uint32List(layout.size >> chunkShift),
-      ) {
+  FrameWriter._(
+    Layout layout,
+    bool checked,
+    this._raw,
+    List<int> addresses, {
+    int reserved = 0,
+    int side = 0,
+  }) : _reserved = reserved,
+       _side = side,
+       _free = _sideList(layout, side, 0),
+       _holds = Int32List(addresses.length),
+       _slotFrames = Int64List(addresses.length),
+       _pools = [
+         for (var p = 0; p < layout.pools.length; p++)
+           _PoolRanges(
+             layout.pools[p],
+             _sideList(layout, side, 1 + p),
+             layout,
+             layout.schema.pools[p].$1,
+             layout.schema.pools[p].$2,
+           ),
+       ],
+       _poolsOf = [
+         for (var c = 0; c < layout.slots.components; c++)
+           [
+             for (var p = 0; p < layout.pools.length; p++)
+               if (layout.schema.pools[p].$1 == c) p,
+           ],
+       ],
+       _freeChunks = Uint32List(layout.chunks),
+       _addEdge = Int32List(layout.archetypes * layout.slots.components)
+         ..fillRange(0, layout.archetypes * layout.slots.components, -1),
+       _removeEdge = Int32List(layout.archetypes * layout.slots.components)
+         ..fillRange(0, layout.archetypes * layout.slots.components, -1),
+       _mask = Uint32List(layout.slots.maskWords),
+       _sortCounts = Uint32List(1024),
+       _ce = layout.slots.columnsAt,
+       _slotShift = Int32List.fromList(layout.slots.shift),
+       _slotPer = Int32List.fromList(layout.slots.perRow),
+       _versionSlot = Int32List.fromList(layout.slots.versionSlot),
+       _slotsEnd = Int32List.fromList(layout.slots.slotsEnd),
+       _slotAt = Int32List(layout.slots.length),
+       _slotLen = Int32List(layout.slots.length),
+       _rowList = Int32List(maxRows),
+       super._(
+         layout,
+         checked,
+         addresses,
+         Uint32List(layout.size >> chunkShift),
+       ) {
     // The writer's isolate ends when its own work ends, readers or not.
     _control = RawReceivePort(_onControl, 'prismarine_ecs writer')
       ..keepIsolateAlive = false;
     _onIsolate[_control.sendPort] = this;
+    _own();
+  }
+
+  /// Attaches the finalizers that free the arenas when the store is let go
+  /// without [close].
+  void _own() {
     for (final p in _raw) {
-      _finalizer.attach(
-        this,
-        p.cast(),
-        detach: this,
-        externalSize: layout.size,
-      );
+      if (_reserved == 0) {
+        _finalizer.attach(
+          this,
+          p.cast(),
+          detach: this,
+          externalSize: layout.size,
+        );
+      } else {
+        _roomFinalizer.attach(this, (p.address, _reserved), detach: this);
+      }
+    }
+    if (_side != 0) {
+      _roomFinalizer.attach(this, (_side, _sideBytes(layout)), detach: this);
     }
   }
 
   static final _finalizer = NativeFinalizer(calloc.nativeFree);
+  static final _roomFinalizer = Finalizer<(int, int)>(
+    (a) => releaseArena(a.$1, a.$2),
+  );
+
+  /// The bytes of address space of each arena, or 0 for arenas of `calloc`.
+  final int _reserved;
+
+  /// The address of the writer's lists of a store with room, or 0.
+  final int _side;
+
+  /// True once a grown store took over the arenas.
+  bool _givenAway = false;
 
   /// The open writers of this isolate by their port, which a reader on the
   /// same isolate finds by its descriptor.
@@ -161,8 +189,13 @@ final class FrameWriter extends FrameStore implements Finalizable {
   final Int32List _addEdge;
   final Int32List _removeEdge;
   final Uint32List _mask;
-  final Uint64List _keys;
-  final Uint64List _keys2;
+
+  /// The keys of the sort of a change log, made at the first sort. A store
+  /// without readers sorts no log.
+  // alloc: once per store, at its first publish to a reader
+  late final _keys = Uint64List(layout.capacity);
+  // alloc: once per store, at its first publish to a reader
+  late final _keys2 = Uint64List(layout.capacity);
   final Uint32List _sortCounts;
 
   /// The word of an archetype's entry that holds the column of slot 0.
@@ -209,6 +242,7 @@ final class FrameWriter extends FrameStore implements Finalizable {
     layout.pools,
     layout.chunks,
     layout.archetypes,
+    layout.room,
     [for (var s = 0; s < slots; s++) _slots[s].address],
     checked,
     _control.sendPort,
@@ -670,8 +704,16 @@ final class FrameWriter extends FrameStore implements Finalizable {
       _tables[i].closeRefs();
     }
     _finalizer.detach(this);
-    for (final p in _raw) {
-      calloc.free(p);
+    _roomFinalizer.detach(this);
+    if (!_givenAway) {
+      for (final p in _raw) {
+        if (_reserved == 0) {
+          calloc.free(p);
+        } else {
+          releaseArena(p.address, _reserved);
+        }
+      }
+      if (_side != 0) releaseArena(_side, _sideBytes(layout));
     }
     _endWait(false);
     _closing?.complete();

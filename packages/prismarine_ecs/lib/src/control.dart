@@ -187,6 +187,7 @@ final class _WorkerStart {
     this.pools,
     this.chunks,
     this.archetypes,
+    this.room,
     this.addresses,
     this.checked,
     this.logs,
@@ -207,6 +208,7 @@ final class _WorkerStart {
   final List<int> pools;
   final int chunks;
   final int archetypes;
+  final Room? room;
   final List<int> addresses;
   final bool checked;
 

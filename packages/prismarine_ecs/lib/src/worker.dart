@@ -117,6 +117,7 @@ final class _Worker {
       a.pools,
       chunks: a.chunks,
       archetypes: a.archetypes,
+      room: a.room,
     );
     final control = _ControlLayout(a.workers, layout, a.logs.length);
     final logTracks = <Track>[];

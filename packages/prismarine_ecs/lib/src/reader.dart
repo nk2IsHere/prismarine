@@ -25,6 +25,7 @@ final class FrameReader extends FrameStore {
         descriptor.pools,
         chunks: descriptor.chunks,
         archetypes: descriptor.archetypes,
+        room: descriptor.room,
       ),
       descriptor.checked,
       descriptor.addresses,

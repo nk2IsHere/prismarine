@@ -217,6 +217,19 @@ final class ChunkPlan {
   final List<int> offsets;
 }
 
+/// The sizes that a [Layout] places its regions for, at least its own
+/// sizes. A store whose layout has room grows in place up to them.
+final class Room {
+  /// Room for [capacity] entities, [pools] records in each pool field in
+  /// the order of [Schema.pools] and [chunks] chunks. A [chunks] of 0 takes
+  /// room for the capacity in the archetype of every component.
+  const Room(this.capacity, this.pools, {this.chunks = 0});
+
+  final int capacity;
+  final List<int> pools;
+  final int chunks;
+}
+
 /// The places of every region in the arena of one slot, in bytes from its
 /// start. The layout follows from the schema and the capacities alone. A
 /// reader computes the same layout as the writer.
@@ -224,29 +237,28 @@ final class ChunkPlan {
 /// The header and the change logs come first. They hold the slot's own
 /// frame and are not copied forward. Every region after them starts at a
 /// multiple of 64 bytes. The chunks start at a multiple of [chunkBytes].
+///
+/// A layout with a [room] places its regions for the room's sizes. Each
+/// layout of the same schema and room places them at the same offsets, and
+/// only the first bytes of each region up to the layout's own sizes are in
+/// use.
 final class Layout {
   /// Lays out [schema] for [capacity] entities, [pools] records in each pool
   /// field in the order of [Schema.pools], [chunks] chunks and up to
   /// [archetypes] archetypes. A [chunks] of 0 takes room for the capacity
-  /// in the archetype of every component.
+  /// in the archetype of every component. A [room] places the regions for
+  /// its sizes.
   factory Layout(
     Schema schema,
     int capacity,
     List<int> pools, {
     int chunks = 0,
     int archetypes = 256,
+    Room? room,
   }) {
-    if (capacity < 1 || capacity > maxCapacity) {
-      throw ArgumentError.value(capacity, 'capacity', 'not in 1 to 1048576');
-    }
+    _checkCapacity(capacity, 'capacity');
     final poolFields = schema.pools;
-    if (pools.length != poolFields.length) {
-      throw ArgumentError.value(
-        pools.length,
-        'pools',
-        'the schema has ${poolFields.length} pool fields',
-      );
-    }
+    _checkPools(pools, poolFields.length, 'pools');
     if (archetypes < 2 || archetypes > 1 << 16) {
       throw ArgumentError.value(archetypes, 'archetypes', 'not in 2 to 65536');
     }
@@ -272,21 +284,43 @@ final class Layout {
       }
     }
     if (chunks == 0) {
-      final all = [
-        for (var c = 0; c < n; c++)
-          if (!schema.components[c].single) c,
-      ];
-      final full = _plan(slots, header, all).rows;
-      final perChunk = full < 1 ? 1 : full;
-      chunks =
-          1 +
-          (3 * capacity + perChunk - 1) ~/ perChunk +
-          (archetypes < capacity ? archetypes : capacity);
+      chunks = _chunksFor(schema, slots, header, capacity, archetypes);
     }
-    if (chunks < 2 || chunks > maxChunks) {
-      throw ArgumentError.value(chunks, 'chunks', 'not in 2 to 1048576');
+    _checkChunks(chunks, 'chunks');
+    var roomCapacity = capacity, roomPools = pools, roomChunks = chunks;
+    Room? placed;
+    if (room != null) {
+      _checkCapacity(room.capacity, 'room.capacity');
+      _checkPools(room.pools, poolFields.length, 'room.pools');
+      roomCapacity = room.capacity;
+      roomPools = room.pools;
+      roomChunks = room.chunks == 0
+          ? _chunksFor(schema, slots, header, roomCapacity, archetypes)
+          : room.chunks;
+      _checkChunks(roomChunks, 'room.chunks');
+      if (roomCapacity < capacity || roomChunks < chunks) {
+        throw ArgumentError(
+          'The room of $roomCapacity entities and $roomChunks chunks is '
+          'below the layout of $capacity entities and $chunks chunks.',
+        );
+      }
+      for (var p = 0; p < pools.length; p++) {
+        if (roomPools[p] < pools[p]) {
+          throw ArgumentError.value(
+            roomPools[p],
+            'room.pools',
+            'below ${pools[p]} records of pool $p',
+          );
+        }
+      }
+      placed = Room(
+        roomCapacity,
+        List.unmodifiable(roomPools),
+        chunks: roomChunks,
+      );
     }
     final words = (capacity + 31) >> 5;
+    final roomWords = (roomCapacity + 31) >> 5;
     var at = header;
     int take(int bytes) {
       final start = at;
@@ -295,21 +329,22 @@ final class Layout {
     }
 
     final logs = [
-      for (final c in schema.components) c.single ? -1 : take(4 * capacity),
+      for (final c in schema.components) c.single ? -1 : take(4 * roomCapacity),
     ];
     at = _page(at);
     final persistent = at;
-    final generations = take(4 * capacity);
-    final alive = take(4 * words);
-    final locations = take(8 * capacity);
+    final generations = take(4 * roomCapacity);
+    final alive = take(4 * roomWords);
+    final locations = take(8 * roomCapacity);
     final blocks = (capacity + 255) >> 8;
+    final roomBlocks = (roomCapacity + 255) >> 8;
     final lost = [
-      for (final c in schema.components) c.single ? -1 : take(4 * capacity),
+      for (final c in schema.components) c.single ? -1 : take(4 * roomCapacity),
     ];
     final lostBlocks = [
-      for (final c in schema.components) c.single ? -1 : take(4 * blocks),
+      for (final c in schema.components) c.single ? -1 : take(4 * roomBlocks),
     ];
-    final chunkTable = take(4 * ChunkWord.size * chunks);
+    final chunkTable = take(4 * ChunkWord.size * roomChunks);
     final archetypeTable = take(4 * slots.entryWords * archetypes);
     final singles = <int>[];
     final singleFields = <List<int>>[];
@@ -336,15 +371,12 @@ final class Layout {
     for (var p = 0; p < poolFields.length; p++) {
       final (c, f) = poolFields[p];
       final field = schema.components[c].fields[f];
-      if (pools[p] < 0) {
-        throw ArgumentError.value(pools[p], 'pools', 'negative');
-      }
       poolElements.add(pools[p] * field.count);
-      poolData.add(take(poolElements[p] * field.type.bytes));
+      poolData.add(take(roomPools[p] * field.count * field.type.bytes));
     }
     at = _page(at);
     final chunkStart = at;
-    at += chunks * chunkBytes;
+    at += roomChunks * chunkBytes;
     return Layout._(
       schema,
       slots,
@@ -370,6 +402,7 @@ final class Layout {
       List.unmodifiable(poolData),
       List.unmodifiable(poolElements),
       chunkStart,
+      placed,
     );
   }
 
@@ -398,6 +431,7 @@ final class Layout {
     this.poolData,
     this.poolElements,
     this.chunkStart,
+    this.room,
   );
 
   final Schema schema;
@@ -464,6 +498,57 @@ final class Layout {
   /// The first chunk. Chunk 0 is void and holds no rows.
   final int chunkStart;
 
+  /// The sizes that the regions are placed for, or null for the layout's
+  /// own sizes.
+  final Room? room;
+
+  /// Returns true when a layout of [capacity] entities, [pools] records and
+  /// [chunks] chunks fits the [room] of this one.
+  bool roomFor(int capacity, List<int> pools, int chunks) {
+    final r = room;
+    if (r == null || capacity > r.capacity || chunks > r.chunks) return false;
+    for (var p = 0; p < pools.length; p++) {
+      if (pools[p] > r.pools[p]) return false;
+    }
+    return true;
+  }
+
+  /// Returns the start and the end of each region up to the layout's own
+  /// sizes, as pairs of byte offsets.
+  // alloc-cold: once per store and per grow
+  List<int> spans() {
+    final out = <int>[0, header];
+    void add(int start, int bytes) {
+      if (start >= 0 && bytes > 0) out.addAll([start, start + bytes]);
+    }
+
+    for (final at in logs) {
+      add(at, 4 * capacity);
+    }
+    add(generations, 4 * capacity);
+    add(alive, 4 * words);
+    add(locations, 8 * capacity);
+    for (final at in lost) {
+      add(at, 4 * capacity);
+    }
+    for (final at in lostBlocks) {
+      add(at, 4 * blocks);
+    }
+    add(chunkTable, 4 * ChunkWord.size * chunks);
+    final first = poolData.isEmpty ? chunkStart : poolData.first;
+    // The archetype table and the singles.
+    add(archetypeTable, first - archetypeTable);
+    for (var p = 0; p < poolData.length; p++) {
+      final (c, f) = schema.pools[p];
+      add(
+        poolData[p],
+        poolElements[p] * schema.components[c].fields[f].type.bytes,
+      );
+    }
+    add(chunkStart, chunks * chunkBytes);
+    return out;
+  }
+
   /// Plans a chunk of the archetype of the components in [mask].
   ChunkPlan plan(Uint32List mask) => _plan(slots, header, [
     for (var c = 0; c < slots.components; c++)
@@ -508,6 +593,51 @@ ChunkPlan _plan(ColumnSlots s, int header, List<int> components) {
     at += _align(bytes(i, rows));
   }
   return ChunkPlan(rows, ids, List.unmodifiable(offsets));
+}
+
+/// Returns the default chunk count of [capacity] entities, room for them in
+/// the archetype of every component.
+int _chunksFor(
+  Schema schema,
+  ColumnSlots slots,
+  int header,
+  int capacity,
+  int archetypes,
+) {
+  final all = [
+    for (var c = 0; c < schema.components.length; c++)
+      if (!schema.components[c].single) c,
+  ];
+  final full = _plan(slots, header, all).rows;
+  final perChunk = full < 1 ? 1 : full;
+  return 1 +
+      (3 * capacity + perChunk - 1) ~/ perChunk +
+      (archetypes < capacity ? archetypes : capacity);
+}
+
+void _checkCapacity(int capacity, String name) {
+  if (capacity < 1 || capacity > maxCapacity) {
+    throw ArgumentError.value(capacity, name, 'not in 1 to 1048576');
+  }
+}
+
+void _checkPools(List<int> pools, int fields, String name) {
+  if (pools.length != fields) {
+    throw ArgumentError.value(
+      pools.length,
+      name,
+      'the schema has $fields pool fields',
+    );
+  }
+  for (final n in pools) {
+    if (n < 0) throw ArgumentError.value(n, name, 'negative');
+  }
+}
+
+void _checkChunks(int chunks, String name) {
+  if (chunks < 2 || chunks > maxChunks) {
+    throw ArgumentError.value(chunks, name, 'not in 2 to 1048576');
+  }
 }
 
 int _align(int n) => (n + 63) & ~63;
