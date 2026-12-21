@@ -81,6 +81,25 @@ class PlanWriter {
   /// The last message of a frame, with or without a plan ([write]).
   int _lastFrame = -2;
 
+  /// The last message with a plan.
+  int _lastPlan = -2;
+
+  /// The messages of the last [planKeep] plans, in a ring, and the count of
+  /// plans written.
+  final _planMessages = Int64List(planKeep);
+  int _plans = 0;
+
+  /// The newest message after which an object must have been used to stay:
+  /// the message [planKeep] messages back, or the [planKeep]th last plan's
+  /// when that is older. Frames without a plan, such as those of a pause
+  /// menu that hides the scene, then do not age the objects of the plans
+  /// before them.
+  int get _sweepBefore {
+    final messages = _message - planKeep;
+    final plan = _plans < planKeep ? 0 : _planMessages[_plans % planKeep];
+    return plan < messages ? plan : messages;
+  }
+
   /// Whether the message being written goes between frames ([writeDraws]).
   bool _aside = false;
 
@@ -226,6 +245,8 @@ class PlanWriter {
       _rewritten = plan.rewrittenBlocks;
       _grown = plan.grownBlocks;
       _plan(plan);
+      _lastPlan = _message;
+      _planMessages[_plans++ % planKeep] = _message;
       _steady = const {};
       _rewritten = const {};
       _grown = const {};
@@ -256,8 +277,8 @@ class PlanWriter {
 
   void _sweep() {
     _touches.applyAll(this);
-    _forgetPasses();
-    final before = _message - planKeep;
+    final before = _sweepBefore;
+    _forgetPasses(before);
     for (var id = 0; id < _objects.length; id++) {
       final o = _objects[id];
       if (o != null && _lastUse[id] <= before && _pins[id] == 0) _drop(id);

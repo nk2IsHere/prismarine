@@ -37,10 +37,9 @@ extension _PassKeep on PlanWriter {
     return n.slots[k];
   }
 
-  /// Lets go of the passes of the slots that no plan of the last [planKeep]
-  /// messages held. The objects that they referred to are then swept.
-  void _forgetPasses() {
-    final before = _message - planKeep;
+  /// Lets go of the passes of the slots that no message after [before]
+  /// held. The objects that they referred to are then swept.
+  void _forgetPasses(int before) {
     for (var at = 0; at < _passes.length; at++) {
       if (_passes[at] == null || _passSeen[at] > before) continue;
       _passes[at] = null;
@@ -62,7 +61,9 @@ extension _PassKeep on PlanWriter {
       _passIds.add(-1);
       _passSeen.add(-1);
     }
-    final last = _passSeen[at] == _lastFrame ? _passes[at] : null;
+    // The reader holds the pass of the last plan. Frames without a plan and
+    // messages between frames leave it.
+    final last = _passSeen[at] == _lastPlan ? _passes[at] : null;
     _passes[at] = r;
     _passSeen[at] = _message;
     // A pass with rows is the same while its rows are the same object too.

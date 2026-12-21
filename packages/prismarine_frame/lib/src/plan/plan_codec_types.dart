@@ -103,8 +103,8 @@ abstract interface class PlanBlockStore {
   void release(int message);
 }
 
-/// The number of messages that an object may go unused before both sides
-/// drop it.
+/// The number of messages, and of plans, that an object may go unused
+/// before both sides drop it.
 const planKeep = 30;
 
 /// The number of messages for a byte block, swept every message. A block

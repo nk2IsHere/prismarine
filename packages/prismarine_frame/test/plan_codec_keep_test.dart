@@ -78,6 +78,31 @@ void main() {
     expect((again[0] as RenderPassPlan).draws.single.label, 'b');
   });
 
+  // A pause menu hides the scene for many frames without a plan, while a
+  // scene listed ahead sends its draws between them. The plan after the
+  // menu finds its passes and draws as the plan before it left them.
+  test('frames without a plan keep the last plan', () {
+    final w = PlanWriter(), r = PlanReader();
+    final a = _draw('a', Uint8List.fromList([1])),
+        b = _draw('b', Uint8List.fromList([2]));
+    final main = RenderPassPlan('main', const [], null, [a, b]);
+    List<PassPlan> send() =>
+        r.read(w.write(FramePlan(const {}, [main]))).$1!.passes;
+    send();
+    final before = send();
+    for (var i = 0; i < planKeep * 3; i++) {
+      expect(r.read(w.write(null)).$1, isNull);
+      final listed = _draw('listed', Uint8List.fromList([i]));
+      r.read(w.writeDraws([listed]));
+    }
+    final after = send();
+    expect(r.newPasses, 0);
+    expect(after.single, same(before.single));
+    final draws = (after.single as RenderPassPlan).draws;
+    expect(draws[0], same((before.single as RenderPassPlan).draws[0]));
+    expect(draws[1], same((before.single as RenderPassPlan).draws[1]));
+  });
+
   // A scene listed ahead of its first frame sends its draws between the
   // frames of the shown scene. The passes, dispatches and steady blocks of
   // the frames are compared with the frame before such a message.
