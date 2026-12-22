@@ -134,6 +134,9 @@ Future<ShaderCook> cookShaders(
     '${work.path}/programs',
     constantsAsDefines: entry.constantsAsDefines,
   );
+  for (final dir in entry.includeDirs(project)) {
+    copyShaderBodies(dir, '${work.path}/programs');
+  }
   // The records come from the forms before the build moves them into the
   // folders of their shards.
   // impellerc defines the name of each `--define` without a value.
@@ -205,4 +208,20 @@ Future<ShaderCook> _cookManifest(
   final count = (jsonDecode(manifest) as Map).length;
   stamp.write(key, {'shaders': count});
   return ShaderCook(entry, current: false, shaders: count);
+}
+
+/// Copies the files in the `bodies` folders of the program tree [from] into
+/// the tree [to], where its programs include them by the same paths. Throws
+/// a [ProjectError] when [to] has another file at such a path.
+void copyShaderBodies(String from, String to) {
+  for (final f in Directory(from).listSync(recursive: true).whereType<File>()) {
+    final path = f.path.substring(from.length + 1).replaceAll(r'\', '/');
+    if (!path.split('/').contains('bodies')) continue;
+    final target = File('$to/$path');
+    if (target.existsSync()) {
+      throw ProjectError('Two program trees have the include $path.');
+    }
+    target.parent.createSync(recursive: true);
+    f.copySync(target.path);
+  }
 }

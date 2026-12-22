@@ -34,6 +34,7 @@ The README of each linked package gives its use, a short example and its platfor
 | [`prismarine_shaders`](packages/prismarine_shaders/README.md) | Shader bundles for impellerc, a cache of compiled shaders and precompiled Metal libraries |
 | [`prismarine_assets`](packages/prismarine_assets/README.md) | Readers and writers for glTF, KTX2 and PNG, with decoding of BC textures |
 | [`prismarine_jobs`](packages/prismarine_jobs/README.md) | A pool of worker isolates with priorities and cancellation, thread roles per OS and a check of free memory |
+| [`prismarine_gi`](packages/prismarine_gi/README.md) | Irradiance probes over a voxel copy of a scene, for bounce light in a renderer of your own |
 | [`prismarine_kept`](packages/prismarine_kept/README.md) | Maps, sets and lists that keep their storage when cleared |
 | [`prismarine_ecs`](packages/prismarine_ecs/README.md) | An entity-component store in native memory that several isolates read, with tables generated from a schema |
 | [`prismarine_snap`](packages/prismarine_snap/README.md) | Binary snapshots of object graphs that preserve the references between objects |

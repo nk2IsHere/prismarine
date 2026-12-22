@@ -9,6 +9,7 @@ precision highp float;
 #include "Pbr/bodies/blocks.glsl"
 #ifdef BLENDED
 #include "Pbr/bodies/indirect_block.glsl"
+#include "Gi/bodies/probe_block.glsl"
 #endif
 
 uniform texture2D baseColor; // t0
@@ -46,7 +47,7 @@ uniform texture2D skyIrradiance; // t11
 #define skyIrradiance_S s6
 uniform texture2D brdfLut; // t12
 #define brdfLut_S s5
-#include "Pbr/bodies/gi_probes.glsl"
+#include "Gi/bodies/gi_probes.glsl"
 #include "Pbr/bodies/sky_read.glsl"
 #include "Pbr/bodies/indirect_light.glsl"
 #else

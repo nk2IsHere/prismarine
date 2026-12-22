@@ -79,8 +79,8 @@ brightest 2 % and adapts towards a grey card at 0.18 with the compensation.
 
 ## Indirect light
 
-`buildGiVolume` marks the cells of a grid of about two million cells, 0.2 m for Sponza, that the triangles of the
-scenes touch. Each cell gets the base colour of its triangles from a small mip of their textures and their normal.
+The voxel copy and the probes are those of [prismarine_gi](gi.md). `buildGiVolume` marks the cells of a grid of about
+two million cells, 0.2 m for Sponza, that the triangles of the scenes touch. Each cell gets the base colour of its triangles from a small mip of their textures and their normal.
 The empty cells get their distance to the next marked cell and the closed parts inside walls are filled. Probes on a
 grid of at most 8,192 move away from the surfaces. A probe that sees the backs of surfaces is off. Each frame
 `gi.trace` sends `raysPerProbe` rays from `probesPerFrame` probes through the grid by the distances. A hit is lit by
@@ -95,8 +95,8 @@ depth buffer at half size and read the light of the last frame. The rest of the 
 in the reflected direction, mixed towards the filtered sky by the share of the sky that the probe sees there. The
 ambient occlusion is the scalable estimate of McGuire, Mara and Luebke at half size.
 
-`probeIrradiance(position, direction, view)` of `shaders/programs/Pbr/bodies/gi_probes.glsl` gives any stage the
-irradiance of the probes, with a zero `view` for a point without a surface. It needs the `Indirect` block, the textures
+`probeIrradiance(position, direction, view)` of `Gi/bodies/gi_probes.glsl` gives any stage the irradiance of the
+probes, with a zero `view` for a point without a surface. It needs the `Probes` block, the textures
 `giIrradiance` and `giDistance` with the sampler s5 and the texel buffer `giProbes`. The fog reads its ambient light
 from it. `settings.gi.debugView` shows the diffuse light, the occlusion, the reflections or the probes as spheres.
 
@@ -190,8 +190,8 @@ on the Mac.
 
 ## Shaders
 
-The sources are in `shaders/programs/Pbr/`. An app lists them in its `prismarine.yaml` and the [cook](cook.md) builds
-them with the impellerc of the patched engine into `<out>/bundle/<backend>/Pbr.0.shaderbundle.gz` for Metal and Vulkan
+The sources are in `shaders/programs/Pbr/`. An app lists them in its `prismarine.yaml` with `includes:
+[prismarine_gi]` for the parts of the probes and the [cook](cook.md) builds them with the impellerc of the patched engine into `<out>/bundle/<backend>/Pbr.0.shaderbundle.gz` for Metal and Vulkan
 and writes the interface of each shader into `<out>/records.json`. The app carries both as assets and passes them to
 `PbrShaderBundle.load`. A shader that the bundle lacks fails with its id and `prismarine cook` as the fix.
 `pbrEngineFeatures` holds the feature bits of the engine that the renderer needs, compute and the added bindings.

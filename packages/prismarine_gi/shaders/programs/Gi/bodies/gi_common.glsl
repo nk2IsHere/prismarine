@@ -1,4 +1,6 @@
 // The helpers of the indirect light that read no block.
+#ifndef GI_COMMON
+#define GI_COMMON
 const float PI = 3.14159265;
 
 vec2 signNotZero(vec2 v) {
@@ -39,3 +41,4 @@ vec3 fibonacci(int i, int n) {
   float r = sqrt(max(1.0 - y * y, 0.0));
   return vec3(r * cos(phi), y, r * sin(phi));
 }
+#endif

@@ -4,6 +4,7 @@
 precision highp float;
 #include "Pbr/bodies/frame_block.glsl"
 #include "Pbr/bodies/indirect_block.glsl"
+#include "Gi/bodies/probe_block.glsl"
 
 uniform texture2D depth; // t0
 uniform sampler s5;
@@ -26,7 +27,7 @@ uniform texture2D skyIrradiance; // t7
 uniform texture2D brdfLut; // t8
 #define brdfLut_S s5
 
-#include "Pbr/bodies/gi_probes.glsl"
+#include "Gi/bodies/gi_probes.glsl"
 #include "Pbr/bodies/sky_read.glsl"
 #include "Pbr/bodies/indirect_light.glsl"
 

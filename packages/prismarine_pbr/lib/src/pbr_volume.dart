@@ -62,6 +62,7 @@ class PbrVolume {
     required Map<String, TargetSpec> targets,
     required Map<Uint8List, Uint8List> blocks,
     required Uint8List indirect,
+    required Uint8List probes,
     required Map<String, TextureRef> indirectTextures,
     required Map<int, SamplerState> indirectSamplers,
   }) {
@@ -99,7 +100,12 @@ class PbrVolume {
         PbrVolumeShaderIds.inject,
         [groups[0], groups[1], _d],
         StageResources(
-          blocks: {'Frame': frame, 'Volume': role.block, 'Indirect': indirect},
+          blocks: {
+            'Frame': frame,
+            'Volume': role.block,
+            'Indirect': indirect,
+            'Probes': probes,
+          },
           textures: {
             ...shadows,
             ...indirectTextures,

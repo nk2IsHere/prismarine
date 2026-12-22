@@ -3,11 +3,11 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:prismarine_frame/prismarine_frame.dart';
+import 'package:prismarine_gi/prismarine_gi.dart';
 import 'package:prismarine_scene/model.dart';
 import 'package:vector_math/vector_math_64.dart';
 
 import 'gi/gi_passes.dart';
-import 'gi/gi_volume.dart';
 import 'pbr_blocks.dart';
 import 'pbr_point_shadows.dart';
 import 'pbr_post.dart';
@@ -224,6 +224,7 @@ class PbrBuilder {
                     'Frame': frameRole.block,
                     'Draw': block,
                     'Indirect': gi.role.block,
+                    'Probes': gi.probeRole.block,
                   },
                   textures: {...pixel, ...giTextures},
                   samplers: {..._samplers, ...GiPasses.samplers},
@@ -340,7 +341,8 @@ class PbrBuilder {
     final blocks = HashMap<Uint8List, Uint8List>.identity()
       ..[frameRole.block] = _frame.bytes
       ..[shadowRole.block] = _shadowFrame.bytes
-      ..[gi.role.block] = gi.block.bytes;
+      ..[gi.role.block] = gi.block.bytes
+      ..[gi.probeRole.block] = gi.probeBytes;
     final passes = <PassPlan>[
       RenderPassPlan(
         'shadow',
@@ -394,6 +396,7 @@ class PbrBuilder {
         targets: targets,
         blocks: blocks,
         indirect: gi.role.block,
+        probes: gi.probeRole.block,
         indirectTextures: giTextures,
         indirectSamplers: GiPasses.samplers,
       ),

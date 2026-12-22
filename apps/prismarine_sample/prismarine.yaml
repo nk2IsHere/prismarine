@@ -4,6 +4,7 @@ shaders:
   pbr:
     package: prismarine_pbr
     programs: shaders/programs
+    includes: [prismarine_gi]
     out: shaders_generated
     shard: 100
     impellerc-args: [--metal-version=2.3]

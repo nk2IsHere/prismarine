@@ -3,7 +3,7 @@
 // sum over a small mip of the sky map.
 precision highp float;
 layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
-#include "Pbr/bodies/gi_common.glsl"
+#include "Gi/bodies/gi_common.glsl"
 
 uniform texture2D source; // t0
 uniform sampler s5;

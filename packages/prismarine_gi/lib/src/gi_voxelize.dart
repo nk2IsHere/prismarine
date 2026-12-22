@@ -1,11 +1,9 @@
-import 'dart:io';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:prismarine_assets/prismarine_assets.dart';
-import 'package:prismarine_scene/model.dart';
 import 'package:vector_math/vector_math_64.dart';
 
+import 'gi_mesh.dart';
 import 'gi_volume.dart';
 
 /// The cells of the voxel copy while it is built: the sums of the samples
@@ -23,8 +21,8 @@ class VoxelGrid {
   final sceneMin = Vector3.zero(), sceneMax = Vector3.zero();
 
   // Per cell the weight, the weighted red, green and blue, the weighted
-  // normal and the weight of double-sided samples.
-  static const _fields = 8;
+  // normal, the weight of double-sided samples and the weighted emission.
+  static const _fields = 9;
   final Float32List _sums;
 
   /// The Chebyshev distance of each cell to the next marked or solid cell
@@ -48,6 +46,7 @@ class VoxelGrid {
     double b,
     Vector3 n,
     bool twoSided,
+    double emission,
   ) {
     final cx = ((x - origin.x) / cell).floor();
     final cy = ((y - origin.y) / cell).floor();
@@ -65,6 +64,7 @@ class VoxelGrid {
     s[at + 5] += w * n.y;
     s[at + 6] += w * n.z;
     if (twoSided) s[at + 7] += w;
+    s[at + 8] += w * emission;
   }
 
   /// The distance in cells from the point [p] to the next marked or solid
@@ -247,7 +247,13 @@ class VoxelGrid {
         if (s[i * _fields + 7] > 0.5 * w || len < 0.5 * w) {
           flags |= GiVolume.doubleSided;
         }
-        word1 = (ox & 0xff) | (oy & 0xff) << 8 | flags << 16;
+        // The emission from 0 to 16 as its square root.
+        final e = math.sqrt((s[i * _fields + 8] / w).clamp(0, 16) / 16);
+        word1 =
+            (ox & 0xff) |
+            (oy & 0xff) << 8 |
+            flags << 16 |
+            (e * 255).round() << 24;
       }
       out[i * 2] = word0;
       out[i * 2 + 1] = word1;
@@ -269,64 +275,24 @@ class VoxelGrid {
   }
 }
 
-/// The base colour texture of a material at a small mip level, in linear
-/// light.
-class _Texture {
-  _Texture(this.width, this.height, this.rgba);
-  final int width, height;
-  final Float32List rgba;
-
-  static _Texture? read(String path) {
-    final file = File(path);
-    if (!file.existsSync()) return null;
-    final k = readKtx2(file.readAsBytesSync());
-    if (k.format != Ktx2Format.rgba8 && k.format != Ktx2Format.rgba8Srgb) {
-      return null;
-    }
-    var level = 0, w = k.width, h = k.height;
-    while (level + 1 < k.levels.length && math.max(w, h) > 64) {
-      level++;
-      w = math.max(1, w >> 1);
-      h = math.max(1, h >> 1);
-    }
-    final bytes = k.levels[level];
-    final out = Float32List(w * h * 4);
-    for (var i = 0; i < w * h; i++) {
-      for (var c = 0; c < 3; c++) {
-        out[i * 4 + c] = _linear[bytes[i * 4 + c]];
-      }
-      out[i * 4 + 3] = bytes[i * 4 + 3] / 255;
-    }
-    return _Texture(w, h, out);
-  }
-
-  /// The texel at [u], [v] with wrapping, its first channel at the index
-  /// that it returns.
-  int at(double u, double v) {
-    var x = (u * width).floor() % width;
-    var y = (v * height).floor() % height;
-    if (x < 0) x += width;
-    if (y < 0) y += height;
-    return (x + y * width) * 4;
-  }
-
-  static final _linear = Float32List.fromList([
-    for (var i = 0; i < 256; i++)
-      i / 255 <= 0.04045
-          ? i / 255 / 12.92
-          : math.pow((i / 255 + 0.055) / 1.055, 2.4).toDouble(),
-  ]);
-}
-
-/// Marks the cells of a grid of about [maxCells] cells around the draws of
-/// [docs] with their base colours and normals. Then measures the distances
-/// and fills the closed parts.
-VoxelGrid voxelize(List<GltfDocument> docs, int maxCells) {
+/// Marks the cells of a grid of about [maxCells] cells around [meshes], or
+/// over [min] to [max], with their colours and normals. Then measures the
+/// distances and fills the closed parts. Triangles outside the grid are left
+/// out.
+VoxelGrid voxelize(
+  List<GiMesh> meshes,
+  int maxCells, {
+  Vector3? min,
+  Vector3? max,
+}) {
   final lo = Vector3.all(double.infinity), hi = Vector3.all(-double.infinity);
-  final models = [for (final d in docs) GltfModel.read(d)];
-  for (final m in models) {
-    Vector3.min(lo, m.min, lo);
-    Vector3.max(hi, m.max, hi);
+  for (final m in meshes) {
+    m.bounds(lo, hi);
+  }
+  if (min != null) Vector3.max(lo, min, lo);
+  if (max != null) Vector3.min(hi, max, hi);
+  if (!(lo.x <= hi.x && lo.y <= hi.y && lo.z <= hi.z)) {
+    throw ArgumentError('The grid has no part of a mesh.');
   }
   final size = hi - lo;
   final volume =
@@ -343,8 +309,8 @@ VoxelGrid voxelize(List<GltfDocument> docs, int maxCells) {
   );
   grid.sceneMin.setFrom(lo);
   grid.sceneMax.setFrom(hi);
-  for (final (i, doc) in docs.indexed) {
-    _addDocument(grid, doc, models[i]);
+  for (final m in meshes) {
+    _mark(grid, m);
   }
   grid.measure();
   // A closed part with a cell 0.75 m or more from its surfaces is a room.
@@ -353,115 +319,87 @@ VoxelGrid voxelize(List<GltfDocument> docs, int maxCells) {
   return grid;
 }
 
-void _addDocument(VoxelGrid grid, GltfDocument doc, GltfModel model) {
-  final images = doc.list('images');
-  final textures = <int, _Texture?>{};
-  _Texture? texture(int? image) {
-    if (image == null || image >= images.length) return null;
-    return textures.putIfAbsent(image, () {
-      final uri = images[image]['uri'];
-      if (uri is! String || !uri.endsWith('.ktx2')) return null;
-      return _Texture.read('${doc.dir}/${Uri.decodeComponent(uri)}');
-    });
-  }
-
-  final floats = <int, Float32List>{};
-  final indices = <int, Uint32List>{};
-  final meshes = doc.list('meshes');
+void _mark(VoxelGrid grid, GiMesh m) {
   final a = Vector3.zero(), b = Vector3.zero(), c = Vector3.zero();
   final e1 = Vector3.zero(), e2 = Vector3.zero(), n = Vector3.zero();
-  for (final root in importSceneNodes(doc)) {
-    root.walk((node) {
-      final mesh = node.mesh;
-      if (mesh == null) return;
-      final world = node.world;
-      for (final prim
-          in (meshes[mesh]['primitives'] as List)
-              .cast<Map<String, Object?>>()) {
-        if (((prim['mode'] as int?) ?? 4) != 4) continue;
-        final attrs = (prim['attributes'] as Map).cast<String, int>();
-        final posAt = attrs['POSITION'];
-        if (posAt == null) continue;
-        final material = prim['material'] as int?;
-        final m = material == null || material >= model.materials.length
-            ? ModelMaterial.fallback()
-            : model.materials[material];
-        if (m.alphaMode == AlphaMode.blend) continue;
-        final pos = floats[posAt] ??= doc.floats(posAt);
-        final uvAt = attrs['TEXCOORD_0'];
-        final uv = uvAt == null ? null : floats[uvAt] ??= doc.floats(uvAt);
-        final idxAt = prim['indices'] as int?;
-        final idx = idxAt == null
-            ? Uint32List.fromList([for (var i = 0; i < pos.length ~/ 3; i++) i])
-            : indices[idxAt] ??= doc.uints(idxAt);
-        final tex = texture(m.baseColor);
-        final f = m.baseColorFactor;
-        final masked = m.alphaMode == AlphaMode.mask;
-        for (var t = 0; t + 2 < idx.length; t += 3) {
-          final i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
-          a.setValues(pos[i0 * 3], pos[i0 * 3 + 1], pos[i0 * 3 + 2]);
-          b.setValues(pos[i1 * 3], pos[i1 * 3 + 1], pos[i1 * 3 + 2]);
-          c.setValues(pos[i2 * 3], pos[i2 * 3 + 1], pos[i2 * 3 + 2]);
-          world
-            ..transform3(a)
-            ..transform3(b)
-            ..transform3(c);
-          e1
-            ..setFrom(b)
-            ..sub(a);
-          e2
-            ..setFrom(c)
-            ..sub(a);
-          e1.crossInto(e2, n);
-          final area = n.length * 0.5;
-          if (area <= 0) continue;
-          n.scale(0.5 / area);
-          final edge = math.max(
-            e1.length,
-            math.max(e2.length, b.distanceTo(c)),
-          );
-          final steps = math.max(1, (edge / (grid.cell * 0.5)).ceil());
-          final samples = (steps + 1) * (steps + 2) ~/ 2;
-          final w = steps == 1 ? area : area / samples;
-          for (var si = 0; si <= steps; si++) {
-            for (var sj = 0; sj + si <= steps; sj++) {
-              // The centre of the triangle for a triangle of one step.
-              final s = steps == 1 ? 1 / 3 : si / steps;
-              final r = steps == 1 ? 1 / 3 : sj / steps;
-              var red = f[0], green = f[1], blue = f[2];
-              if (tex != null && uv != null) {
-                final u =
-                    uv[i0 * 2] +
-                    (uv[i1 * 2] - uv[i0 * 2]) * s +
-                    (uv[i2 * 2] - uv[i0 * 2]) * r;
-                final v =
-                    uv[i0 * 2 + 1] +
-                    (uv[i1 * 2 + 1] - uv[i0 * 2 + 1]) * s +
-                    (uv[i2 * 2 + 1] - uv[i0 * 2 + 1]) * r;
-                final at = tex.at(u, v);
-                final px = tex.rgba;
-                if (masked && px[at + 3] * f[3] < m.alphaCutoff) continue;
-                red *= px[at];
-                green *= px[at + 1];
-                blue *= px[at + 2];
-              }
-              grid.add(
-                a.x + e1.x * s + e2.x * r,
-                a.y + e1.y * s + e2.y * r,
-                a.z + e1.z * s + e2.z * r,
-                w,
-                red,
-                green,
-                blue,
-                n,
-                m.doubleSided,
-              );
-              if (steps == 1) break;
-            }
-            if (steps == 1) break;
-          }
-        }
+  final pos = m.positions, idx = m.indices, normals = m.normals;
+  final uv = m.uvs, tex = m.texture, f = m.color, emission = m.emission;
+  final end =
+      grid.origin +
+      Vector3(grid.nx * grid.cell, grid.ny * grid.cell, grid.nz * grid.cell);
+  bool outside(double x, double y, double z, double lo, double hi) =>
+      x < lo && y < lo && z < lo || x > hi && y > hi && z > hi;
+  for (var t = 0; t + 2 < idx.length; t += 3) {
+    final i0 = idx[t], i1 = idx[t + 1], i2 = idx[t + 2];
+    a.setValues(pos[i0 * 3], pos[i0 * 3 + 1], pos[i0 * 3 + 2]);
+    b.setValues(pos[i1 * 3], pos[i1 * 3 + 1], pos[i1 * 3 + 2]);
+    c.setValues(pos[i2 * 3], pos[i2 * 3 + 1], pos[i2 * 3 + 2]);
+    if (outside(a.x, b.x, c.x, grid.origin.x, end.x) ||
+        outside(a.y, b.y, c.y, grid.origin.y, end.y) ||
+        outside(a.z, b.z, c.z, grid.origin.z, end.z)) {
+      continue;
+    }
+    e1
+      ..setFrom(b)
+      ..sub(a);
+    e2
+      ..setFrom(c)
+      ..sub(a);
+    e1.crossInto(e2, n);
+    final area = n.length * 0.5;
+    if (area <= 0) continue;
+    n.scale(0.5 / area);
+    if (normals != null) {
+      var side = 0.0;
+      for (final i in [i0, i1, i2]) {
+        side +=
+            normals[i * 3] * n.x +
+            normals[i * 3 + 1] * n.y +
+            normals[i * 3 + 2] * n.z;
       }
-    });
+      if (side < 0) n.negate();
+    }
+    final edge = math.max(e1.length, math.max(e2.length, b.distanceTo(c)));
+    final steps = math.max(1, (edge / (grid.cell * 0.5)).ceil());
+    final samples = (steps + 1) * (steps + 2) ~/ 2;
+    final w = steps == 1 ? area : area / samples;
+    for (var si = 0; si <= steps; si++) {
+      for (var sj = 0; sj + si <= steps; sj++) {
+        // The centre of the triangle for a triangle of one step.
+        final s = steps == 1 ? 1 / 3 : si / steps;
+        final r = steps == 1 ? 1 / 3 : sj / steps;
+        var red = f[0], green = f[1], blue = f[2];
+        if (tex != null && uv != null) {
+          final u =
+              uv[i0 * 2] +
+              (uv[i1 * 2] - uv[i0 * 2]) * s +
+              (uv[i2 * 2] - uv[i0 * 2]) * r;
+          final v =
+              uv[i0 * 2 + 1] +
+              (uv[i1 * 2 + 1] - uv[i0 * 2 + 1]) * s +
+              (uv[i2 * 2 + 1] - uv[i0 * 2 + 1]) * r;
+          final at = tex.at(u, v);
+          final px = tex.rgba;
+          if (m.alphaCutoff > 0 && px[at + 3] * f[3] < m.alphaCutoff) continue;
+          red *= px[at];
+          green *= px[at + 1];
+          blue *= px[at + 2];
+        }
+        grid.add(
+          a.x + e1.x * s + e2.x * r,
+          a.y + e1.y * s + e2.y * r,
+          a.z + e1.z * s + e2.z * r,
+          w,
+          red,
+          green,
+          blue,
+          n,
+          m.doubleSided,
+          emission == null ? 0 : emission(red, green, blue),
+        );
+        if (steps == 1) break;
+      }
+      if (steps == 1) break;
+    }
   }
 }

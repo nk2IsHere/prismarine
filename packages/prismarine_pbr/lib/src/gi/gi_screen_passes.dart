@@ -35,7 +35,11 @@ extension GiScreenPasses on GiPasses {
       viewport: viewport,
       vertexResources: StageResources(),
       pixelResources: StageResources(
-        blocks: {'Frame': frame, 'Indirect': indirect},
+        blocks: {
+          'Frame': frame,
+          'Indirect': indirect,
+          'Probes': probeRole.block,
+        },
         textures: textures,
         samplers: GiPasses.samplers,
       ),
@@ -180,11 +184,15 @@ extension GiScreenPasses on GiPasses {
               state: const DrawState(cull: 'none'),
               viewport: view,
               vertexResources: StageResources(
-                blocks: {'Frame': frame, 'Indirect': indirect},
+                blocks: {
+                  'Frame': frame,
+                  'Indirect': indirect,
+                  'Probes': probeRole.block,
+                },
                 textures: {'giProbes': textures['giProbes']!},
               ),
               pixelResources: StageResources(
-                blocks: {'Indirect': indirect},
+                blocks: {'Indirect': indirect, 'Probes': probeRole.block},
                 textures: {
                   'giIrradiance': const TargetTexture(GiTargets.giIrradiance),
                 },

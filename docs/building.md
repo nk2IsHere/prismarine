@@ -125,6 +125,7 @@ shaders:
   pbr:
     package: prismarine_pbr
     programs: shaders/programs
+    includes: [prismarine_gi]
     out: shaders_generated
     shard: 100
     impellerc-args: [--metal-version=2.3]
@@ -144,6 +145,7 @@ assets:
 | `shaders.<id>.programs` | A tree of shader programs, a folder for each effect such as `programs/Pbr/` with a `bodies` folder for the files that programs include |
 | `shaders.<id>.manifest` | A shader bundle manifest of impellerc, in place of `programs` |
 | `shaders.<id>.package` | The package that holds `programs` or `manifest`. Without it the path is relative to the app |
+| `shaders.<id>.includes` | Packages whose `shaders/programs` holds `bodies` folders that the programs include, such as `prismarine_gi` |
 | `shaders.<id>.out` | The folder of the bundles and `records.json`, or the bundle file of a manifest |
 | `shaders.<id>.backends` | The backends of the bundles, `metal` and `vulkan` by default |
 | `shaders.<id>.shard` | The number of shaders in one bundle file, 25 by default |

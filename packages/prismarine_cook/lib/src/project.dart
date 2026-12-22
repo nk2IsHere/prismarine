@@ -221,6 +221,7 @@ class ShaderEntry {
     this.id,
     this.package,
     this.programs,
+    this.includes,
     this.manifest,
     this.out,
     this.backends,
@@ -235,6 +236,7 @@ class ShaderEntry {
     _onlyKeys(m, const {
       'package',
       'programs',
+      'includes',
       'manifest',
       'out',
       'backends',
@@ -270,10 +272,14 @@ class ShaderEntry {
     if (m['programs'] == null && m['manifest'] == null) {
       throw ProjectError('$where: set programs or manifest.');
     }
+    if (m['includes'] != null && m['programs'] == null) {
+      throw ProjectError('$where: includes needs programs.');
+    }
     return ShaderEntry._(
       id,
       m['package'] == null ? null : _string(m, 'package', where),
       m['programs'] == null ? null : _string(m, 'programs', where),
+      m['includes'] == null ? const [] : _strings(m, 'includes', where),
       m['manifest'] == null ? null : _string(m, 'manifest', where),
       _string(m, 'out', where),
       backends,
@@ -292,6 +298,10 @@ class ShaderEntry {
 
   /// A program tree of prismarine_shaders, or null for a [manifest].
   final String? programs;
+
+  /// The packages whose `shaders/programs` holds `bodies` folders that the
+  /// programs include, none by default.
+  final List<String> includes;
 
   /// A shader bundle manifest of impellerc, or null for [programs]. Its
   /// files are relative to the folder of the package.
@@ -320,6 +330,20 @@ class ShaderEntry {
   /// package is not in the package config of [project].
   String programsDir(Project project) => '${baseDir(project)}/$programs';
 
+  /// The program folders of [includes]. Throws a [ProjectError] when a
+  /// package is not in the package config of [project] or has no such folder.
+  List<String> includeDirs(Project project) => [
+    for (final name in includes)
+      if (project.packageRoot(name) case final root?
+          when Directory('$root/shaders/programs').existsSync())
+        '$root/shaders/programs'
+      else
+        throw ProjectError(
+          'shaders.$id: includes: no package $name with a folder '
+          'shaders/programs in the package config of the app.',
+        ),
+  ];
+
   /// The folder of [package], or of the app when [package] is null. Throws a
   /// [ProjectError] when the package is not in the package config.
   String baseDir(Project project) {
@@ -335,7 +359,9 @@ class ShaderEntry {
 
   /// The source files and folders of the entry, the inputs of its key.
   List<String> sources(Project project) {
-    if (programs != null) return [programsDir(project)];
+    if (programs != null) {
+      return [programsDir(project), ...includeDirs(project)];
+    }
     final base = baseDir(project);
     final m = File('$base/$manifest');
     if (!m.existsSync()) {

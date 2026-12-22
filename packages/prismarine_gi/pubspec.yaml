@@ -1,0 +1,13 @@
+name: prismarine_gi
+description: The voxel copy of a scene, the irradiance probes over it and the shader parts that trace and read them.
+publish_to: none
+environment:
+  sdk: ^3.10.0
+resolution: workspace
+dependencies:
+  prismarine_math:
+    path: ../prismarine_math
+  vector_math: ^2.1.4
+dev_dependencies:
+  lints: ^6.1.0
+  test: ^1.33.0

@@ -132,6 +132,32 @@ assets:
       expect(() => Project.load('$tmp/app'), throwsA(isA<ProjectError>()));
     });
 
+    test('the programs include the bodies of other packages', () {
+      write('app/pubspec.yaml', 'name: demo\n');
+      write(
+        'app/prismarine.yaml',
+        'shaders:\n  a:\n    programs: p\n    out: o\n    includes: [light]\n',
+      );
+      write(
+        'app/.dart_tool/package_config.json',
+        '{"packages": [{"name": "light", "rootUri": "../../light"}]}',
+      );
+      final project = Project.load('$tmp/app')!;
+      final e = project.shaders.single;
+      expect(() => e.includeDirs(project), throwsA(isA<ProjectError>()));
+      write('light/shaders/programs/Light/bodies/sun.glsl', 'sun');
+      write('light/shaders/programs/Light/sun.frag', 'program');
+      final dir = e.includeDirs(project).single;
+      expect(e.sources(project), contains(dir));
+      copyShaderBodies(dir, '$tmp/work');
+      expect(File('$tmp/work/Light/bodies/sun.glsl').readAsStringSync(), 'sun');
+      expect(File('$tmp/work/Light/sun.frag').existsSync(), isFalse);
+      expect(
+        () => copyShaderBodies(dir, '$tmp/work'),
+        throwsA(isA<ProjectError>()),
+      );
+    });
+
     test('an unknown key fails with the keys of the section', () {
       write('app/prismarine.yaml', 'shaders:\n  a:\n    program: x\n');
       expect(

@@ -12,6 +12,8 @@ dependencies:
     path: ../prismarine_assets
   prismarine_frame:
     path: ../prismarine_frame
+  prismarine_gi:
+    path: ../prismarine_gi
   prismarine_math:
     path: ../prismarine_math
   prismarine_render:

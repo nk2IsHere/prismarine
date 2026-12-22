@@ -2,13 +2,13 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:prismarine_frame/prismarine_frame.dart';
+import 'package:prismarine_gi/prismarine_gi.dart';
 import 'package:vector_math/vector_math_64.dart';
 
 import '../pbr_gi_settings.dart';
 import '../pbr_point_shadows.dart' show pointShadowAtlas;
 import '../pbr_settings.dart';
 import 'gi_block.dart';
-import 'gi_volume.dart';
 
 part 'gi_screen_passes.dart';
 
@@ -53,13 +53,18 @@ class GiPasses {
   final block = IndirectBlock();
   final role = FrameRole('pbr.indirect');
 
+  /// The probes of [volume] in the last plan and the role of their block.
+  GiProbes? probes;
+  final probeRole = FrameRole('pbr.probes');
+  final _noProbes = ProbeBlock();
+
+  /// The bytes of the probes' block for a frame.
+  Uint8List get probeBytes => (probes?.block ?? _noProbes).bytes;
+
   /// The number of frames written so far.
   int frameIndex = 0;
 
-  int _first = 0, _count = 0;
-  double _updates = 0;
-  GiVolume? _volumeOf;
-  Uint8List _voxels = Uint8List(16), _probes = Uint8List(16);
+  static final _noProbeData = Uint8List(16);
   final _previous = Matrix4.identity(), _inverse = Matrix4.identity();
   bool _hasPrevious = false;
 
@@ -83,8 +88,11 @@ class GiPasses {
     return (h * 31 + settings.debugView.index) & 0x3fffffff;
   }
 
-  int get _tiles => math.max(1, math.sqrt(volume!.probeCount).ceil());
-  int get _rows => (volume!.probeCount + _tiles - 1) ~/ _tiles;
+  // alloc-cold: a new plan.
+  void _takeVolume() {
+    final v = volume;
+    if (!identical(v, probes?.volume)) probes = v == null ? null : GiProbes(v);
+  }
 
   // alloc-cold: a new plan.
   /// Adds the targets of the indirect light for a view of [width] by
@@ -93,22 +101,7 @@ class GiPasses {
     _width = width;
     _height = height;
     _historyFrames = 0;
-    final v = volume;
-    if (!identical(v, _volumeOf)) {
-      _volumeOf = v;
-      _updates = 0;
-      _first = 0;
-      if (v != null) {
-        _voxels = v.voxels.buffer.asUint8List(
-          v.voxels.offsetInBytes,
-          v.voxels.lengthInBytes,
-        );
-        _probes = v.probes.buffer.asUint8List(
-          v.probes.offsetInBytes,
-          v.probes.lengthInBytes,
-        );
-      }
-    }
+    _takeVolume();
     const hdr = 'R16G16B16A16_FLOAT';
     targets[GiTargets.gbufferNormal] = TargetSpec(width, height, hdr);
     targets[GiTargets.gbufferAlbedo] = TargetSpec(
@@ -137,23 +130,25 @@ class GiPasses {
       storage: true,
     );
     targets[GiTargets.brdfLut] = const TargetSpec(64, 64, hdr, storage: true);
-    if (v != null) {
-      _count = math.min(settings.probesPerFrame, v.activeCount);
+    if (probes case final p?) {
+      p
+        ..raysPerProbe = settings.raysPerProbe
+        ..probesPerUpdate = settings.probesPerFrame;
       targets[GiTargets.giRays] = TargetSpec(
-        settings.raysPerProbe,
-        math.max(_count, 1),
+        p.rayWidth,
+        p.rayHeight,
         hdr,
         storage: true,
       );
       for (final (name, side) in const [
-        (GiTargets.giIrradiance, 8),
-        (GiTargets.giIrradianceNext, 8),
-        (GiTargets.giDistance, 16),
-        (GiTargets.giDistanceNext, 16),
+        (GiTargets.giIrradiance, GiProbes.irradianceTile),
+        (GiTargets.giIrradianceNext, GiProbes.irradianceTile),
+        (GiTargets.giDistance, GiProbes.distanceTile),
+        (GiTargets.giDistanceNext, GiProbes.distanceTile),
       ]) {
         targets[name] = TargetSpec(
-          _tiles * side,
-          _rows * side,
+          p.tiles * side,
+          p.rows * side,
           hdr,
           storage: true,
         );
@@ -233,17 +228,18 @@ class GiPasses {
       ),
     ];
     if (!_probesOn) return passes;
-    final probes = BufferTexture(_probes, 'R32G32B32A32_FLOAT');
-    final rows = math.max(_count, 1);
+    final of = probes!, block = probeRole.block;
+    final data = BufferTexture(of.probeBytes, 'R32G32B32A32_FLOAT');
+    final rows = of.rayHeight;
     passes.addAll([
       DispatchPlan(
         'gi.trace',
         _traceShader,
-        [(settings.raysPerProbe + 31) ~/ 32, rows, 1],
+        [of.traceGroups, rows, 1],
         StageResources(
-          blocks: {'Frame': frame, 'Indirect': indirect},
+          blocks: {'Frame': frame, 'Indirect': indirect, 'Probes': block},
           textures: {
-            'giProbes': probes,
+            'giProbes': data,
             'giIrradiance': const TargetTexture(GiTargets.giIrradiance),
             'giDistance': const TargetTexture(GiTargets.giDistance),
             'skyEnv': const TargetTexture(GiTargets.skyEnv, mips: _skyMips),
@@ -252,7 +248,7 @@ class GiPasses {
           },
           samplers: const {5: _linearClamp, 6: _equirect, 4: _shadowCompare},
           storage: {
-            'RawVoxels': InlineBuffer(_voxels),
+            'RawVoxels': InlineBuffer(of.voxelBytes),
             'giRays': const ImageRef(GiTargets.giRays),
           },
         ),
@@ -262,9 +258,9 @@ class GiPasses {
         _blendShader,
         [rows, 1, 1],
         StageResources(
-          blocks: {'Indirect': indirect},
+          blocks: {'Probes': block},
           textures: {
-            'giProbes': probes,
+            'giProbes': data,
             'giRays': const TargetTexture(GiTargets.giRays),
             'giIrradiance': const TargetTexture(GiTargets.giIrradiance),
             'giDistance': const TargetTexture(GiTargets.giDistance),
@@ -281,9 +277,9 @@ class GiPasses {
         _copyShader,
         [rows, 1, 1],
         StageResources(
-          blocks: {'Indirect': indirect},
+          blocks: {'Probes': block},
           textures: {
-            'giProbes': probes,
+            'giProbes': data,
             'giIrradianceNext': const TargetTexture(GiTargets.giIrradianceNext),
             'giDistanceNext': const TargetTexture(GiTargets.giDistanceNext),
           },
@@ -311,22 +307,28 @@ class GiPasses {
   // alloc-cold: a new plan.
   /// The textures of the indirect light that a pixel shader reads, with
   /// stand-ins for the targets that the plan lacks.
-  Map<String, TextureRef> get textures => {
-    'giIrradiance': volume == null
-        ? _black
-        : const TargetTexture(GiTargets.giIrradiance),
-    'giDistance': volume == null
-        ? _black
-        : const TargetTexture(GiTargets.giDistance),
-    'giProbes': BufferTexture(_probes, 'R32G32B32A32_FLOAT'),
-    'skyEnv': const TargetTexture(GiTargets.skyEnv, mips: _skyMips),
-    'skySpecular': const TargetTexture(
-      GiTargets.skySpecular,
-      mips: _specularMips,
-    ),
-    'skyIrradiance': const TargetTexture(GiTargets.skyIrradiance),
-    'brdfLut': const TargetTexture(GiTargets.brdfLut),
-  };
+  Map<String, TextureRef> get textures {
+    _takeVolume();
+    return {
+      'giIrradiance': volume == null
+          ? _black
+          : const TargetTexture(GiTargets.giIrradiance),
+      'giDistance': volume == null
+          ? _black
+          : const TargetTexture(GiTargets.giDistance),
+      'giProbes': BufferTexture(
+        probes?.probeBytes ?? _noProbeData,
+        'R32G32B32A32_FLOAT',
+      ),
+      'skyEnv': const TargetTexture(GiTargets.skyEnv, mips: _skyMips),
+      'skySpecular': const TargetTexture(
+        GiTargets.skySpecular,
+        mips: _specularMips,
+      ),
+      'skyIrradiance': const TargetTexture(GiTargets.skyIrradiance),
+      'brdfLut': const TargetTexture(GiTargets.brdfLut),
+    };
+  }
 
   /// The samplers of the pixel shaders that read [textures].
   static const samplers = {5: _linearClamp, 6: _equirect};
@@ -371,61 +373,11 @@ class GiPasses {
       );
     _historyFrames++;
     _previous.setFrom(viewProjection);
-    final v = volume;
-    if (v != null) {
-      final active = math.max(v.activeCount, 1);
-      // The first update of a probe replaces what its texels held.
-      final cycle = _updates.floor();
-      final h = cycle == 0
-          ? 0.0
-          : math.min(settings.hysteresis, 1 - 1 / (1 + cycle));
-      _updates += _count / active;
-      b
-        ..floats(
-          IndirectBlock.probeOrigin,
-          v.probeOrigin.x,
-          v.probeOrigin.y,
-          v.probeOrigin.z,
-          v.spacing,
-        )
-        ..floats(
-          IndirectBlock.probeCounts,
-          v.px.toDouble(),
-          v.py.toDouble(),
-          v.pz.toDouble(),
-          _tiles.toDouble(),
-        )
-        ..floats(
-          IndirectBlock.atlas,
-          1 / (_tiles * 8),
-          1 / (_rows * 8),
-          1 / (_tiles * 16),
-          1 / (_rows * 16),
-        )
-        ..floats(
-          IndirectBlock.trace,
-          _first.toDouble(),
-          _count.toDouble(),
-          active.toDouble(),
-          settings.raysPerProbe.toDouble(),
-        )
-        ..rotation(frameIndex)
-        ..floats(
-          IndirectBlock.voxelOrigin,
-          v.origin.x,
-          v.origin.y,
-          v.origin.z,
-          v.cell,
-        )
-        ..floats(
-          IndirectBlock.voxelCounts,
-          v.nx.toDouble(),
-          v.ny.toDouble(),
-          v.nz.toDouble(),
-          v.spacing * 1.5,
-        )
-        ..floats(IndirectBlock.probeParams, h, settings.bounce, 0.25, 0.1);
-      _first = (_first + _count) % active;
+    if (probes case final p?) {
+      p
+        ..bounce = settings.bounce
+        ..hysteresis = settings.hysteresis
+        ..advance();
     }
     final p = projection.storage;
     b

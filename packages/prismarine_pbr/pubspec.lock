@@ -262,6 +262,13 @@ packages:
       relative: true
     source: path
     version: "0.0.0"
+  prismarine_gi:
+    dependency: "direct main"
+    description:
+      path: "../prismarine_gi"
+      relative: true
+    source: path
+    version: "0.0.0"
   prismarine_kept:
     dependency: transitive
     description:

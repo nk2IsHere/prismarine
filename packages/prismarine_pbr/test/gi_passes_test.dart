@@ -100,18 +100,20 @@ void main() {
         .asFloat32List();
     expect(f[IndirectBlock.view], 64);
     expect(f[IndirectBlock.switches + 1], 1);
-    expect(f[IndirectBlock.probeOrigin + 3], closeTo(volume.spacing, 1e-6));
-    expect(f[IndirectBlock.trace], 0);
-    expect(f[IndirectBlock.trace + 1], 5);
+    final g = plan.frameBlocks[FrameRole('pbr.probes').block]!.buffer
+        .asFloat32List();
+    expect(g[ProbeBlock.probeOrigin + 3], closeTo(volume.spacing, 1e-6));
+    expect(g[ProbeBlock.trace], 0);
+    expect(g[ProbeBlock.trace + 1], 5);
     // The first update of a probe replaces its texels.
-    expect(f[IndirectBlock.probeParams], 0);
+    expect(g[ProbeBlock.probeParams], 0);
     b.frame(PbrCamera(), 64, 32);
-    expect(f[IndirectBlock.trace], 5);
+    expect(g[ProbeBlock.trace], 5);
     // A rotation keeps the length of its rows.
     final r = Vector3(
-      f[IndirectBlock.rayRotation],
-      f[IndirectBlock.rayRotation + 1],
-      f[IndirectBlock.rayRotation + 2],
+      g[ProbeBlock.rayRotation],
+      g[ProbeBlock.rayRotation + 1],
+      g[ProbeBlock.rayRotation + 2],
     );
     expect(r.length, closeTo(1, 1e-5));
   });

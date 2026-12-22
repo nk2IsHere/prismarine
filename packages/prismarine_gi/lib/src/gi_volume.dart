@@ -1,10 +1,9 @@
-import 'dart:isolate';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
-import 'package:prismarine_assets/prismarine_assets.dart';
 import 'package:vector_math/vector_math_64.dart';
 
+import 'gi_mesh.dart';
 import 'gi_voxelize.dart';
 
 /// The voxel copy of static scenes and the irradiance probes over it, as
@@ -14,7 +13,8 @@ import 'gi_voxelize.dart';
 /// the base colour as the square root of the linear value in bytes 0 to 2
 /// and the Chebyshev distance to the next marked cell in byte 3, 0 for a
 /// marked or solid cell. Word 1 has the normal in octahedral form as two
-/// signed bytes and the flags [doubleSided] and [solid] in byte 2.
+/// signed bytes, the flags [doubleSided] and [solid] in byte 2 and the
+/// square root of a sixteenth of the emission in byte 3.
 class GiVolume {
   GiVolume({
     required this.origin,
@@ -67,36 +67,20 @@ class GiVolume {
       (voxels[2 * (x + nx * (y + ny * z)) + 1] >> 16) & 0xff;
 }
 
-/// Reads the glTF files at [paths] in an isolate and builds their
-/// [GiVolume] with [buildGiVolume].
-Future<GiVolume> loadGiVolume(
-  List<String> paths, {
-  Vector3? probeMin,
-  Vector3? probeMax,
-  int maxCells = 2000000,
-  int maxProbes = 8192,
-}) => Isolate.run(
-  () => buildGiVolume(
-    [for (final p in paths) GltfDocument.open(p)],
-    probeMin: probeMin,
-    probeMax: probeMax,
-    maxCells: maxCells,
-    maxProbes: maxProbes,
-  ),
-);
-
-/// Builds the voxel copy of the scenes of [docs] with about [maxCells]
-/// cells and a grid of at most [maxProbes] probes over [probeMin] to
-/// [probeMax], by default the bounds of the scenes. Blended materials are
-/// left out.
-GiVolume buildGiVolume(
-  List<GltfDocument> docs, {
+/// Builds the voxel copy of [meshes] with about [maxCells] cells and a grid
+/// of at most [maxProbes] probes over [probeMin] to [probeMax]. The copy
+/// covers [min] to [max]. Both take the bounds of the meshes by default. A
+/// host with meshes of its own calls it in an isolate.
+GiVolume buildGiVolumeOf(
+  List<GiMesh> meshes, {
+  Vector3? min,
+  Vector3? max,
   Vector3? probeMin,
   Vector3? probeMax,
   int maxCells = 2000000,
   int maxProbes = 8192,
 }) {
-  final grid = voxelize(docs, maxCells);
+  final grid = voxelize(meshes, maxCells, min: min, max: max);
   final lo = probeMin ?? grid.sceneMin, hi = probeMax ?? grid.sceneMax;
   final size = hi - lo;
   final volume =
