@@ -21,7 +21,8 @@ uniform Probes {
   // x the hysteresis, y the bounce factor, z the normal bias and w the view
   // bias of a probe read, both in shares of the spacing
   vec4 probeParams;
-  // x the count of the lamps whose light the probes hold (gi_trace_main.glsl)
+  // x the count of the lamps whose light the probes hold
+  // (gi_trace_main.glsl), yzw free for the host
   vec4 probeLamps;
 } cb4;
 

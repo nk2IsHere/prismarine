@@ -91,6 +91,9 @@ class GiProbes {
   /// [GiVolume.spacing].
   double bounce = 1, hysteresis = 0.85, normalBias = 0.25, viewBias = 0.1;
 
+  /// Three numbers of the host for its own programs, `probeLamps.yzw`.
+  final host = Float64List(3);
+
   final block = ProbeBlock();
 
   int _first = 0, _updates = 0;
@@ -179,7 +182,13 @@ class GiProbes {
         v.spacing * 1.5,
       )
       ..floats(ProbeBlock.probeParams, h, bounce, normalBias, viewBias)
-      ..floats(ProbeBlock.probeLamps, lamps.toDouble(), 0, 0, 0);
+      ..floats(
+        ProbeBlock.probeLamps,
+        lamps.toDouble(),
+        host[0],
+        host[1],
+        host[2],
+      );
     _first = (_first + count) % active;
     _updates++;
   }

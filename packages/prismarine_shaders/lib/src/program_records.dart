@@ -9,14 +9,16 @@ import 'shader_interface.dart';
 /// is read with its includes in place and without the lines that its
 /// conditional blocks leave out for the macros in [defines] and the impellerc
 /// [backends], as [resolveConditions] gives them. The files of a `bodies`
-/// folder are includes and have no record.
+/// folder are includes and have no record. An include that the tree lacks
+/// comes from the trees in [includes].
 Map<String, Object?> programRecords(
   String programs, {
   Map<String, Map<String, Object?>> forms = const {},
   Map<String, String> defines = const {},
   Iterable<String> backends = const ['metal_desktop', 'vulkan'],
+  List<String> includes = const [],
 }) {
-  final source = Directory(programs);
+  final source = Directory(programs), roots = [programs, ...includes];
   final records = <String, Object?>{};
   final files = source.listSync(recursive: true).whereType<File>().toList()
     ..sort((a, b) => a.path.compareTo(b.path));
@@ -31,7 +33,7 @@ Map<String, Object?> programRecords(
     records[id] = {
       ...shaderInterface(
         resolveConditions(
-          _included(f, source),
+          _included(f, roots),
           defines: defines,
           backends: backends,
           where: id,
@@ -44,8 +46,16 @@ Map<String, Object?> programRecords(
   return records;
 }
 
-String _included(File f, Directory root) =>
+String _included(File f, List<String> roots) =>
     f.readAsStringSync().replaceAllMapped(
       RegExp(r'#include "([^"]+)"'),
-      (m) => _included(File('${root.path}/${m[1]}'), root),
+      (m) => _included(
+        roots
+            .map((root) => File('$root/${m[1]}'))
+            .firstWhere(
+              (f) => f.existsSync(),
+              orElse: () => File('${roots.first}/${m[1]}'),
+            ),
+        roots,
+      ),
     );
