@@ -322,7 +322,11 @@ final class DrawKeep {
     } else if (x is ImageRef && y is ImageRef) {
       same = x.target == y.target && x.mip == y.mip && x.layer == y.layer;
     } else if (x is InlineBuffer && y is InlineBuffer) {
-      same = x.format == y.format && _sameBytes(x.bytes, y.bytes);
+      same =
+          x.format == y.format &&
+          (x.constant || y.constant
+              ? identical(x.bytes, y.bytes)
+              : _sameBytes(x.bytes, y.bytes));
     } else {
       same = false;
     }
@@ -373,7 +377,7 @@ final class DrawKeep {
         samplers: {...r.samplers},
         storage: {
           for (final MapEntry(:key, :value) in r.storage.entries)
-            key: value is InlineBuffer
+            key: value is InlineBuffer && !value.constant
                 ? InlineBuffer(
                     Uint8List.fromList(value.bytes),
                     format: value.format,

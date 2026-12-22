@@ -435,7 +435,12 @@ sealed class StorageRef {
 /// on the CPU or a written buffer whose result nothing in the plan reads.
 /// [format] is the texel format of a storage texel buffer.
 class InlineBuffer extends StorageRef {
-  const InlineBuffer(this.bytes, {this.format});
+  const InlineBuffer(this.bytes, {this.format, this.constant = false});
+
+  /// True for bytes that never change, such as a large table. A builder that
+  /// keeps its dispatches (DrawKeep) then takes the object as it is and
+  /// compares it by identity, without a copy and without a read.
+  final bool constant;
   final Uint8List bytes;
   final String? format;
 }

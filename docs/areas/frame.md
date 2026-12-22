@@ -95,7 +95,10 @@ stencil can hold from the replacing writes since its clear.
 A builder that makes a plan every frame keeps what holds from the last frame, so the codec names it by id and the
 runner binds what it kept. `DrawKeep` gives last frame's draw or dispatch object again when everything it draws is the
 same: its programs, state, viewport, the bytes of its blocks, its textures and samplers. A block whose bytes change
-each frame is bound by a frame role of the draw's slot. `keptRowSet` gives a pass's rows as last frame's set while its
+each frame is bound by a frame role of the draw's slot.
+A kept dispatch copies its inline buffers and compares their bytes in each frame. Give a large table that never
+changes as `InlineBuffer(bytes, constant: true)`: it is then taken as it is and compared by identity.
+`keptRowSet` gives a pass's rows as last frame's set while its
 ids, plans, bounds and culling values hold.
 
 `FrameSlots` builds a view's frames in kept scratch: its targets, buffers and passes, each render pass in its

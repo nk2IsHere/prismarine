@@ -248,7 +248,7 @@ class GiPasses {
           },
           samplers: const {5: _linearClamp, 6: _equirect, 4: _shadowCompare},
           storage: {
-            'RawVoxels': InlineBuffer(of.voxelBytes),
+            'RawVoxels': InlineBuffer(of.voxelBytes, constant: true),
             'giRays': const ImageRef(GiTargets.giRays),
           },
         ),

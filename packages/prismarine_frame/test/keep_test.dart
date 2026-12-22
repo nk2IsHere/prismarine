@@ -92,4 +92,33 @@ void main() {
       expect(identical(a, c), isFalse);
     });
   });
+
+  test('a kept dispatch takes a constant table without a copy', () {
+    final keep = DrawKeep(), roles = <Uint8List, Uint8List>{};
+    final table = Uint8List(64), values = Uint8List(64);
+    DispatchPlan of(Uint8List table) => keep.keptDispatch(
+      DispatchPlan(
+        'd',
+        'd.comp',
+        const [1, 1, 1],
+        StageResources(
+          storage: {
+            'table': InlineBuffer(table, constant: true),
+            'values': InlineBuffer(values),
+          },
+        ),
+      ),
+      0,
+      roles,
+    );
+    final first = of(table), s = first.resources.storage;
+    expect((s['table']! as InlineBuffer).bytes, same(table));
+    expect((s['values']! as InlineBuffer).bytes, isNot(same(values)));
+    expect(of(table), same(first));
+    // Another object is another table, also with the same bytes.
+    expect(of(Uint8List(64)), isNot(same(first)));
+    values[3] = 1;
+    final next = of(table);
+    expect(of(table), same(next));
+  });
 }
