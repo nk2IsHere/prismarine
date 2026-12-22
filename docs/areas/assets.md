@@ -35,13 +35,14 @@ as they were. The images have the media type `image/ktx2`, which is not part of 
 ## Textures and images
 
 `encodeKtx2` writes a 2D texture, a texture array, a cube map or a volume texture with all its mip levels and a basic
-data format descriptor. `Ktx2Format` lists the formats it writes, from `rgba8` to the BC1 and BC3 block formats with
-their sRGB forms. `values` adds your own key-value data, such as the source of a texture.
+data format descriptor. `Ktx2Format` lists the formats it writes, from `rgba8` to the BC1, BC3 and BC7 block
+formats with their sRGB forms. `values` adds your own key-value data, such as the source of a texture.
 
 `readKtx2` reads a KTX2 file of one of these formats without supercompression. `encodePng` writes RGBA8 pixels as a
 PNG with unfiltered rows. By default the PNG keeps the alpha channel and has zlib level 9. Pass `alpha: false` for an
 RGB file and `level: 1` for a fast encode, such as a screenshot that a debug tool writes while the game runs.
 `decodeBc1` and `decodeBc3` turn BC blocks into RGBA8, for a preview or for a target without BC support.
+[`prismarine_bc7`](bc7.md) encodes and decodes BC7.
 
 ## Geometry pools and texture arrays
 

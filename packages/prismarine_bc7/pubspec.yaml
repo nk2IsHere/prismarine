@@ -1,0 +1,15 @@
+name: prismarine_bc7
+description: Encodes RGBA pixels as BC7 blocks and decodes them. The build hook builds a Rust crate over the intel_tex_2 and bcdec_rs crates.
+publish_to: none
+environment:
+  sdk: ^3.10.0
+resolution: workspace
+dependencies:
+  code_assets: ^2.1.0
+  ffi: ^2.2.0
+  hooks: ^2.2.0
+  prismarine_cargo:
+    path: ../prismarine_cargo
+dev_dependencies:
+  lints: ^6.1.0
+  test: ^1.33.0

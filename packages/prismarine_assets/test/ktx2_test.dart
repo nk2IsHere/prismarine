@@ -65,4 +65,22 @@ void main() {
     expect(keyValues(encode()).keys, ['KTXwriter', 'a', 'b']);
     expect(keyValues(encode(writer: 'tool'))['KTXwriter'], 'tool');
   });
+
+  test('BC7 has one sample of 128 bits in its colour model', () {
+    for (final format in [Ktx2Format.bc7, Ktx2Format.bc7Srgb]) {
+      final bytes = encodeKtx2(
+        format: format,
+        width: 4,
+        height: 4,
+        levels: [Uint8List(16)],
+      );
+      final d = ByteData.sublistView(bytes);
+      final dfd = d.getUint32(48, Endian.little);
+      expect(d.getUint32(52, Endian.little), 4 + 24 + 16);
+      expect(bytes[dfd + 12], 134);
+      expect(bytes[dfd + 14], format.srgb ? 2 : 1);
+      expect(bytes[dfd + 28 + 2], 127);
+      expect(readKtx2(bytes).format, format);
+    }
+  });
 }

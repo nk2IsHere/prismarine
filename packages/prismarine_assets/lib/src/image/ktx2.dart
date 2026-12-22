@@ -99,7 +99,9 @@ enum Ktx2Format {
   bc1(133, 1, 8),
   bc1Srgb(134, 1, 8),
   bc3(137, 1, 16),
-  bc3Srgb(138, 1, 16);
+  bc3Srgb(138, 1, 16),
+  bc7(145, 1, 16),
+  bc7Srgb(146, 1, 16);
 
   const Ktx2Format(this.vk, this.typeSize, this.blockBytes);
   final int vk, typeSize, blockBytes;
@@ -159,6 +161,10 @@ Uint8List _dfd(Ktx2Format f) {
         (0, 64, 15 | alphaFlag, 0, 0xffffffff),
         (64, 64, 0, 0, 0xffffffff),
       ];
+    case Ktx2Format.bc7 || Ktx2Format.bc7Srgb:
+      model = 134;
+      dims = [3, 3, 0, 0];
+      samples = [(0, 128, 0, 0, 0xffffffff)];
   }
   final block = 24 + 16 * samples.length;
   final out = Uint8List(4 + block);
