@@ -173,11 +173,12 @@ reads: for each base vertex it keeps the range from the least to the greatest in
 as they are and a draw's instance row takes the new base vertex, which the vertex stage's `uint` addition wraps to the
 moved vertex. A pool whose vertices are all read stays as it is.
 
-`Pulled.replaced` names the textures that the assets hold in place of the cooked ones, such as those of a texture pack.
-A draw takes such a texture from its file as an array of its own, of any size and format, and the cooked scene stays as
-it is. `cookedAhead` loads these files after the scene's arrays and leaves out an array whose every layer is replaced.
-`prepare`, `prepareSome` and `warmSome` load those of a draw before its first frame. The draws of one program that read
-many such textures fill the tables of their buckets sooner and take more buckets.
+`Pulled.replaced` holds the textures that the assets give in place of the cooked ones, such as those of a texture pack,
+each with the form of its file: size, format and mip levels. As a cooked scene is read, `CookedScene.replacing` puts the
+replaced textures of one form into arrays behind the cooked ones, whose places stay. `RenderAssets.texture` makes such
+an array from the files of its `layers`. `cookedAhead` loads these arrays with the scene's own and leaves out an array
+that no draw can read. A replaced texture shares its array with others as a cooked one does. Bound on its own, each
+would take a draw call of its own.
 
 `Pulled.merged` gives draws' programs a merged form (`MergedForm`, by the draw's pixel program): programs that hold the code of many, so that draws of different materials share a bucket. Such a draw is keyed and drawn with the merged programs; its layer block starts with a header of four words, the surface index and the flag bits the merged code reads, and its layers follow; a material input of the merged program that the draw lacks binds the zero stand-in, unread; the merged program's sampler slots take the samplers of the draw's own slots (`vertexSamplers`, `pixelSamplers`), and the bucket key holds them by the merged slots.
 

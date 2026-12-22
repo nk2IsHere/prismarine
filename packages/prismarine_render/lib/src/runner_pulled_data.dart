@@ -14,10 +14,11 @@ class Pulled {
     this.replaced = const {},
   });
 
-  /// The stems of the textures that the runner's assets hold in place of the
-  /// cooked ones, such as those of a texture pack. A draw takes such a
-  /// texture from its file and never from an array.
-  final Set<String> replaced;
+  /// The textures that the runner's assets hold in place of the cooked ones,
+  /// such as those of a texture pack, each with the form of its file. A
+  /// cooked scene holds them in arrays of their own
+  /// ([CookedScene.replacing]).
+  final Map<String, TextureForm> replaced;
 
   /// The merged forms of draws' programs, by the draw's pixel program.
   final Map<String, MergedForm> merged;
@@ -103,10 +104,9 @@ class Pulled {
   }) {
     final name = _sceneFor(stem, scene);
     if (name == null) return null;
-    final s = _scenes[name] ??= _CookedSceneGpu(
-      files.at(name),
+    final s = _scenes[name] ??= _gpuOf(
+      name,
       _json(files.read('$name/cooked.json')),
-      shaders,
     );
     final list = s.scene.meshes[stem];
     final b = list == null
@@ -120,10 +120,9 @@ class Pulled {
   /// the I/O thread. Each next step reads a pool on the I/O thread and
   /// copies it to the GPU, then the next steps load each texture array, as
   /// sRGB when it is stored so, in pieces of about [budgetMs]
-  /// ([RenderAssets.textureSome]). The last steps load the files of the
-  /// scene's [replaced] textures from [assets]. An array whose every layer
-  /// is replaced is left out. Returns true when it is all read or has no
-  /// cooked data.
+  /// ([RenderAssets.textureSome]). The arrays of [replaced] textures load
+  /// from [assets]. An array that no draw can read is left out. Returns true
+  /// when it is all read or has no cooked data.
   Future<bool> sceneAhead(
     String name,
     RenderAssets assets, {
@@ -133,23 +132,22 @@ class Pulled {
     final s = _scenes[name];
     if (s == null) {
       final bytes = await files.readAsync('$name/cooked.json');
-      _scenes[name] ??= _CookedSceneGpu(files.at(name), _json(bytes), shaders);
+      _scenes[name] ??= _gpuOf(name, _json(bytes));
       return false;
     }
     final step = _aheadAt[name] ?? 0;
     final pools = s.scene.pools.length;
-    final load = s.loads ??= s.scene.loadsWith(replaced);
+    final load = s.loads ??= s.scene.used;
     if (step >= pools + load.length) return true;
     _aheadAt[name] = step + 1;
     if (step < pools) {
       await s.poolAhead(step);
     } else {
-      final (:stem, :vkFormat, :file) = load[step - pools];
-      final from = file ? assets : s.textures;
-      if (file && !from.hasTexture(stem)) return false;
-      final done = await from.textureSome(
-        stem,
-        srgb: _srgbFormats.contains(vkFormat),
+      final a = load[step - pools];
+      final done = await (a.host ? assets : s.textures).textureSome(
+        a.file,
+        srgb: _srgbFormats.contains(a.vkFormat),
+        layers: a.host ? a.layers : null,
         budgetMs: budgetMs,
       );
       // The same array again at the next step, unless a release reset it.
@@ -196,13 +194,21 @@ class Pulled {
     if (name == null) return;
     if (_scenes[name] == null) {
       final bytes = await files.readAsync('$name/cooked.json');
-      _scenes[name] ??= _CookedSceneGpu(files.at(name), _json(bytes), shaders);
+      _scenes[name] ??= _gpuOf(name, _json(bytes));
     }
     final found = batch(stem, start, count, shadow: shadow, scene: scene);
     if (found == null) return;
     final (s, b) = found;
     await s.poolAhead(b.pool);
   }
+
+  // alloc-cold: a cooked scene's first read.
+  _CookedSceneGpu _gpuOf(String name, Map<String, Object?> json) =>
+      _CookedSceneGpu(
+        files.at(name),
+        CookedScene.fromJson(json).replacing(replaced),
+        shaders,
+      );
 
   // alloc-cold: a cooked scene's first read.
   static Map<String, Object?> _json(Uint8List bytes) =>
@@ -376,9 +382,8 @@ class PulledLayout {
 /// pools and its texture arrays, made on first use.
 class _CookedSceneGpu {
   // alloc-cold: a cooked scene's first use.
-  _CookedSceneGpu(this.files, Map<String, Object?> json, RenderAssets shaders)
-    : scene = CookedScene.fromJson(json),
-      textures = shaders.atSource(files);
+  _CookedSceneGpu(this.files, this.scene, RenderAssets shaders)
+    : textures = shaders.atSource(files);
 
   /// The cooked scene's directory.
   final FileSource files;
@@ -407,8 +412,8 @@ class _CookedSceneGpu {
     _pools.clear();
   }
 
-  /// The textures that [Pulled.sceneAhead] loads, listed at its first step.
-  List<CookedLoad>? loads;
+  /// The arrays that [Pulled.sceneAhead] loads, listed at its first step.
+  List<CookedArray>? loads;
 
   /// Loads the arrays as textures of the cooked scene's directory.
   final RenderAssets textures;

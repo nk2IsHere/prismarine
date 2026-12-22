@@ -22,22 +22,51 @@ void main() {
     meshes: const {},
   );
 
-  test('a replaced texture is in no array', () {
-    expect(scene.textureAt('floor'), (0, 1));
-    expect(scene.textureAt('floor', {'floor'}), isNull);
-    expect(scene.textureAt('wall', {'floor'}), (0, 0));
-    expect(scene.textureAt('window'), isNull);
+  TextureForm form(int size) =>
+      (width: size, height: size, vkFormat: 146, levels: 2);
+
+  test(
+    'replaced textures of one form share an array behind the cooked ones',
+    () {
+      final s = scene.replacing({
+        'floor': form(8),
+        'door': form(8),
+        'window': form(8),
+      });
+      expect(s.arrays.length, 3);
+      expect(s.arrays.last.layers, ['floor', 'door']);
+      expect(s.arrays.last.host, isTrue);
+      expect((s.arrays.last.width, s.arrays.last.levels), (8, 2));
+      expect(s.textureAt('wall'), (0, 0));
+      expect(s.textureAt('floor'), (2, 0));
+      expect(s.textureAt('door'), (2, 1));
+      expect(s.textureAt('window'), isNull);
+      // The door's array has no layer left that a draw reads.
+      expect(s.used, [s.arrays[0], s.arrays[2]]);
+    },
+  );
+
+  test('each form and each full array has an array of its own', () {
+    final forms = scene.replacing({'floor': form(8), 'door': form(16)});
+    expect(
+      [for (final a in forms.arrays.skip(2)) a.layers],
+      [
+        ['floor'],
+        ['door'],
+      ],
+    );
+    final full = scene.replacing({
+      'floor': form(8),
+      'door': form(8),
+    }, maxLayers: 1);
+    expect(full.arrays.length, 4);
+    expect({for (final a in full.arrays) a.file}.length, 4);
+    expect(full.textureAt('door'), (3, 0));
   });
 
-  test('the loads leave out an array whose layers are all replaced', () {
-    expect(scene.loadsWith(const {}), [
-      (stem: 'array_0', vkFormat: 134, file: false),
-      (stem: 'array_1', vkFormat: 37, file: false),
-    ]);
-    expect(scene.loadsWith({'floor', 'door', 'window'}), [
-      (stem: 'array_0', vkFormat: 134, file: false),
-      (stem: 'floor', vkFormat: 134, file: true),
-      (stem: 'door', vkFormat: 37, file: true),
-    ]);
+  test('a scene without a replaced texture stays as it is', () {
+    expect(scene.replacing(const {}), same(scene));
+    expect(scene.replacing({'window': form(8)}), same(scene));
+    expect(scene.used, scene.arrays);
   });
 }

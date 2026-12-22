@@ -285,7 +285,6 @@ extension RunnerWarm on FrameRunner {
       shadow: g.ibuffer == 1,
       scene: scene,
     );
-    await _replacedAhead(d, 2);
     _warm.pulledScene = scene;
     final _PulledDraw form;
     try {

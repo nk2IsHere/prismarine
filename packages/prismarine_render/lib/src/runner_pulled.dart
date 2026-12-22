@@ -351,11 +351,11 @@ extension _RunnerPulled on FrameRunner {
         continue;
       }
       if (value is! FileTexture) continue;
-      final at = scene.scene.textureAt(value.stem, p.replaced);
+      final at = scene.scene.textureAt(value.stem);
       if (at == null) {
-        // A texture that no array of the scene holds (a swapped or replaced
-        // texture, or another scene's) is an array of its own: its plain
-        // texture viewed as one layer, sampled as its 2D form is.
+        // A texture that no array of the scene holds (a swapped texture, or
+        // another scene's) is an array of its own: its plain texture viewed
+        // as one layer, sampled as its 2D form is.
         if (!assets.hasTexture(value.stem)) continue;
         final t = _texture(value, 'texture2D');
         arrays[key] = _fileArrays[t] ??= t.makeView(
@@ -370,9 +370,10 @@ extension _RunnerPulled on FrameRunner {
         continue;
       }
       final a = scene.scene.arrays[at.$1];
-      entries[n] = arrays[key] = scene.textures.texture(
+      entries[n] = arrays[key] = (a.host ? assets : scene.textures).texture(
         a.file,
         srgb: value.srgb,
+        layers: a.host ? a.layers : null,
       );
       layers[n] = at.$2;
       arrayKey += '$key=${a.file}:${value.srgb};';

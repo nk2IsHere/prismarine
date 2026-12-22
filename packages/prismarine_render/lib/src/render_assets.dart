@@ -53,8 +53,10 @@ abstract interface class RenderAssets {
   bool hasTexture(String stem);
 
   /// Returns the texture [stem] with every mip and layer, through an sRGB
-  /// view when [srgb] is set.
-  gpu.Texture texture(String stem, {bool srgb = false});
+  /// view when [srgb] is set. With [layers] it is an array under the name
+  /// [stem] whose layers are the textures of these stems, all of one size,
+  /// format and level count.
+  gpu.Texture texture(String stem, {bool srgb = false, List<String>? layers});
 
   /// Loads texture [stem] in steps of about [budgetMs] of this isolate's
   /// time, its file read off this isolate and its levels uploaded a few at a
@@ -62,6 +64,7 @@ abstract interface class RenderAssets {
   Future<bool> textureSome(
     String stem, {
     bool srgb = false,
+    List<String>? layers,
     required double budgetMs,
   });
 

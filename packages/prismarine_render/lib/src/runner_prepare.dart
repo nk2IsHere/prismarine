@@ -68,14 +68,8 @@ extension RunnerPrepare on FrameRunner {
   /// libraries are loaded. Returns the texture time in microseconds of [sw],
   /// true when the assets could feed it and its setup when made.
   (int, bool, _DrawSetup?) _prepareOne(DrawPlan d, Stopwatch sw) {
+    if (!_bundled(d)) return (0, true, null);
     final from = sw.elapsedMicroseconds;
-    if (!_bundled(d)) {
-      // Such a draw has a pulled form alone, which reads these files.
-      for (final t in _replacedOf(d)) {
-        _texture(t, 'texture2D');
-      }
-      return (sw.elapsedMicroseconds - from, true, null);
-    }
     try {
       final vs = assets.shader(_formOf(d.vertex, d));
       final fs = d.pixel == null ? null : assets.shader(_formOf(d.pixel!, d));
@@ -137,7 +131,6 @@ extension RunnerPrepare on FrameRunner {
       if (_bundled(d)) {
         await assets.loadShaders([d.vertex, d.pixel ?? _depthOnly(d)]);
       }
-      await _replacedAhead(d, budgetMs);
       // Set around the synchronous part only. The record of a frame runs
       // between the awaits.
       assets

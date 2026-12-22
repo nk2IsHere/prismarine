@@ -4,6 +4,8 @@
 /// editable content and are not edited.
 library;
 
+import 'dart:math' show min;
+
 /// The version of the cooked files, raised when their meaning changes. A
 /// cache of another version is cooked again.
 const cookVersion = 5;
@@ -19,6 +21,7 @@ class CookedArray {
     required this.vkFormat,
     required this.levels,
     required this.layers,
+    this.host = false,
   });
 
   factory CookedArray.fromJson(Map<String, Object?> j) => CookedArray(
@@ -37,6 +40,10 @@ class CookedArray {
 
   /// The texture stems by layer.
   final List<String> layers;
+
+  /// Whether the layers are texture files of the host and not cooked data
+  /// ([CookedScene.replacing]). [file] is then only a name for the array.
+  final bool host;
 
   Map<String, Object?> toJson() => {
     'file': file,
@@ -160,10 +167,9 @@ class CookedBatch {
   }
 }
 
-/// A texture that a cooked scene needs on the GPU. It is one of its arrays,
-/// or with [file] a texture file of the host in the place of a layer that
-/// had [vkFormat].
-typedef CookedLoad = ({String stem, int vkFormat, bool file});
+/// The size, the Vulkan format and the count of mip levels of a texture
+/// file. Textures of one form can be layers of one array.
+typedef TextureForm = ({int width, int height, int vkFormat, int levels});
 
 class CookedScene {
   CookedScene({
@@ -205,30 +211,58 @@ class CookedScene {
   final Map<String, List<CookedBatch>> meshes;
 
   /// Returns the (array, layer) of the texture [stem], or null when no array
-  /// holds it. A texture in [replaced] is in no array, since the host draws
-  /// a file of its own in its place.
-  (int, int)? textureAt(String stem, [Set<String> replaced = const {}]) =>
-      replaced.contains(stem) ? null : _textureIndex[stem];
-
-  // alloc-cold: once per scene read ahead.
-  /// The textures that a renderer loads for the scene with the host's files
-  /// for [replaced]. These are the arrays with a layer that is not replaced,
-  /// then the files of the replaced layers.
-  List<CookedLoad> loadsWith(Set<String> replaced) => [
-    for (final a in arrays)
-      if (!a.layers.every(replaced.contains))
-        (stem: a.file, vkFormat: a.vkFormat, file: false),
-    if (replaced.isNotEmpty)
-      for (final a in arrays)
-        for (final l in a.layers)
-          if (replaced.contains(l)) (stem: l, vkFormat: a.vkFormat, file: true),
-  ];
+  /// holds it. The last array that holds it counts.
+  (int, int)? textureAt(String stem) => _textureIndex[stem];
 
   late final _textureIndex = <String, (int, int)>{
     for (var a = 0; a < arrays.length; a++)
       for (var l = 0; l < arrays[a].layers.length; l++)
         arrays[a].layers[l]: (a, l),
   };
+
+  // alloc-cold: once per scene read ahead.
+  /// The arrays that a draw of the scene can read. An array whose every
+  /// layer is replaced is not among them.
+  List<CookedArray> get used => [
+    for (var a = 0; a < arrays.length; a++)
+      if (arrays[a].layers.any((l) => _textureIndex[l]!.$1 == a)) arrays[a],
+  ];
+
+  // alloc-cold: once per cooked scene read.
+  /// This scene with the host's own files in place of the textures in
+  /// [files], given with the form of each file. The files of one form make
+  /// arrays of up to [maxLayers] layers behind the cooked ones, whose places
+  /// stay. Draws that share an array then share it with replaced textures
+  /// too, as each file bound on its own would take a draw call of its own.
+  CookedScene replacing(Map<String, TextureForm> files, {int maxLayers = 256}) {
+    if (files.isEmpty) return this;
+    final groups = <TextureForm, List<String>>{};
+    for (final stem in {for (final a in arrays) ...a.layers}) {
+      if (files[stem] case final form?) (groups[form] ??= []).add(stem);
+    }
+    if (groups.isEmpty) return this;
+    var n = 0;
+    return CookedScene(
+      scene: scene,
+      inputs: inputs,
+      pools: pools,
+      meshes: meshes,
+      arrays: [
+        ...arrays,
+        for (final MapEntry(key: form, value: stems) in groups.entries)
+          for (var at = 0; at < stems.length; at += maxLayers)
+            CookedArray(
+              file: '$scene/replaced_${n++}',
+              width: form.width,
+              height: form.height,
+              vkFormat: form.vkFormat,
+              levels: form.levels,
+              layers: stems.sublist(at, min(at + maxLayers, stems.length)),
+              host: true,
+            ),
+      ],
+    );
+  }
 
   Map<String, Object?> toJson() => {
     'version': cookVersion,

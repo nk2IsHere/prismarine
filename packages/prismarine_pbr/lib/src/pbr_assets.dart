@@ -103,7 +103,8 @@ class PbrAssets implements RenderAssets {
   }
 
   @override
-  gpu.Texture texture(String stem, {bool srgb = false}) {
+  gpu.Texture texture(String stem, {bool srgb = false, List<String>? layers}) {
+    if (layers != null) throw UnsupportedError('no arrays of textures');
     final sw = Stopwatch()..start();
     final (scene, image) = _image(stem);
     final t = scene.texture(image, srgb: srgb);
@@ -116,9 +117,10 @@ class PbrAssets implements RenderAssets {
   Future<bool> textureSome(
     String stem, {
     bool srgb = false,
+    List<String>? layers,
     required double budgetMs,
   }) async {
-    texture(stem, srgb: srgb);
+    texture(stem, srgb: srgb, layers: layers);
     return true;
   }
 
