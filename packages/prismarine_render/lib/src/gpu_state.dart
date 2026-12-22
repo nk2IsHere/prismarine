@@ -41,6 +41,8 @@ gpu.PixelFormat pixelFormat(String name, {bool srgb = false}) {
     'BC1_SRGB' || 'BC1_UNORM_SRGB' => .bc1RGBAUNormIntSRGB,
     'BC3_UNORM' || 'DXT5' => srgb ? .bc3RGBAUNormIntSRGB : .bc3RGBAUNormInt,
     'BC3_SRGB' || 'BC3_UNORM_SRGB' => .bc3RGBAUNormIntSRGB,
+    'BC7_UNORM' || 'BC7' => srgb ? .bc7RGBAUNormIntSRGB : .bc7RGBAUNormInt,
+    'BC7_SRGB' || 'BC7_UNORM_SRGB' => .bc7RGBAUNormIntSRGB,
     _ => throw UnsupportedError('no engine format for $name'),
   };
 }

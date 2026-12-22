@@ -160,6 +160,11 @@ class CookedBatch {
   }
 }
 
+/// A texture that a cooked scene needs on the GPU. It is one of its arrays,
+/// or with [file] a texture file of the host in the place of a layer that
+/// had [vkFormat].
+typedef CookedLoad = ({String stem, int vkFormat, bool file});
+
 class CookedScene {
   CookedScene({
     required this.scene,
@@ -200,11 +205,24 @@ class CookedScene {
   final Map<String, List<CookedBatch>> meshes;
 
   /// Returns the (array, layer) of the texture [stem], or null when no array
-  /// holds it.
-  (int, int)? textureAt(String stem) {
-    final at = _textureIndex[stem];
-    return at;
-  }
+  /// holds it. A texture in [replaced] is in no array, since the host draws
+  /// a file of its own in its place.
+  (int, int)? textureAt(String stem, [Set<String> replaced = const {}]) =>
+      replaced.contains(stem) ? null : _textureIndex[stem];
+
+  // alloc-cold: once per scene read ahead.
+  /// The textures that a renderer loads for the scene with the host's files
+  /// for [replaced]. These are the arrays with a layer that is not replaced,
+  /// then the files of the replaced layers.
+  List<CookedLoad> loadsWith(Set<String> replaced) => [
+    for (final a in arrays)
+      if (!a.layers.every(replaced.contains))
+        (stem: a.file, vkFormat: a.vkFormat, file: false),
+    if (replaced.isNotEmpty)
+      for (final a in arrays)
+        for (final l in a.layers)
+          if (replaced.contains(l)) (stem: l, vkFormat: a.vkFormat, file: true),
+  ];
 
   late final _textureIndex = <String, (int, int)>{
     for (var a = 0; a < arrays.length; a++)

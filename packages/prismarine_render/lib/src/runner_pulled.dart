@@ -351,23 +351,20 @@ extension _RunnerPulled on FrameRunner {
         continue;
       }
       if (value is! FileTexture) continue;
-      final at = scene.scene.textureAt(value.stem);
+      final at = scene.scene.textureAt(value.stem, p.replaced);
       if (at == null) {
-        // A texture that no array of the scene holds (a swapped texture, or
-        // another scene's) is an array of its own: its plain texture viewed
-        // as one layer, sampled as its 2D form is.
+        // A texture that no array of the scene holds (a swapped or replaced
+        // texture, or another scene's) is an array of its own: its plain
+        // texture viewed as one layer, sampled as its 2D form is.
         if (!assets.hasTexture(value.stem)) continue;
-        arrays[key] = _fileArrays[value] ??= () {
-          final t = _texture(value, 'texture2D');
-          // alloc: the first pulled bind of a texture outside the arrays
-          return t.makeView(
-            baseMipLevel: 0,
-            mipLevelCount: t.mipLevelCount,
-            baseLayer: 0,
-            layers: 1,
-            textureType: gpu.TextureType.texture2DArray,
-          );
-        }();
+        final t = _texture(value, 'texture2D');
+        arrays[key] = _fileArrays[t] ??= t.makeView(
+          baseMipLevel: 0,
+          mipLevelCount: t.mipLevelCount,
+          baseLayer: 0,
+          layers: 1,
+          textureType: gpu.TextureType.texture2DArray,
+        );
         entries[n] = arrays[key];
         arrayKey += '$key=file:${value.stem}:${value.srgb};';
         continue;

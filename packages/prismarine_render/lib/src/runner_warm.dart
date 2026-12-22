@@ -209,7 +209,7 @@ extension RunnerWarm on FrameRunner {
     if (w.cookedBusy) return false;
     w.cookedBusy = true;
     try {
-      final done = await p.sceneAhead(name, budgetMs: budgetMs);
+      final done = await p.sceneAhead(name, assets, budgetMs: budgetMs);
       if (done) w._cooked.add(name);
       return done;
     } finally {
@@ -285,6 +285,7 @@ extension RunnerWarm on FrameRunner {
       shadow: g.ibuffer == 1,
       scene: scene,
     );
+    await _replacedAhead(d, 2);
     _warm.pulledScene = scene;
     final _PulledDraw form;
     try {

@@ -6,7 +6,18 @@ part of 'frame_runner.dart';
 /// the programs in `shaders/` and per scene its pools, texture arrays and
 /// `cooked.json`, loaded on first use.
 class Pulled {
-  Pulled(this.files, this.shaders, this.layout, {this.merged = const {}});
+  Pulled(
+    this.files,
+    this.shaders,
+    this.layout, {
+    this.merged = const {},
+    this.replaced = const {},
+  });
+
+  /// The stems of the textures that the runner's assets hold in place of the
+  /// cooked ones, such as those of a texture pack. A draw takes such a
+  /// texture from its file and never from an array.
+  final Set<String> replaced;
 
   /// The merged forms of draws' programs, by the draw's pixel program.
   final Map<String, MergedForm> merged;
@@ -109,9 +120,15 @@ class Pulled {
   /// the I/O thread. Each next step reads a pool on the I/O thread and
   /// copies it to the GPU, then the next steps load each texture array, as
   /// sRGB when it is stored so, in pieces of about [budgetMs]
-  /// ([RenderAssets.textureSome]). Returns true when it is all read or has
-  /// no cooked data.
-  Future<bool> sceneAhead(String name, {double budgetMs = 2}) async {
+  /// ([RenderAssets.textureSome]). The last steps load the files of the
+  /// scene's [replaced] textures from [assets]. An array whose every layer
+  /// is replaced is left out. Returns true when it is all read or has no
+  /// cooked data.
+  Future<bool> sceneAhead(
+    String name,
+    RenderAssets assets, {
+    double budgetMs = 2,
+  }) async {
     if (!_cooked.$2.containsValue(name)) return true;
     final s = _scenes[name];
     if (s == null) {
@@ -120,16 +137,19 @@ class Pulled {
       return false;
     }
     final step = _aheadAt[name] ?? 0;
-    final pools = s.scene.pools.length, arrays = s.scene.arrays;
-    if (step >= pools + arrays.length) return true;
+    final pools = s.scene.pools.length;
+    final load = s.loads ??= s.scene.loadsWith(replaced);
+    if (step >= pools + load.length) return true;
     _aheadAt[name] = step + 1;
     if (step < pools) {
       await s.poolAhead(step);
     } else {
-      final a = arrays[step - pools];
-      final done = await s.textures.textureSome(
-        a.file,
-        srgb: _srgbFormats.contains(a.vkFormat),
+      final (:stem, :vkFormat, :file) = load[step - pools];
+      final from = file ? assets : s.textures;
+      if (file && !from.hasTexture(stem)) return false;
+      final done = await from.textureSome(
+        stem,
+        srgb: _srgbFormats.contains(vkFormat),
         budgetMs: budgetMs,
       );
       // The same array again at the next step, unless a release reset it.
@@ -386,6 +406,9 @@ class _CookedSceneGpu {
     }
     _pools.clear();
   }
+
+  /// The textures that [Pulled.sceneAhead] loads, listed at its first step.
+  List<CookedLoad>? loads;
 
   /// Loads the arrays as textures of the cooked scene's directory.
   final RenderAssets textures;
