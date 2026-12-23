@@ -632,6 +632,9 @@ engine's worker threads ahead of their first draw.
   driver 610 under a headless GNOME Shell, without validation and under the Khronos validation layer with its
   synchronization validation and no message limit. The layer reported no error and no hazard. 24 new states asked for in
   one frame came back after 0.6 ms on Metal and 0.2 ms on Vulkan and were ready after 15 and 6 ms.
+- On Windows gpu_smoke passes every check on Vulkan on an Intel UHD 620. The 24 states came back after 1.5 ms and were
+  ready after 65 ms. gpu_smoke was built in the VM on the fetched Windows x64 archive and its `flutter_windows.dll` is the
+  archive's DLL byte for byte.
 - A game on prismarine gave 24 frames of six scenes and their events byte for byte the same on the RTX with the engine
   libraries of prismarine18 and prismarine19.
 - The same game needs 311 states for an optional look of its scenes. With empty caches of the driver the first 45 s of
