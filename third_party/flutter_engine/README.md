@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine18`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine19`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
@@ -54,6 +54,8 @@ the tree lacks and the Dart patches that its Dart SDK lacks. For prismarine1 on 
 Linux target at 10 jobs and 16 minutes for Windows x64 and 22 for arm64 at 12 jobs. For prismarine18 on the tree of
 prismarine17 the patches were 0052 and 0055. Each macOS out dir then took 34 to 38 s at 6 jobs, each Linux out dir 1¼
 to 1½ minutes at 8 jobs and each Windows out dir 4¾ to 17½ minutes at 8 jobs.
+For prismarine19 on the tree of prismarine18 the patch was 0056. Each macOS out dir then took 4 to 16 s at 6 jobs and
+each Linux out dir 1 to 1½ minutes at 8 jobs.
 
 | Option of `engine build` | Effect |
 |---|---|
@@ -73,6 +75,11 @@ build took about an hour on an M2 Pro with 6 jobs. The x64 build took 13 minutes
 After an Xcode update the out dir rebuilds in full. Download the Metal Toolchain again first. `gclient sync` made a link
 `MacOSX<version>.sdk` into Xcode in `engine/src/flutter/prebuilts/SDKs`. When the SDK version of Xcode changes, point a
 link with the new version at it and delete the old one, or the compiler finds no sysroot.
+
+An out dir also rebuilds in full because its objects are older than `SDKSettings.json` of the new SDK. For a release
+with a few patches on the tree of the last one, keep the old name instead. Make `MacOSX<old version>.sdk` a folder with
+a link to each entry of the new SDK and a copy of its `SDKSettings.json` with a date before the last build. For
+prismarine19 after the update from SDK 27.2 to 27.3 this left 15 of 5,348 steps.
 
 ### Linux, x64 native and arm64 cross-built
 
@@ -610,34 +617,29 @@ first release with the patch.
   callback runs and 0 elsewhere. On an RTX 4060 Ti under Linux, the GPU times of a game's frames that the callbacks
   gave were 7.0, 11.3 and 18.7 ms at p50, p90 and p99, where a Vulkan layer with GPU timestamps measured 5.8, 7.5 and
   10.4 ms. Feature bit 8388608 on Metal and Vulkan, flutter_gpu G26.
-- `0056-gpu-pipelines-ahead.patch` makes a pipeline state ahead of its first draw. `RenderPass_PrismarinePreparePipeline`
-  asks the pipeline library for the state of the pass as it is set and returns at once whether it is ready, in the
-  making or refused. The worker threads of the context make it, at most four on Vulkan. A draw whose state still waits
-  in the queue takes the job and makes it at once, since the queue has no order. Feature bit 16777216 on Metal and
-  Vulkan, flutter_gpu G27.
+- `0056-gpu-pipelines-ahead.patch` (prismarine19) makes a pipeline state ahead of its first draw.
+  `RenderPass_PrismarinePreparePipeline` asks the pipeline library for the state of the pass as it is set and returns at
+  once whether it is ready, in the making or refused. The worker threads of the context make it, at most four on Vulkan.
+  A draw whose state still waits in the queue takes the job and makes it at once, since the queue has no order. Feature
+  bit 16777216 on Metal and Vulkan, flutter_gpu G27.
 
 ## Checks of the current release
 
-These checks ran on release prismarine18. It is prismarine17 with patches 0052 and 0055. Patch 0052 sends a pass whose
-every draw is kept as one unit on Vulkan. Patch 0055 gives the time at which the GPU finished a command buffer.
+These checks ran on release prismarine19. It is prismarine18 with patch 0056, which makes pipeline states on the
+engine's worker threads ahead of their first draw.
 
-- gpu_smoke passes every check on Metal from the fetched macOS arm64 archive without validation and with Metal's API
-  validation. The completion time came 1.4 ms after the submit and the callback 11 µs after it. On Vulkan gpu_smoke
-  passes every check on an RTX 4060 Ti with NVIDIA's driver 610 under a headless GNOME Shell from the fetched Linux x64
-  archive, the kept passes of 0052 and the completion times of 0055 among them. It ran without validation and under
-  the Khronos validation layer with its synchronization validation and no message limit. The loader's log showed the
-  layer loaded and it reported no error and no hazard.
-- On Windows gpu_smoke passes every check on Vulkan on an Intel UHD 620 from the fetched Windows x64 archive, with
-  `swapchain: FIFO, 3 images` and, with `PRISMARINE_VK_PRESENT=mailbox`, `swapchain: IMMEDIATE, 3 images`. gpu_smoke
-  was built in the VM on the fetched archive and its `flutter_windows.dll` is the archive's DLL byte for byte.
-- A game on prismarine gave the frames, events and audio of its D1 reference byte for byte, built on the fetched macOS
-  arm64 archive. Built on the fetched Linux x64 archive, its D1 frames, events and audio on the RTX were byte for byte
-  the same as with the engine library of prismarine17.
-- In 61 s of the same game on the RTX at 3840 x 2160, 1,540 frames, the completion time of 0055 came 0.02, 0.04 and
-  0.09 ms at p50, p90 and p99 after the end of the frame's last command buffer that a Vulkan layer with GPU timestamps
-  measured. The completion callback came 0.02, 2.9 and 7.9 ms after the completion time.
-- In the test build of the prismarine18 tree, `impeller_unittests` gives the counts of [the reference](#reference).
-- Each release archive's record lists 0052 and 0055. Each archive holds the library of its out dir byte for byte.
+- gpu_smoke passes every check on Metal on an M2 Pro. On Vulkan it passes every check on an RTX 4060 Ti with NVIDIA's
+  driver 610 under a headless GNOME Shell, without validation and under the Khronos validation layer with its
+  synchronization validation and no message limit. The layer reported no error and no hazard. 24 new states asked for in
+  one frame came back after 0.6 ms on Metal and 0.2 ms on Vulkan and were ready after 15 and 6 ms.
+- A game on prismarine gave 24 frames of six scenes and their events byte for byte the same on the RTX with the engine
+  libraries of prismarine18 and prismarine19.
+- The same game needs 311 states for an optional look of its scenes. With empty caches of the driver the first 45 s of
+  a town at 3840 x 2160 had 33 gaps over 100 ms, 18.2 s in all. With the states asked for ahead there were 8 with 7.5 s
+  in all, nearly all of them in the load of the scene. A second run had 4 with 4.8 s. The states took 19 s.
+- The suites of `gpu_unittests` that `prismarine engine test` runs pass in the test build of the prismarine19 tree. Patch
+  0056 changes no file of Impeller, thus `impeller_unittests` did not run again.
+- Each release archive's record lists 0056. Each archive holds the library of its out dir byte for byte.
 - The Windows archives are built in a VM and fetched there. The VM has no Vulkan device and no arm64 CPU.
 - The arm64 impellerc and font-subset of the Linux arm64 archive of prismarine6 gave the same bytes as the x64 tools
   under qemu-aarch64. From the fetched macOS x64 archive of prismarine5, gpu_smoke as a universal app run as x86_64
