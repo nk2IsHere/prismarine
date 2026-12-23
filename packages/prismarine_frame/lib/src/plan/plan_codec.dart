@@ -465,6 +465,17 @@ class PlanWriter {
     return id;
   }
 
+  /// Returns true and writes the reference when the constant [b] was sent and
+  /// is kept. Its bytes never change, thus the hash of a large table does not
+  /// go into each message.
+  bool _constantKnown(Uint8List b) {
+    final id = _ids[b];
+    if (id == null || _sentLength[id] != b.length) return false;
+    _check(id);
+    _knownId(id);
+    return true;
+  }
+
   void _block(Uint8List? b) {
     if (b == null) {
       _int(tagNull);
@@ -794,10 +805,11 @@ class PlanWriter {
     switch (s) {
       case final BufferRef r:
         _bufferRef(r);
-      case InlineBuffer(:final bytes, :final format):
+      case InlineBuffer(:final bytes, :final format, :final constant):
         _int(tagInlineBuffer);
-        _block(bytes);
+        if (!constant || !_constantKnown(bytes)) _block(bytes);
         _stringOrNull(format);
+        _int(constant ? 1 : 0);
       case ImageRef(:final target, :final mip, :final layer):
         _int(tagImage);
         _string(target);

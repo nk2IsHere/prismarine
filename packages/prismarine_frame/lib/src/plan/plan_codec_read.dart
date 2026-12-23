@@ -651,7 +651,11 @@ class PlanReader {
 
   StorageRef _storageOf(int tag) => switch (tag) {
     tagBufferRef => _bufferRefFields(),
-    tagInlineBuffer => InlineBuffer(_block()!, format: _stringOrNull()),
+    tagInlineBuffer => InlineBuffer(
+      _block()!,
+      format: _stringOrNull(),
+      constant: _int() == 1,
+    ),
     tagImage => ImageRef(_string(), mip: _int(), layer: _int()),
     _ => throw StateError('plan message: tag $tag is no storage'),
   };

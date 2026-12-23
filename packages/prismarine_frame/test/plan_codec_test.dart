@@ -408,6 +408,32 @@ void main() {
     expect(back(rewritten: true), 7);
   });
 
+  test('a constant block goes once and then by id, left unread', () {
+    final w = PlanWriter(), r = PlanReader();
+    final b = Uint8List(8)..[0] = 1;
+    InlineBuffer back() {
+      final d = DispatchPlan('d', 'cs', const [
+        1,
+        1,
+        1,
+      ], StageResources(storage: {'s': InlineBuffer(b, constant: true)}));
+      final plan = r.read(w.write(FramePlan(const {}, [d]))).$1!;
+      final read = plan.passes.single as DispatchPlan;
+      return read.resources.storage['s']! as InlineBuffer;
+    }
+
+    final first = back();
+    expect(first.constant, isTrue);
+    // A change that breaks the promise shows that the writer does not read
+    // the bytes again.
+    b[0] = 9;
+    for (var i = 0; i < 3 * planKeep; i++) {
+      final next = back();
+      expect(next.bytes, same(first.bytes));
+      expect(next.bytes[0], 1);
+    }
+  });
+
   test('a steady block that a kept dispatch binds goes by id when a new '
       'dispatch binds it', () {
     final w = PlanWriter(), r = PlanReader();
