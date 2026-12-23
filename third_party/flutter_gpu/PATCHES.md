@@ -252,3 +252,12 @@ and an RTX 4060 Ti has all four. The count is 4 until an app sets another and on
 - The getter is static. A submitted command buffer goes back to the free list of G15. The next frame often takes it
   again before the callback of the frame before runs.
 - `prismarineDoneMicros` is a leaf call.
+
+## G27: pipeline states ahead of their draws
+
+- `natives.dart` has `_prismarineEnginePrepares`, true when the process exports
+  `InternalFlutterGpu_RenderPass_PrismarinePreparePipeline` of engine patch 0056, and `prismarinePreparesPipelines`,
+  true when the backend also has feature bit 16777216, Metal or Vulkan.
+- `RenderPass.prismarinePreparePipeline` asks for the pipeline state of the pass as it is set, without a draw. A new
+  state is made on a worker thread of the engine. A later call on any pass with the same state tells whether it is
+  ready.

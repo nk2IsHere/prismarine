@@ -21,6 +21,7 @@ import 'kept_draws.dart';
 import 'kept_passes.dart';
 import 'old_space_rounds.dart';
 import 'optional_features.dart';
+import 'pipelines_ahead.dart';
 import 'release_10.dart';
 import 'release_11.dart';
 import 'release_7.dart';
@@ -200,6 +201,7 @@ Future<int> _smoke() async {
   final kept = await keptDrawChecks(_log);
   final keptPasses = await keptPassChecks(_log);
   final doneTime = await doneTimeChecks(_log);
+  final ahead = await pipelinesAheadChecks(_log);
   final rounds = await oldSpaceRoundChecks(_log);
   final optional = optionalFeatureChecks(_log);
   final group = await workerGroupChecks(_log);
@@ -256,6 +258,7 @@ Future<int> _smoke() async {
           kept &&
           keptPasses &&
           doneTime &&
+          ahead &&
           rounds &&
           optional &&
           group

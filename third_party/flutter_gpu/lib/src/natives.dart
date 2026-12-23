@@ -81,6 +81,19 @@ bool get prismarineUploadsSupported =>
     _prismarineEngineUploads &&
     (_prismarineFeaturesNative() & (1024 | 131072)) == (1024 | 131072);
 
+// prismarine G27: whether the engine makes a pipeline state ahead of its first
+// draw (third_party/flutter_engine patch 0056).
+final bool _prismarineEnginePrepares = DynamicLibrary.process().providesSymbol(
+  'InternalFlutterGpu_RenderPass_PrismarinePreparePipeline',
+);
+
+/// prismarine G27: whether [RenderPass.prismarinePreparePipeline] makes
+/// pipeline states on worker threads on the running engine and backend, Metal
+/// or Vulkan. Ask after the first use of [gpuContext].
+bool get prismarinePreparesPipelines =>
+    _prismarineEnginePrepares &&
+    (_prismarineFeaturesNative() & (1024 | 16777216)) == (1024 | 16777216);
+
 /// prismarine G19: whether [GpuContext.createRenderPipeline] takes
 /// specialization constants (a prismarine5 engine).
 bool get prismarineConstantsSupported => _prismarineEngineConstants;

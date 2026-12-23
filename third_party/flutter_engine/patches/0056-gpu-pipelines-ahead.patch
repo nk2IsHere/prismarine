@@ -1,0 +1,191 @@
+From 6c008ea729c4c18fc98508b03e0008d64bf35d43 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Wed, 23 Dec 2026 07:46:26 +0100
+Subject: [PATCH] flutter_gpu (prismarine): pipelines made ahead of their first
+ draw on the worker threads
+
+---
+ engine/src/flutter/lib/gpu/context.cc     |  9 ++--
+ engine/src/flutter/lib/gpu/render_pass.cc | 55 +++++++++++++++++++++--
+ engine/src/flutter/lib/gpu/render_pass.h  | 17 +++++++
+ 3 files changed, 75 insertions(+), 6 deletions(-)
+
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index 05cf42ae9f..eb3e53382c 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -409,22 +409,25 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+   // prismarine: 8388608 = CommandBuffer_PrismarineDoneMicros gives the time
+   // at which the backend reported that the GPU finished a command buffer
+   // (Metal and Vulkan).
++  //
++  // prismarine: 16777216 = RenderPass_PrismarinePreparePipeline makes a
++  // pipeline on a worker thread ahead of its first draw (Metal and Vulkan).
+   const int64_t common =
+       1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768 | 2097152;
+   switch (backend) {
+     case 0:
+       return common | 16 | 64 | 256 | 1024 | 2048 | 4096 | 65536 | 131072 |
+-             262144 | 524288 | 1048576 | 8388608;
++             262144 | 524288 | 1048576 | 8388608 | 16777216;
+     case 1:
+       return common | 64 | 128 | 1024;
+     case 2:
+       return common | 64 | (g_mcsm_vk_viewports ? 256 : 0) | 1024 | 2048 |
+-             4096 | 131072 | 262144 | 4194304 | 8388608 |
++             4096 | 131072 | 262144 | 4194304 | 8388608 | 16777216 |
+              (g_prismarine_vk_first_instance ? 524288 : 0) |
+              (g_prismarine_vk_extended_formats ? 1048576 : 0);
+     default:
+       return common | 16 | 64 | 128 | 256 | 2048 | 4096 | 131072 | 524288 |
+-             1048576 | 8388608;
++             1048576 | 8388608 | 16777216;
+   }
+ }
+ 
+diff --git a/engine/src/flutter/lib/gpu/render_pass.cc b/engine/src/flutter/lib/gpu/render_pass.cc
+index 5b5d1b9364..0c8fab3fb9 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.cc
++++ b/engine/src/flutter/lib/gpu/render_pass.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "flutter/lib/gpu/render_pass.h"
+ #include <algorithm>
++#include <chrono>
+ #include <cstring>
+ #include <future>
+ #include <memory>
+@@ -286,8 +287,7 @@ bool RenderPass::McsmBind(McsmBinding binding) {
+   return true;
+ }
+ 
+-std::shared_ptr<impeller::Pipeline<impeller::PipelineDescriptor>>
+-RenderPass::GetOrCreatePipeline() {
++impeller::PipelineDescriptor RenderPass::DescribePipeline() {
+   // Infer the pipeline layout based on the shape of the RenderTarget.
+   auto pipeline_desc = pipeline_descriptor_;
+ 
+@@ -337,6 +337,13 @@ RenderPass::GetOrCreatePipeline() {
+ 
+   render_pipeline_->BindToPipelineDescriptor(*context.GetShaderLibrary(),
+                                              pipeline_desc);
++  return pipeline_desc;
++}
++
++std::shared_ptr<impeller::Pipeline<impeller::PipelineDescriptor>>
++RenderPass::GetOrCreatePipeline() {
++  auto pipeline_desc = DescribePipeline();
++  auto& context = *GetContext();
+ 
+   std::shared_ptr<impeller::Pipeline<impeller::PipelineDescriptor>> pipeline;
+ 
+@@ -365,7 +372,14 @@ RenderPass::GetOrCreatePipeline() {
+         }));
+     pipeline = pipeline_future.get();
+   } else {
+-    pipeline = context.GetPipelineLibrary()->GetPipeline(pipeline_desc).Get();
++    auto future = context.GetPipelineLibrary()->GetPipeline(pipeline_desc);
++    // The queue has no order. A draw that waits takes its own job out of it
++    // rather than wait behind the pipelines asked for ahead.
++    if (auto* queue =
++            context.GetPipelineLibrary()->GetPipelineCompileQueue()) {
++      queue->PerformJobEagerly(pipeline_desc);
++    }
++    pipeline = future.Get();
+   }
+ 
+   FML_DCHECK(pipeline) << "Couldn't resolve render pipeline";
+@@ -511,6 +525,36 @@ RenderPass::GetCachedPipeline() {
+   return pipeline;
+ }
+ 
++int RenderPass::PreparePipeline() {
++  if (!render_pipeline_) {
++    return 0;
++  }
++  const auto backend = GetContext()->GetBackendType();
++  if (backend != impeller::Context::BackendType::kMetal &&
++      backend != impeller::Context::BackendType::kVulkan) {
++    return 3;
++  }
++  if (HasCachedPipeline()) {
++    return 2;
++  }
++  const auto pipeline_desc = DescribePipeline();
++  const auto future =
++      GetContext()->GetPipelineLibrary()->GetPipeline(pipeline_desc);
++  if (!future.IsValid()) {
++    return 0;
++  }
++  if (future.future.wait_for(std::chrono::seconds(0)) !=
++      std::future_status::ready) {
++    return 1;
++  }
++  const auto pipeline = future.Get();
++  if (!pipeline) {
++    return 0;
++  }
++  render_pipeline_->McsmAddPipeline(CurrentPipelineKey(), pipeline);
++  return 2;
++}
++
+ bool RenderPass::HasCachedPipeline() {
+   if (last_pipeline_ && render_pipeline_.get() == last_render_pipeline_ &&
+       pipeline_state_version_ == last_pipeline_state_version_) {
+@@ -1447,6 +1491,11 @@ int InternalFlutterGpu_RenderPass_DrawCached(
+   return wrapper->Draw(element_count, instance_count, indexed) ? 1 : 0;
+ }
+ 
++int InternalFlutterGpu_RenderPass_PrismarinePreparePipeline(
++    flutter::gpu::RenderPass* wrapper) {
++  return wrapper->PreparePipeline();
++}
++
+ int InternalFlutterGpu_RenderPass_PrismarineDrawInstanced(
+     flutter::gpu::RenderPass* wrapper,
+     int element_count,
+diff --git a/engine/src/flutter/lib/gpu/render_pass.h b/engine/src/flutter/lib/gpu/render_pass.h
+index 1def9ea128..a33009b9b9 100644
+--- a/engine/src/flutter/lib/gpu/render_pass.h
++++ b/engine/src/flutter/lib/gpu/render_pass.h
+@@ -237,6 +237,14 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+   /// cache (so it can't block on a pipeline compile).
+   bool HasCachedPipeline();
+ 
++  /// prismarine: asks for the pipeline that a draw now would use without
++  /// waiting for it. A worker thread of the context makes a new one (Metal
++  /// and Vulkan).
++  /// Returns 0 for a pipeline that could not be made, 1 for one in the
++  /// making, 2 for one that is ready and 3 for a backend that makes
++  /// pipelines on the thread that draws.
++  int PreparePipeline();
++
+   /// mcsm6 (patch 0008): while set, every draw is also appended to [list].
+   void SetRecording(fml::RefPtr<DrawList> list) { recording_ = std::move(list); }
+ 
+@@ -445,6 +453,10 @@ class RenderPass : public RefCountedDartWrappable<RenderPass> {
+   std::shared_ptr<impeller::Pipeline<impeller::PipelineDescriptor>>
+   GetOrCreatePipeline();
+ 
++  /// prismarine: the descriptor of the pipeline for the current state and
++  /// the formats of the render target.
++  impeller::PipelineDescriptor DescribePipeline();
++
+   impeller::RenderTarget render_target_;
+   std::shared_ptr<impeller::RenderPass> render_pass_;
+ 
+@@ -634,6 +646,11 @@ extern bool InternalFlutterGpu_RenderPass_BindTextureIndexed(
+ /// mcsm E3: draws only when the pipeline is already cached on this pass
+ /// (never blocks): 1 drawn, 0 failed, 2 not cached (nothing done; use
+ /// Draw/DrawIndexed).
++/// prismarine: RenderPass::PreparePipeline.
++FLUTTER_GPU_EXPORT
++extern int InternalFlutterGpu_RenderPass_PrismarinePreparePipeline(
++    flutter::gpu::RenderPass* wrapper);
++
+ /// mcsm7: a draw of [instance_count] instances from [first_instance] (see
+ /// RenderPass::Draw); 1 = drawn, 2 = the pass has no cached pipeline yet
+ /// (nothing done: draw once through the non-leaf path), 0 = failed. Leaf.
+-- 
+2.53.0
+

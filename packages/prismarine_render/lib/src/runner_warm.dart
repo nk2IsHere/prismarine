@@ -31,6 +31,10 @@ typedef _Listed = (DrawPlan, _DrawSetup?, String?);
 /// the pulled form.
 typedef _WarmItem = (DrawPlan, _DrawSetup, bool);
 
+/// The forms in which the frames draw a listed draw. A draw of a pulled pass has
+/// its pulled form alone when that can be made.
+enum WarmForms { both, recorded, pulled }
+
 /// The passes that each program effect draws in, learned by the runner from the
 /// frames that it records, with the draws that wait to have their states made.
 final class _Warm {
@@ -63,6 +67,16 @@ final class _Warm {
   /// those that wait for their states. [busy] is true while a
   /// [RunnerWarm.warmSome] runs.
   final queue = Queue<_Listed>();
+
+  /// The states that the engine makes on its worker threads, asked again until
+  /// they are ready.
+  final making = <(_WarmItem, _PassShape)>[];
+
+  /// The most states in the making at a time beside play.
+  static const mostMaking = 2;
+
+  /// The forms of a listed draw, or null for both.
+  WarmForms Function(DrawPlan d)? forms;
   final ready = Queue<_WarmItem>();
   bool busy = false;
 
@@ -155,7 +169,14 @@ extension RunnerWarm on FrameRunner {
 
   /// The number of draws that wait for their first-frame work ([warmSome]).
   int get statesWaiting =>
-      _warm.queue.length + _warm.ready.length + _warm.computes.length;
+      _warm.queue.length +
+      _warm.ready.length +
+      _warm.computes.length +
+      _warm.making.length;
+
+  /// Sets the choice of the forms in which the frames draw a listed draw.
+  /// Without it the runner makes the states of both.
+  set warmForms(WarmForms Function(DrawPlan d)? forms) => _warm.forms = forms;
 
   /// Queues the compute shaders [ids] that the frames of a coming scene will
   /// dispatch. [warmSome] makes them ready ahead of the frame that
@@ -191,6 +212,7 @@ extension RunnerWarm on FrameRunner {
   void forgetStates() {
     _warm.queue.clear();
     _warm.ready.clear();
+    _warm.making.clear();
   }
 
   /// Runs the next step of reading the cooked data of [scene] ahead of its
@@ -236,7 +258,7 @@ extension RunnerWarm on FrameRunner {
       }
       return;
     }
-    if (w.ready.isNotEmpty) {
+    if (w.ready.isNotEmpty || w.making.isNotEmpty) {
       _warmStates(budgetMs);
       return;
     }
@@ -247,10 +269,18 @@ extension RunnerWarm on FrameRunner {
       var spentUs = 0;
       while (w.queue.isNotEmpty && spentUs < budgetMs * 1000) {
         final (d, setup, scene) = w.queue.removeFirst();
-        if (setup != null && _Warm.statesOn) w.ready.add((d, setup, false));
+        final forms = w.forms?.call(d) ?? WarmForms.both;
         final at = sw.elapsedMicroseconds;
-        final pulledSetup = await _pulledAhead(d, scene);
+        final pulledSetup = forms == WarmForms.recorded
+            ? null
+            : await _pulledAhead(d, scene);
         spentUs += sw.elapsedMicroseconds - at;
+        // A draw that is refused in pulled form is recorded.
+        if (setup != null &&
+            _Warm.statesOn &&
+            (pulledSetup == null || forms != WarmForms.pulled)) {
+          w.ready.add((d, setup, false));
+        }
         if (pulledSetup != null && _Warm.statesOn) {
           w.ready.add((d, pulledSetup, true));
         }
@@ -308,13 +338,26 @@ extension RunnerWarm on FrameRunner {
   /// done.
   int _warmStates(double budgetMs) {
     final w = _warm;
-    if (w.ready.isEmpty) return 0;
+    if (w.ready.isEmpty && w.making.isEmpty) return 0;
+    final ahead = gpu.prismarinePreparesPipelines;
     final sw = Stopwatch()..start();
     gpu.CommandBuffer? cb;
     final passes = <String, gpu.RenderPass>{};
     var n = 0;
+    gpu.RenderPass passOf(_PassShape shape, bool stencil) =>
+        passes['${shape.key}|$stencil'] ??=
+            (cb ??= gpu.gpuContext.createCommandBuffer()).createRenderPass(
+              _warmTarget(shape),
+            );
     try {
+      for (var i = w.making.length - 1; i >= 0; i--) {
+        final ((d, setup, pulledForm), shape) = w.making[i];
+        final pass = passOf(shape, pulledForm || d.state.stencil != null);
+        _warmSet(pass, d, setup, pulledForm);
+        if (pass.prismarinePreparePipeline() != 1) w.making.removeAt(i);
+      }
       while (w.ready.isNotEmpty &&
+          w.making.length < _Warm.mostMaking &&
           (n == 0 || sw.elapsedMicroseconds < budgetMs * 1000)) {
         final (d, setup, pulledForm) = w.ready.removeFirst();
         n++;
@@ -336,14 +379,18 @@ extension RunnerWarm on FrameRunner {
           // a test. They are kept apart. No draw then finds the stencil of
           // another left on the pass.
           final stencil = pulledForm || d.state.stencil != null;
-          final at = '${shape.key}|$stencil';
-          final pass = passes[at] ??=
-              (cb ??= gpu.gpuContext.createCommandBuffer()).createRenderPass(
-                _warmTarget(shape),
-              );
+          final pass = passOf(shape, stencil);
           final from = sw.elapsedMicroseconds;
           try {
-            if (!_warmDraw(pass, d, setup, pulledForm)) {
+            if (ahead) {
+              _warmSet(pass, d, setup, pulledForm);
+              switch (pass.prismarinePreparePipeline()) {
+                case 0:
+                  throw Exception('the engine made no pipeline state');
+                case 1:
+                  w.making.add(((d, setup, pulledForm), shape));
+              }
+            } else if (!_warmDraw(pass, d, setup, pulledForm)) {
               w.standIns.unbound++;
               break;
             }
@@ -377,9 +424,9 @@ extension RunnerWarm on FrameRunner {
         }
       }
     } finally {
-      if (cb != null) {
+      if (cb case final commands?) {
         gpuSubmitted();
-        cb.submit();
+        commands.submit();
       }
       w.ms += sw.elapsedMicroseconds / 1000;
     }
@@ -387,10 +434,8 @@ extension RunnerWarm on FrameRunner {
   }
 
   /// Sets the state of [d] on [pass] as its record sets it, by [_record] or by
-  /// [_pulledBucket] in pulled form. Then records a draw of nothing. Returns
-  /// false when an input of the draw has no stand-in ([_Warm.bindsAll]) and
-  /// no draw was recorded.
-  bool _warmDraw(
+  /// [_pulledBucket] in pulled form.
+  void _warmSet(
     gpu.RenderPass pass,
     DrawPlan d,
     _DrawSetup setup,
@@ -416,6 +461,19 @@ extension RunnerWarm on FrameRunner {
         pass.setColorBlendEquation(e, colorAttachmentIndex: i);
       }
     }
+  }
+
+  /// Sets the state of [d] on [pass] with [_warmSet] and records a draw of
+  /// nothing, on an engine that makes a state only in a draw. Returns false when
+  /// an input of the draw has no stand-in ([_Warm.bindsAll]) and no draw was
+  /// recorded.
+  bool _warmDraw(
+    gpu.RenderPass pass,
+    DrawPlan d,
+    _DrawSetup setup,
+    bool pulledForm,
+  ) {
+    _warmSet(pass, d, setup, pulledForm);
     if (_Warm.bindsAll && !_warmBinds(pass, d, setup, pulledForm)) {
       return false;
     }

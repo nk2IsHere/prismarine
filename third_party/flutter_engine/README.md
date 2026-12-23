@@ -610,6 +610,11 @@ first release with the patch.
   callback runs and 0 elsewhere. On an RTX 4060 Ti under Linux, the GPU times of a game's frames that the callbacks
   gave were 7.0, 11.3 and 18.7 ms at p50, p90 and p99, where a Vulkan layer with GPU timestamps measured 5.8, 7.5 and
   10.4 ms. Feature bit 8388608 on Metal and Vulkan, flutter_gpu G26.
+- `0056-gpu-pipelines-ahead.patch` makes a pipeline state ahead of its first draw. `RenderPass_PrismarinePreparePipeline`
+  asks the pipeline library for the state of the pass as it is set and returns at once whether it is ready, in the
+  making or refused. The worker threads of the context make it, at most four on Vulkan. A draw whose state still waits
+  in the queue takes the job and makes it at once, since the queue has no order. Feature bit 16777216 on Metal and
+  Vulkan, flutter_gpu G27.
 
 ## Checks of the current release
 

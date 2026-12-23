@@ -31,6 +31,10 @@ replay into a recording list and a whole replay that the pass refuses after a dr
 callback, a time between the submit and the callback inside one, and a time before the end of 20 ms of work on the UI
 thread for a command buffer submitted before that work, whose callback runs after it.
 
+`lib/pipelines_ahead.dart` checks the pipeline states of engine patch 0056 on Metal and Vulkan: 24 new states asked for
+in one frame are all made on the worker threads, a draw with one of them gives its colour and so does a draw with a new
+state while 24 others are in the making.
+
 `lib/worker_group.dart` checks a worker in an isolate group of its own, made by `Isolate.spawnUri` with a `file:` URI
 from the app's own AOT snapshot. The same allocating job runs in that group, in the UI's group through `Isolate.run`
 and not at all, while the UI isolate measures the gaps of a 1 ms timer. The check passes when the worst gap with the

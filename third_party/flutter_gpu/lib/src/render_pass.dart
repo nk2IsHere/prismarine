@@ -879,6 +879,13 @@ base class RenderPass extends NativeFieldWrapperClass1 {
     }
   }
 
+  /// prismarine G27: asks for the pipeline state that a draw now would use,
+  /// without a draw and without a wait. A worker thread of the engine makes a
+  /// new one. Returns 0 for a state that cannot be made, 1 for one in the
+  /// making, 2 for one that is ready and 3 for a backend that makes states in
+  /// the draw. No binding has to be set.
+  int prismarinePreparePipeline() => _prismarinePreparePipelineNative();
+
   // prismarine G7: a draw from a first instance. The mcsm7 engine offsets the
   // instance-rate buffers itself (leaf); elsewhere, or before the pass has
   // made the pipeline, they are bound again at the offset for this draw.
@@ -1217,6 +1224,11 @@ base class RenderPass extends NativeFieldWrapperClass1 {
   );
   int _drawCached(int elementCount, int instanceCount, bool indexed) =>
       _drawCachedP(_prismarineSelf, elementCount, instanceCount, indexed);
+
+  @Native<Int Function(Pointer<Void>)>(
+    symbol: 'InternalFlutterGpu_RenderPass_PrismarinePreparePipeline',
+  )
+  external int _prismarinePreparePipelineNative(); // prismarine G27
 
   @Native<Void Function(Pointer<Void>, Int, Int, Int, Int, Float, Float)>(
     symbol: 'InternalFlutterGpu_RenderPass_SetViewport',
