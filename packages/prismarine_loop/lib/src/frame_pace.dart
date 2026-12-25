@@ -5,16 +5,17 @@ import 'dart:typed_data';
 /// even half, third or quarter of it, not at an uneven rate in between.
 ///
 /// The pace decides once per [window]. It goes down a rate when the rate adds
-/// late steps or missing pictures over the next slower rate, and tries the
-/// faster rate after windows that held, sooner when the stages leave headroom
-/// in the faster interval. The slowest rate tries the faster one past single
-/// late steps. `docs/areas/loop.md` gives the limits. A replay of recorded
-/// frames steps one recorded frame each tick and leaves pacing off.
+/// late steps or missing pictures over the next slower rate. After windows that
+/// held it tries the fastest rate in whose interval the stages leave headroom,
+/// or the next faster one after a longer wait. The slowest rate tries a faster
+/// one past single late steps. `docs/areas/loop.md` gives the limits. A replay
+/// of recorded frames steps one recorded frame each tick and leaves pacing off.
 class FramePace {
   FramePace({this.enabled = true, int? fixed, this.maxDivisor = 4})
     : _fixed = fixed,
       divisor = fixed ?? 1,
       _holds = Int32List(maxDivisor + 1),
+      _fits = Int32List(maxDivisor + 1),
       _rolls = Int32List((maxDivisor + 1) * _rollWindows * 3),
       _rollCount = Int32List(maxDivisor + 1),
       _rollNext = Int32List(maxDivisor + 1),
@@ -45,6 +46,7 @@ class FramePace {
     if (f != null) divisor = f;
     _windowStartUs = _upAtUs = -1;
     _fitWindows = 0;
+    _wasBad = false;
     _holds.fillRange(0, maxDivisor + 1, _firstHold);
     _failLoadMs = 0;
     _forget();
@@ -88,8 +90,13 @@ class FramePace {
 
   int _windowStartUs = -1;
   int _steps = 0, _late = 0, _frames = 0, _shownAtStart = 0;
-  int _simOver = 0, _uiOver = 0, _buildOver = 0, _gpuOver = 0, _chainOver = 0;
   int _fitWindows = 0;
+
+  /// The steps of the window whose stages leave headroom at each divisor.
+  final Int32List _fits;
+
+  /// Whether the window before was late although most of its steps fit.
+  bool _wasBad = false;
 
   /// The number of windows that held before a try of each divisor when the
   /// stages fit it. It doubles when that rate did not hold.
@@ -200,22 +207,24 @@ class FramePace {
     _frames += frames;
     _loadMs += simMs + uiMs + buildMs + gpuMs;
     if (frames > divisor) _late++;
-    // The limits of the next faster rate. Every stage, the GPU too, must
-    // leave headroom in its interval: a stage that fills it misses a display
-    // frame whenever it runs a little long. The plan of a step is built after
-    // its simulation tick and recorded on the UI isolate while the next tick
-    // waits for the simulation. That tick is late unless the three stages
-    // together fit well inside two intervals.
-    final faster = (divisor > 1 ? divisor - 1 : 1) * intervalUs / 1000;
-    final limit = _headroom * faster;
-    if (simMs > limit) _simOver++;
-    if (uiMs > limit) _uiOver++;
-    if (buildMs > limit) _buildOver++;
-    if (gpuMs > limit) _gpuOver++;
-    if (simMs + buildMs + uiMs > 1.6 * faster) _chainOver++;
+    // The rates that the step fits. Every stage, the GPU too, must leave
+    // headroom in the interval: a stage that fills it misses a display frame
+    // whenever it runs a little long. The plan of a step is built after its
+    // simulation tick and recorded on the UI isolate while the next tick waits
+    // for the simulation. That tick is late unless the three stages together fit
+    // well inside two intervals.
+    final chain = simMs + buildMs + uiMs;
+    for (var d = maxDivisor; d > 0; d--) {
+      final interval = d * intervalUs / 1000, limit = _headroom * interval;
+      if (simMs > limit || uiMs > limit || buildMs > limit || gpuMs > limit) {
+        break;
+      }
+      if (chain > 1.6 * interval) break;
+      _fits[d]++;
+    }
   }
 
-  /// The share of the faster interval that a stage may take for a try.
+  /// The share of an interval that a stage may take at its rate.
   static const _headroom = 0.85;
 
   void _open(int nowUs, int shown) {
@@ -223,7 +232,7 @@ class FramePace {
     _shownAtStart = shown;
     _steps = _late = _frames = 0;
     _loadMs = 0;
-    _simOver = _uiOver = _buildOver = _gpuOver = _chainOver = 0;
+    _fits.fillRange(0, maxDivisor + 1, 0);
   }
 
   bool _decide(int nowUs, int pictures) {
@@ -256,6 +265,7 @@ class FramePace {
     var bad =
         _worse(_late, slowerLate, _steps, 8, 16) ||
         _worse(missing, slowerMissing, _steps, 4, 8);
+    final sudden = bad;
     if (!bad &&
         d < maxDivisor &&
         (_worse(_late, slowerLate, _steps, 30, 60) ||
@@ -273,6 +283,13 @@ class FramePace {
     if (bad) {
       _fitWindows = 0;
       if (d == maxDivisor) return false;
+      // A few long steps among many that fit are the end of a load, such as that
+      // of a scene that has just opened. A slower rate would not help them.
+      if (sudden && !_wasBad && !trying && 4 * _fits[d] >= 3 * _steps) {
+        _wasBad = true;
+        return false;
+      }
+      _wasBad = false;
       divisor++;
       downs++;
       _clear(divisor);
@@ -283,6 +300,7 @@ class FramePace {
       }
       return true;
     }
+    _wasBad = false;
     // Stages much lighter than before the last failed try start the waits
     // over. The scene that did not hold the faster rate has passed.
     if (_failLoadMs > 0 && load < 0.6 * _failLoadMs) {
@@ -296,23 +314,36 @@ class FramePace {
       _fitWindows = 0;
       return false;
     }
-    final most = _steps ~/ 20;
-    final stagesFit =
-        _simOver <= most &&
-        _uiOver <= most &&
-        _buildOver <= most &&
-        _gpuOver <= most &&
-        _chainOver <= most;
-    final hold = _holds[d - 1];
-    final wait = stagesFit ? hold : (hold * 4 > maxWait ? maxWait : hold * 4);
-    if (++_fitWindows < wait) return false;
-    divisor--;
+    _fitWindows++;
+    final target = _targetFrom(d);
+    if (target == d) return false;
+    divisor = target;
     ups++;
     _fitWindows = _sinceUp = 0;
     _tryLoadMs = load;
     _upAtUs = nowUs;
     _clear(divisor);
     return true;
+  }
+
+  /// Returns the fastest divisor whose wait is over, or [d] when none is. One in
+  /// 20 steps may be longer than a rate allows. The next faster rate gets a try
+  /// without room for the stages too, after four times the wait.
+  int _targetFrom(int d) {
+    final most = _steps ~/ 20;
+    for (var to = 1; to < d; to++) {
+      final hold = _holds[to];
+      final int wait;
+      if (_steps - _fits[to] <= most) {
+        wait = hold;
+      } else if (to == d - 1) {
+        wait = hold * 4 > maxWait ? maxWait : hold * 4;
+      } else {
+        continue;
+      }
+      if (_fitWindows >= wait) return to;
+    }
+    return d;
   }
 
   /// True when [n] of [count] is more than one in [whole] and more than the

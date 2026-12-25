@@ -204,6 +204,35 @@ void main() {
     expect(slow, inInclusiveRange(fit + 50, 100));
   });
 
+  test('one late second of stages that fit is the end of a load', () {
+    final p = pace();
+    var s = _run(p, from: 0, shown: 0, seconds: 3.2);
+    s = _run(p, from: s.now, shown: s.shown, seconds: 0.9, lateEvery: 5);
+    _run(p, from: s.now, shown: s.shown, seconds: 4);
+    expect(p.downs, 0);
+  });
+
+  test('the pace goes straight to the fastest rate that the stages fit', () {
+    final p = pace();
+    var s = (now: 0, shown: 0);
+    while (p.divisor < 4) {
+      s = _run(
+        p,
+        from: s.now,
+        shown: s.shown,
+        seconds: 0.5,
+        stepFrames: 5,
+        stageMs: 40,
+      );
+    }
+    // 7 ms fit two display frames and not one.
+    s = _run(p, from: s.now, shown: s.shown, seconds: 3.2, stageMs: 7.5);
+    expect(p.divisor, 2);
+    expect(p.ups, 1);
+    _run(p, from: s.now, shown: s.shown, seconds: 3.2, stageMs: 2);
+    expect(p.divisor, 1);
+  });
+
   test('a rate that does not hold is tried again after longer waits', () {
     final p = pace();
     // The stages read as fitting, but at the display rate steps come late.
@@ -339,15 +368,15 @@ void main() {
     final p = FramePace()..intervalUs = 16667;
     var s = holds(p, (now: 0, shown: 0), 40);
     expect(p.divisor, 1);
-    // A window drag: two seconds of late steps.
-    s = slow(p, s, 2);
+    // A window drag: three seconds of late steps.
+    s = slow(p, s, 3);
     expect(p.divisor, 2);
     // The GPU's 22 ms leave no headroom: eight windows before the try.
     s = holds(p, s, 10);
     expect(p.divisor, 1);
     expect(p.ups, 1);
     // Another burst soon after the try. The next try waits longer.
-    s = slow(p, s, 2);
+    s = slow(p, s, 3);
     expect(p.divisor, 2);
     s = holds(p, s, 10);
     expect(p.divisor, 2);
