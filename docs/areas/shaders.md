@@ -47,11 +47,12 @@ blocks leave out, as impellerc's preprocessor does, and a record then lists only
 program. A condition is a C integer expression such as `#if PASS == 2 && !defined(WIDE)`, and a name without a
 definition counts as 0. The macros are those of the source, those of the form, the `--define` arguments of the entry
 and the macros that impellerc defines for every backend, such as `VULKAN`. A condition is evaluated for each backend
-of the entry, with its own macros such as `IMPELLER_TARGET_METAL`, and one record holds for all of them. A condition
-that gives different results on two backends fails the cook with its file and line, as do a condition that is not
-valid, a macro with parameters in a condition and the macro of an extension, such as
-`GL_EXT_samplerless_texture_functions`. The [cook](cook.md) writes the records as `records.json` with the fields of
-the forms.
+of the entry, with its own macros such as `IMPELLER_TARGET_METAL`, and one record holds for all of them. A block whose
+`#if` gives different results on two backends stays out of the record. It can hold what is a program's own matter, such
+as half precision types for the GPU of a Mac. The declaration of an input, an output or a resource in such a block
+fails the cook with its file and line, as do an `#elif` with different results, a condition that is not valid, a macro
+with parameters in a condition and the macro of an extension, such as `GL_EXT_samplerless_texture_functions`. The
+[cook](cook.md) writes the records as `records.json` with the fields of the forms.
 
 `shaderInterface` reads the interface of a GLSL source from its declarations, in the JSON form that `ShaderRecord` of
 [prismarine_frame](frame.md) reads. A uniform block has the form `uniform Frame { … } cb0;` and its rows are its

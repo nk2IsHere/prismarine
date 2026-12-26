@@ -7,9 +7,12 @@
 /// The macros that impellerc defines for every backend, `IMPELLER_DEVICE`,
 /// `VULKAN`, `GL_core_profile` and `__VERSION__`, are defined. A condition
 /// is evaluated once for each of the impellerc [backends], such as
-/// `metal_desktop` with `IMPELLER_TARGET_METAL` defined, and must give the
-/// same result for all of them. Throws a [FormatException] that starts with
-/// [where] for a condition that is not valid or that differs between
+/// `metal_desktop` with `IMPELLER_TARGET_METAL` defined. A block whose `#if`
+/// differs between them is left out whole. It can hold what is a program's own
+/// matter, such as the types of its local values, and no declaration of an
+/// input, an output or a resource, which one record describes for all backends.
+/// Throws a [FormatException] that starts with [where] for such a declaration,
+/// for a condition that is not valid, for an `#elif` that differs between
 /// backends, for unbalanced blocks and for a condition that reads the macro
 /// of an extension, such as `GL_EXT_samplerless_texture_functions`.
 String resolveConditions(
@@ -33,18 +36,21 @@ String resolveConditions(
     '__VERSION__': ?version.firstMatch(source)?[1],
     ...defines,
   };
-  int evaluate(String text, String at) {
+  // Null for a condition that differs between the backends.
+  int? valueOf(String text, String at) {
     final value = _evaluate(text, macros, targets.first, at);
     for (final target in targets.skip(1)) {
-      if (_evaluate(text, macros, target, at) != value) {
-        throw FormatException(
-          '$at: "$text" differs between the backends ${backends.join(', ')}. '
-          'One record holds for all of them.',
-        );
-      }
+      if (_evaluate(text, macros, target, at) != value) return null;
     }
     return value;
   }
+
+  int evaluate(String text, String at) =>
+      valueOf(text, at) ??
+      (throw FormatException(
+        '$at: "$text" differs between the backends ${backends.join(', ')}. '
+        'One record holds for all of them.',
+      ));
 
   final stack = <_Block>[];
   final out = StringBuffer();
@@ -58,27 +64,41 @@ String resolveConditions(
     final active = stack.isEmpty || stack.last.on;
     final d = _directive.firstMatch(logical);
     if (d == null) {
-      if (active) _writeLines(out, lines, first, i);
+      if (active) {
+        _writeLines(out, lines, first, i);
+      } else if (_declaration.hasMatch(logical) &&
+          stack.any((b) => b.differs)) {
+        throw FormatException(
+          '$where:${first + 1}: "${logical.trim()}" is in a block that differs '
+          'between the backends ${backends.join(', ')}. One record holds for '
+          'all of them.',
+        );
+      }
       continue;
     }
     final at = '$where:${first + 1}';
     final rest = d[2]!.replaceAll(_comment, ' ').trim();
-    bool test(bool Function() condition) => active && condition();
+    // Opens a block whose condition [text] counts as [want] when it is not 0.
+    void open(String text, {bool want = true}) {
+      final value = active ? valueOf(text, at) : 0;
+      stack.add(
+        _Block(active, active && value != null && (value != 0) == want)
+          ..differs = value == null,
+      );
+    }
+
     switch (d[1]) {
       case 'if':
-        final on = test(() => evaluate(rest, at) != 0);
-        stack.add(_Block(active, on));
+        open(rest);
       case 'ifdef' || 'ifndef':
-        final want = d[1] == 'ifdef' ? 1 : 0;
-        final name = 'defined ${active ? _name(rest, at) : ''}';
-        stack.add(_Block(active, test(() => evaluate(name, at) == want)));
+        open('defined ${active ? _name(rest, at) : ''}', want: d[1] == 'ifdef');
       case 'elif':
         final b = _open(stack, 'elif', at);
-        b.on = !b.taken && b.outer && evaluate(rest, at) != 0;
+        b.on = !b.taken && b.outer && !b.differs && evaluate(rest, at) != 0;
         b.taken = b.taken || b.on;
       case 'else':
         final b = _open(stack, 'else', at)..sawElse = true;
-        b.on = b.outer && !b.taken;
+        b.on = b.outer && !b.taken && !b.differs;
         b.taken = true;
       case 'endif':
         _open(stack, 'endif', at, afterElse: true);
@@ -117,15 +137,23 @@ final _token = RegExp(
   r'|(&&|\|\||==|!=|<=|>=|<<|>>|[-+*/%<>!~&|^()?:]))',
 );
 
+/// A line that declares an input, an output or a resource of a program.
+final _declaration = RegExp(
+  r'^\s*(layout\b|uniform\b|buffer\b|shared\b|flat\b|smooth\b|centroid\b'
+  r'|noperspective\b|(in|out)\s+\w+\s+\w+\s*(\[|;))',
+);
+
 /// One open `#if` block. [outer] is true when the lines around the block are
-/// kept, [on] when the lines of its current branch are kept and [taken] when
-/// one of its branches was kept.
+/// kept, [on] when the lines of its current branch are kept, [taken] when
+/// one of its branches was kept and [differs] when its condition is not the same
+/// for all backends.
 class _Block {
   _Block(this.outer, this.on) : taken = on;
   final bool outer;
   bool on;
   bool taken;
   bool sawElse = false;
+  bool differs = false;
 }
 
 void _writeLines(StringBuffer out, List<String> lines, int from, int to) {

@@ -190,12 +190,60 @@ keep after
       failsAt('parameters'),
     );
     expect(
-      () => resolveConditions('#ifdef IMPELLER_TARGET_METAL\n#endif\n'),
+      () => resolveConditions(
+        '#if 0\n#elif defined(IMPELLER_TARGET_METAL)\n#endif\n',
+      ),
       failsAt('differs between the backends metal_desktop, vulkan'),
     );
     expect(
       () => resolveConditions('#ifdef GL_EXT_shader_float16\n#endif\n'),
       failsAt('extension macro'),
     );
+  });
+
+  test('a block that differs between the backends is left out whole', () {
+    expect(
+      kept('''
+keep a
+#if defined(IMPELLER_TARGET_METAL)
+keep b
+#define half1 float16_t
+float dot(f16vec3 a, vec3 b) { return dot(vec3(a), b); }
+#ifdef A
+keep c
+#endif
+#else
+keep d
+#endif
+#ifndef IMPELLER_TARGET_VULKAN
+keep e
+#endif
+keep f
+'''),
+      ['a', 'f'],
+    );
+  });
+
+  test('a block that differs between the backends declares no interface', () {
+    for (final line in [
+      'uniform B { vec4 a; } b;',
+      'layout(location = 0) in vec4 uv;',
+      'in vec4 uv;',
+      'out vec4 colour;',
+    ]) {
+      expect(
+        () => resolveConditions(
+          '#ifdef IMPELLER_TARGET_METAL\nfloat a;\n#else\n  $line\n#endif\n',
+          where: 'p.frag',
+        ),
+        throwsA(
+          isFormatException.having(
+            (e) => e.message,
+            'message',
+            startsWith('p.frag:4: "$line" is in a block that differs'),
+          ),
+        ),
+      );
+    }
   });
 }
