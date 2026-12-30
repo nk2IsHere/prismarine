@@ -5,6 +5,7 @@ import 'dart:isolate';
 import 'package:ffi/ffi.dart';
 
 import 'area.dart';
+import 'native.dart';
 
 /// The time between two looks at the running calls.
 const _look = Duration(milliseconds: 10);
@@ -14,18 +15,27 @@ const _look = Duration(milliseconds: 10);
 const _mostMillis = 25;
 
 /// Asks the watcher to free the memory of the part whose header is at
-/// [address]. The part has ended.
+/// [address] and to count it as left in the program at [block].
 final class ForgetPart {
-  ForgetPart(this.address);
+  ForgetPart(this.address, this.block);
   final int address;
+  final int block;
 }
 
 /// Asks the watcher to end the program as soon as it has no parts.
 final class StopProgram {
-  StopProgram(this.isolates);
+  StopProgram(this.isolates, this.block);
 
   /// The isolates of the program with an event loop.
   final List<Isolate> isolates;
+
+  /// The address of the program's block.
+  final int block;
+}
+
+/// Asks the watcher to look again at whether a stopped program can end.
+final class CheckProgram {
+  const CheckProgram();
 }
 
 /// Watches the calls of one program from an isolate of its own. It orders a
@@ -55,19 +65,25 @@ final class _Watcher {
           Isolate(control, terminateCapability: terminate),
         );
         _timer ??= Timer.periodic(_look, (_) => _lookAtAll());
-      case ForgetPart(:final address):
+      case ForgetPart(:final address, :final block):
         _parts.remove(address);
         freePart(address);
+        programsAdd(_joined(block), -1);
         if (_parts.isEmpty) {
           _timer?.cancel();
           _timer = null;
         }
+        _endProgram();
+      case CheckProgram():
         _endProgram();
       case final StopProgram stop:
         _stop = stop;
         _endProgram();
     }
   }
+
+  static Pointer<Int64> _joined(int block) =>
+      Pointer<Int64>.fromAddress(block) + programJoinedSlot;
 
   void _lookAtAll() {
     final passed = _clock.elapsedMilliseconds;
@@ -80,7 +96,8 @@ final class _Watcher {
 
   void _endProgram() {
     final stop = _stop;
-    if (stop == null || _parts.isNotEmpty) return;
+    if (stop == null) return;
+    if (programsAdd(_joined(stop.block), 0) != 0) return;
     for (final isolate in stop.isolates) {
       isolate.kill(priority: Isolate.immediate);
     }

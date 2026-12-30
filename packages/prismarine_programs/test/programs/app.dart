@@ -175,6 +175,16 @@ void main(List<String> arguments) {
     await end.timeout(const Duration(seconds: 5));
   });
 
+  test('an isolate may join while the program stops', () async {
+    for (var i = 0; i < 60; i++) {
+      final other = await Program.start(library, api: 1);
+      final joins = [for (var k = 0; k < 3; k++) _joinSome(other.handle)];
+      await Future<void>.delayed(Duration(microseconds: 300 * (i % 10)));
+      await other.stop().timeout(const Duration(seconds: 5));
+      await Future.wait(joins);
+    }
+  });
+
   test('another interface, no program and no library are refused', () async {
     expect(Program.start(library, api: 2), _refused('made for interface 1'));
     expect(Program.start(File('nothing.so'), api: 1), _refused('not exist'));
@@ -202,6 +212,21 @@ Future<void> _abandon(File library) async {
 
 Future<void> _joinElsewhere(ProgramHandle handle) => Isolate.run(() {
   handle.join('work', output: 64, onAsk: (_) => 0);
+});
+
+/// Joins and leaves the program until it is stopped.
+Future<int> _joinSome(ProgramHandle handle) => Isolate.run(() {
+  var joined = 0;
+  while (true) {
+    try {
+      handle.join('work', output: 64, onAsk: (_) => 0)
+        ..step()
+        ..leave();
+      joined++;
+    } on ProgramException {
+      return joined;
+    }
+  }
 });
 
 Future<int> _countElsewhere(ProgramHandle handle, int steps) =>

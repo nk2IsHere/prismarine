@@ -66,6 +66,9 @@ const growRequestsNumber = -4;
 // The slots of a program's block.
 const programEndedSlot = 0;
 
+/// The count of the parts that isolates have joined or are joining.
+const programJoinedSlot = 9;
+
 /// The first address of the functions that make a part, in the order of the
 /// parts' names.
 const programPartsSlot = 1;

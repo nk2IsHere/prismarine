@@ -16,6 +16,12 @@ external int programsCurrent();
 @Native<NativeCall>(symbol: 'prismarine_programs_call')
 external int programsCall(int isolate, int function, int argument);
 
+@Native<Int64 Function(Pointer<Int64>, Int64)>(
+  symbol: 'prismarine_programs_add',
+  isLeaf: true,
+)
+external int programsAdd(Pointer<Int64> slot, int by);
+
 @Native<Void Function(Pointer<Void>)>(symbol: 'prismarine_programs_abandoned')
 external void programsAbandoned(Pointer<Void> name);
 

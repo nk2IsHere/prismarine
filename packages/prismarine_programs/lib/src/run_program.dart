@@ -16,8 +16,9 @@ typedef NativeCall = Int64 Function(IntPtr, IntPtr, Int64);
 /// the app and the program, which the two must share. The app makes each part
 /// from its constructor, as often as it needs it.
 ///
-/// `exit` throws in a program afterwards, since it would end the app. That
-/// stops mistakes and no intent.
+/// `exit` throws in `main` and in the parts afterwards, since it would end the
+/// app. That stops mistakes and no intent. An isolate that the program starts
+/// itself can still end the app.
 void runProgram(
   Object? start, {
   required int api,

@@ -65,8 +65,9 @@ the part, which takes longer than a short limit. Do not turn the limits on there
 `Isolate.spawnUri` of Flutter runs the `main` of the app a second time. Every debug build does the same.
 `Program.start` checks the bit first and starts nothing without it. An app without Flutter needs no patch.
 
-The program keeps one plain isolate besides its `main`, which holds it loaded until its last part has left. The
-watcher ends both.
+The block of a program counts the parts that isolates have joined. A program that is stopped ends when the count is 0,
+which also covers an isolate that joins at the same moment. The program keeps one plain isolate besides its `main`,
+which holds it loaded until its last part has left. The watcher ends both.
 
 A kernel file for the compiler ends the VM of the JIT. One for the JIT stops the compiler. `kernelKind` gives the kind
 of a file and each side refuses the wrong one.

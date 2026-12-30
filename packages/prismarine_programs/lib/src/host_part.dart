@@ -330,7 +330,7 @@ final class HostPart implements Finalizable {
       _abandoned.detach(this);
       calloc.free(_token);
     }
-    watcher.send(ForgetPart(_header.address));
+    watcher.send(ForgetPart(_header.address, _block.address));
   }
 
   static PartHeader _newHeader((int, int, int) sizes) {

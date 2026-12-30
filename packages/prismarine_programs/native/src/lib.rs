@@ -7,6 +7,7 @@
 //! `NativeApi.initializeApiDLData` of `dart:ffi` points to.
 
 use std::ffi::{c_char, c_int, c_void, CStr};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::OnceLock;
 
 /// An isolate of the VM, a `Dart_Isolate`.
@@ -128,6 +129,20 @@ pub unsafe extern "C" fn prismarine_programs_call(
     result
 }
 
+/// Adds `by` to the number at `slot` in one step for all threads. Returns the
+/// new number.
+///
+/// # Safety
+///
+/// `slot` is an aligned number that lives as long as the process, which other
+/// threads change only through this function.
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_programs_add(slot: *mut i64, by: i64) -> i64 {
+    // SAFETY: the caller passes such a slot.
+    let number = unsafe { AtomicI64::from_ptr(slot) };
+    number.fetch_add(by, Ordering::SeqCst) + by
+}
+
 /// Reports a part whose isolate in the app is gone while the part is alive.
 /// It is the finalizer of the app's part. The Dart VM runs it when it shuts
 /// the isolate down and then waits without end for the part.
@@ -176,6 +191,25 @@ mod tests {
             minor: 6,
             functions: functions.as_ptr(),
         }
+    }
+
+    #[test]
+    fn adds_for_all_threads() {
+        let mut number = 0i64;
+        let slot = &raw mut number as usize;
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(move || {
+                    for _ in 0..1000 {
+                        // SAFETY: the number outlives the scope.
+                        unsafe { prismarine_programs_add(slot as *mut i64, 1) };
+                    }
+                });
+            }
+        });
+        // SAFETY: as above.
+        let sum = unsafe { prismarine_programs_add(slot as *mut i64, -4000) };
+        assert_eq!(sum, 0);
     }
 
     #[test]

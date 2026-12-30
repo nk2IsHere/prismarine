@@ -121,12 +121,12 @@ final class Program {
     } catch (error) {
       uncaught.close();
       exit.close();
-      watcher.send(StopProgram(const []));
+      watcher.send(StopProgram(const [], block.address));
       throw failed('$error');
     }
     final message = await answer.future.timeout(limit, onTimeout: () => false);
     if (message is! List) {
-      watcher.send(StopProgram([main]));
+      watcher.send(StopProgram([main], block.address));
       throw failed(switch (message) {
         final String refused => refused,
         false => 'It was not ready after ${limit.inMilliseconds} ms.$errors',
@@ -154,7 +154,8 @@ final class Program {
   final Future<Object?> _ended;
   bool _stopped = false;
 
-  /// Ends the program. Its parts run no more calls and the isolates that
+  /// Ends the program. No isolate can join it any more. Its parts run no more
+  /// calls and the isolates that
   /// joined them leave them. The future completes when the last one has.
   ///
   /// The Dart VM waits without end for a part at its own shutdown. An app
@@ -168,7 +169,7 @@ final class Program {
         block.writeText('The app stopped the program.');
         block.slots[programEndedSlot] = 1;
       }
-      handle._watcher.send(StopProgram(_isolates));
+      handle._watcher.send(StopProgram(_isolates, handle._block));
     }
     return _ended;
   }
@@ -212,7 +213,14 @@ final class ProgramHandle {
       throw ProgramException('The program has no part $name, only $parts.');
     }
     final block = PartHeader(_block);
-    if (isEnded) throw ProgramException(block.readText());
+    // The watcher keeps a program that is stopped loaded while this counts.
+    final joined = Pointer<Int64>.fromAddress(_block) + programJoinedSlot;
+    programsAdd(joined, 1);
+    if (isEnded) {
+      programsAdd(joined, -1);
+      _watcher.send(const CheckProgram());
+      throw ProgramException(block.readText());
+    }
     return HostPart.join(
       name,
       index,
