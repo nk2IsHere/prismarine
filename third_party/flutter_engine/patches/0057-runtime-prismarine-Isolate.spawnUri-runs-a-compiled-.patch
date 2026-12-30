@@ -1,0 +1,214 @@
+From e3f7bc4e3fcba9cfb9139a3705088caf5ed23a3c Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Wed, 30 Dec 2026 12:39:46 +0100
+Subject: [PATCH] runtime (prismarine): Isolate.spawnUri runs a compiled
+ program of its own
+
+A file:// address that names a library of gen_snapshot starts an isolate
+group with that program. The engine gave each new group the snapshot of the
+app before. The library loads by the system on macOS and by Dart's ELF loader
+on Linux and Windows, and it unloads with its group. Other addresses keep the
+old way. Feature bit 33554432, which a debug engine does not set.
+---
+ engine/src/flutter/lib/gpu/context.cc       |  7 ++-
+ engine/src/flutter/runtime/BUILD.gn         |  4 ++
+ engine/src/flutter/runtime/dart_isolate.cc  | 25 +++++++-
+ engine/src/flutter/runtime/dart_snapshot.cc | 67 +++++++++++++++++++++
+ engine/src/flutter/runtime/dart_snapshot.h  | 16 +++++
+ 5 files changed, 114 insertions(+), 5 deletions(-)
+
+diff --git a/engine/src/flutter/lib/gpu/context.cc b/engine/src/flutter/lib/gpu/context.cc
+index eb3e53382c8..80bcf106243 100644
+--- a/engine/src/flutter/lib/gpu/context.cc
++++ b/engine/src/flutter/lib/gpu/context.cc
+@@ -412,8 +412,11 @@ extern int64_t InternalFlutterGpu_PrismarineFeatures() {
+   //
+   // prismarine: 16777216 = RenderPass_PrismarinePreparePipeline makes a
+   // pipeline on a worker thread ahead of its first draw (Metal and Vulkan).
+-  const int64_t common =
+-      1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768 | 2097152;
++  //
++  // prismarine: 33554432 = Isolate.spawnUri runs the program of a library
++  // that gen_snapshot compiled (every backend, not in a debug engine).
++  const int64_t common = 1 | 2 | 4 | 8 | 512 | 8192 | 16384 | 32768 | 2097152 |
++                         (Dart_IsPrecompiledRuntime() ? 33554432 : 0);
+   switch (backend) {
+     case 0:
+       return common | 16 | 64 | 256 | 1024 | 2048 | 4096 | 65536 | 131072 |
+diff --git a/engine/src/flutter/runtime/BUILD.gn b/engine/src/flutter/runtime/BUILD.gn
+index 2f7aea3d0d1..db24da0d972 100644
+--- a/engine/src/flutter/runtime/BUILD.gn
++++ b/engine/src/flutter/runtime/BUILD.gn
+@@ -118,6 +118,10 @@ source_set("runtime") {
+     "//flutter/third_party/tonic",
+     "//flutter/txt",
+   ]
++
++  if (is_linux || is_win) {
++    deps += [ "$dart_src/runtime/bin:elf_loader" ]
++  }
+ }
+ 
+ if (enable_unittests) {
+diff --git a/engine/src/flutter/runtime/dart_isolate.cc b/engine/src/flutter/runtime/dart_isolate.cc
+index 8ea56ae2408..7acf25f05bb 100644
+--- a/engine/src/flutter/runtime/dart_isolate.cc
++++ b/engine/src/flutter/runtime/dart_isolate.cc
+@@ -7,7 +7,9 @@
+ #include <cstdlib>
+ #include <utility>
+ 
++#include "flutter/fml/file.h"
+ #include "flutter/fml/logging.h"
++#include "flutter/fml/paths.h"
+ #include "flutter/fml/posix_wrappers.h"
+ #include "flutter/fml/trace_event.h"
+ #include "flutter/lib/io/dart_io.h"
+@@ -1101,12 +1103,29 @@ Dart_Isolate DartIsolate::DartIsolateGroupCreateCallback(
+     return nullptr;
+   }
+ 
++  // An address of a compiled program runs that program. Every other address
++  // runs the one of the parent, as before.
++  fml::RefPtr<const DartSnapshot> isolate_snapshot =
++      parent_group_data.GetIsolateSnapshot();
++  if (DartVM::IsRunningPrecompiledCode()) {
++    const std::string path = fml::paths::FromURI(advisory_script_uri);
++    if (fml::IsFile(path)) {
++      std::string reason;
++      isolate_snapshot =
++          DartSnapshot::IsolateSnapshotFromLibrary(path, &reason);
++      if (!isolate_snapshot) {
++        const std::string message = path + ": " + reason;
++        *error = fml::strdup(message.c_str());
++        return nullptr;
++      }
++    }
++  }
++
+   auto isolate_group_data =
+       std::make_unique<std::shared_ptr<DartIsolateGroupData>>(
+           std::shared_ptr<DartIsolateGroupData>(new DartIsolateGroupData(
+-              parent_group_data.GetSettings(),
+-              parent_group_data.GetIsolateSnapshot(), advisory_script_uri,
+-              advisory_script_entrypoint,
++              parent_group_data.GetSettings(), std::move(isolate_snapshot),
++              advisory_script_uri, advisory_script_entrypoint,
+               parent_group_data.GetChildIsolatePreparer(),
+               parent_group_data.GetIsolateCreateCallback(),
+               parent_group_data.GetIsolateShutdownCallback())));
+diff --git a/engine/src/flutter/runtime/dart_snapshot.cc b/engine/src/flutter/runtime/dart_snapshot.cc
+index 293ed44cc5f..2837fdf71f9 100644
+--- a/engine/src/flutter/runtime/dart_snapshot.cc
++++ b/engine/src/flutter/runtime/dart_snapshot.cc
+@@ -13,6 +13,10 @@
+ #include "flutter/runtime/dart_vm.h"
+ #include "third_party/dart/runtime/include/dart_api.h"
+ 
++#if FML_OS_LINUX || FML_OS_WIN
++#include "third_party/dart/runtime/bin/elf_loader.h"  // nogncheck
++#endif
++
+ namespace flutter {
+ 
+ const char* DartSnapshot::kVMDataSymbol = "kDartSnapshotData";
+@@ -231,6 +235,69 @@ fml::RefPtr<DartSnapshot> DartSnapshot::VMServiceIsolateSnapshotFromSettings(
+ #endif  // DART_SNAPSHOT_STATIC_LINK
+ }
+ 
++namespace {
++
++// A part of a snapshot in a library, which stays loaded while a part exists.
++class LibraryMapping final : public fml::Mapping {
++ public:
++  LibraryMapping(const uint8_t* part, std::shared_ptr<const void> library)
++      : part_(part), library_(std::move(library)) {}
++
++  // The snapshot knows its own size.
++  size_t GetSize() const override { return 0; }
++
++  const uint8_t* GetMapping() const override { return part_; }
++
++  bool IsDontNeedSafe() const override { return false; }
++
++ private:
++  const uint8_t* part_;
++  std::shared_ptr<const void> library_;
++
++  FML_DISALLOW_COPY_AND_ASSIGN(LibraryMapping);
++};
++
++}  // namespace
++
++fml::RefPtr<DartSnapshot> DartSnapshot::IsolateSnapshotFromLibrary(
++    const std::string& path,
++    std::string* error) {
++  TRACE_EVENT0("flutter", "DartSnapshot::IsolateSnapshotFromLibrary");
++  const uint8_t* data = nullptr;
++  const uint8_t* instructions = nullptr;
++  std::shared_ptr<const void> library;
++#if FML_OS_LINUX || FML_OS_WIN
++  const char* reason = nullptr;
++  Dart_LoadedElf* elf =
++      Dart_LoadELF(path.c_str(), 0, &reason, &data, &instructions);
++  if (elf == nullptr) {
++    *error = reason != nullptr ? reason : "The ELF file does not load.";
++    return nullptr;
++  }
++  library = std::shared_ptr<const void>(
++      elf, [](Dart_LoadedElf* loaded) { Dart_UnloadELF(loaded); });
++#else
++  // This keeps its own reference to the library, and a second load of the same
++  // file gives the same one.
++  auto native = std::make_shared<fml::RefPtr<fml::NativeLibrary>>(
++      fml::NativeLibrary::Create(path.c_str()));
++  if (!*native) {
++    *error = "The library does not load.";
++    return nullptr;
++  }
++  data = (*native)->ResolveSymbol(kIsolateDataSymbol);
++  instructions = (*native)->ResolveSymbol(kIsolateInstructionsSymbol);
++  library = std::move(native);
++#endif
++  if (data == nullptr || instructions == nullptr) {
++    *error = "The library has no Dart program.";
++    return nullptr;
++  }
++  return IsolateSnapshotFromMappings(
++      std::make_shared<LibraryMapping>(data, library),
++      std::make_shared<LibraryMapping>(instructions, library));
++}
++
+ DartSnapshot::DartSnapshot(std::shared_ptr<const fml::Mapping> data,
+                            std::shared_ptr<const fml::Mapping> instructions)
+     : data_(std::move(data)), instructions_(std::move(instructions)) {}
+diff --git a/engine/src/flutter/runtime/dart_snapshot.h b/engine/src/flutter/runtime/dart_snapshot.h
+index 62125facd50..d3463306e76 100644
+--- a/engine/src/flutter/runtime/dart_snapshot.h
++++ b/engine/src/flutter/runtime/dart_snapshot.h
+@@ -122,6 +122,22 @@ class DartSnapshot : public fml::RefCountedThreadSafe<DartSnapshot> {
+   static fml::RefPtr<DartSnapshot> VMServiceIsolateSnapshotFromSettings(
+       const Settings& settings);
+ 
++  //----------------------------------------------------------------------------
++  /// @brief      Create an isolate snapshot from a library that `gen_snapshot`
++  ///             has compiled from another program, to run that program beside
++  ///             the one of the engine. The library stays loaded for as long as
++  ///             the snapshot exists. It must come from the `gen_snapshot` of
++  ///             this engine.
++  ///
++  /// @param[in]  path   The library, a Mach-O file on macOS and an ELF file on
++  ///                    the other systems.
++  /// @param[out] error  The reason when the library does not load.
++  ///
++  /// @return     A valid isolate snapshot or nullptr.
++  static fml::RefPtr<DartSnapshot> IsolateSnapshotFromLibrary(
++      const std::string& path,
++      std::string* error);
++
+   //----------------------------------------------------------------------------
+   /// @brief      Determines if this snapshot contains a heap component. Since
+   ///             the instructions component is optional, the method does not
+-- 
+2.54.0 (Apple Git-157)
+

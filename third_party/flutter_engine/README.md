@@ -622,6 +622,14 @@ first release with the patch.
   once whether it is ready, in the making or refused. The worker threads of the context make it, at most four on Vulkan.
   A draw whose state still waits in the queue takes the job and makes it at once, since the queue has no order. Feature
   bit 16777216 on Metal and Vulkan, flutter_gpu G27.
+- `0057-runtime-prismarine-Isolate.spawnUri-runs-a-compiled-.patch`, which no release has yet, starts a program that was
+  compiled apart from the app. `Isolate.spawnUri` with the `file:` address of an existing file loads it as a library of
+  `gen_snapshot` and runs its program in an isolate group of its own. The library is a Mach-O file on macOS and an ELF
+  file on Linux and Windows and unloads with its group. A file that is no such library gives an
+  `IsolateSpawnException`. An address without a file runs the snapshot of the app, as in the stock engine. Feature bit
+  33554432 on every backend, not in a debug engine. [prismarine_programs](../../packages/prismarine_programs/README.md)
+  uses it and gpu_smoke's `lib/programs.dart` checks it. The checks pass on Metal on an M2 Pro. It is built for macOS
+  arm64 and Linux x64 and not tried on Windows.
 
 ## Checks of the current release
 
