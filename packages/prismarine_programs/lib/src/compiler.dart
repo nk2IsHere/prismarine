@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 
@@ -20,11 +21,15 @@ final class CompileException implements Exception {
 /// Compiles programs to libraries of this computer and keeps them.
 ///
 /// A library belongs to its kernel file and to the engine of the app. Its file
-/// name holds the hashes of the kernel file and of [genSnapshot], which is a
-/// part of the engine. The app may delete the files of [cache] at any time
+/// name holds the hash of the kernel file and a mark of [genSnapshot], which is
+/// a part of the engine. The app may delete the files of [cache] at any time
 /// when no program of them runs.
 final class ProgramCompiler {
-  ProgramCompiler({required this.genSnapshot, required this.cache});
+  ProgramCompiler({
+    required this.genSnapshot,
+    required this.cache,
+    this.forThisComputer = true,
+  });
 
   /// The `gen_snapshot` of the app's engine.
   final File genSnapshot;
@@ -32,7 +37,11 @@ final class ProgramCompiler {
   /// The folder of the libraries.
   final Directory cache;
 
-  late final Future<String> _engine = _hash(genSnapshot);
+  /// Whether the libraries are for this computer. A build of an app for
+  /// another CPU sets it to false.
+  final bool forThisComputer;
+
+  late final String _engine = _mark(genSnapshot);
   final _running = <String, Future<File>>{};
 
   /// The library of [kernel] in the cache, or null when it is not compiled
@@ -72,7 +81,7 @@ final class ProgramCompiler {
     if (!genSnapshot.existsSync()) {
       throw CompileException('The compiler ${genSnapshot.path} is missing.');
     }
-    final name = '${await _hash(kernel)}-${await _engine}';
+    final name = '${await _hash(kernel)}-$_engine';
     return File('${cache.path}/$name.${Platform.isMacOS ? 'dylib' : 'so'}');
   }
 
@@ -104,7 +113,7 @@ final class ProgramCompiler {
       final done = made.renameSync(library.path);
       // macOS checks a library at its first load, which takes longer than
       // everything else of a start.
-      if (Platform.isMacOS) await _loadOnce(done);
+      if (Platform.isMacOS && forThisComputer) await _loadOnce(done);
       return done;
     } on ArgumentError catch (error) {
       throw CompileException('${library.path} does not load. $error');
@@ -224,6 +233,25 @@ Future<String> _hash(File file) {
     final digest = await sha256.bind(File(path).openRead()).first;
     return '$digest'.substring(0, 32);
   });
+}
+
+/// A mark of [compiler] from its size and samples of it. Another build of the
+/// engine moves the code and gives another mark. A hash of the whole file, of
+/// some 10 MB, would take longer than the start of a program.
+String _mark(File compiler) {
+  const samples = 16, bytes = 4096;
+  final file = compiler.openSync();
+  try {
+    final size = file.lengthSync();
+    final seen = BytesBuilder()..add(utf8.encode('$size'));
+    for (var i = 0; i < samples; i++) {
+      file.setPositionSync(size * i ~/ samples);
+      seen.add(file.readSync(bytes));
+    }
+    return '${sha256.convert(seen.takeBytes())}'.substring(0, 32);
+  } finally {
+    file.closeSync();
+  }
 }
 
 /// The last lines of [text], where a compiler gives its reason.
