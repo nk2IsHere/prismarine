@@ -98,28 +98,35 @@ final class ProgramCompiler {
     // The library takes its name when it is complete. macOS also ends a
     // process that loads a library written over an older one.
     final made = File('${library.path}.$pid.part');
+    // The compiler gets names in its working folder. On Windows it reads its
+    // arguments in the code page of the system and finds no path with other
+    // letters, such as one below the folder of a user.
+    final input = File('${library.path}.$pid.dill');
+    String name(File file) => file.uri.pathSegments.last;
     try {
       cache.createSync(recursive: true);
-      final result = await Process.run(genSnapshot.path, [
+      kernel.copySync(input.path);
+      final result = await Process.run(genSnapshot.absolute.path, [
         '--deterministic',
         '--strip',
         if (Platform.isMacOS) ...[
           '--snapshot_kind=app-aot-macho-dylib',
-          '--macho=${made.path}',
+          '--macho=${name(made)}',
           '--macho-min-os-version=11.0',
         ] else ...[
           '--snapshot_kind=app-aot-elf',
-          '--elf=${made.path}',
+          '--elf=${name(made)}',
         ],
-        kernel.path,
-      ]);
+        name(input),
+      ], workingDirectory: cache.absolute.path);
       if (result.exitCode != 0) {
+        final said = _end('${result.stdout}${result.stderr}');
         throw CompileException(
           '${kernel.path} does not compile, exit ${result.exitCode}. '
-          '${_end('${result.stdout}${result.stderr}')}',
+          '${said.replaceAll(name(input), name(kernel))}',
         );
       }
-      final done = made.renameSync(library.path);
+      final done = await _whenFree(() => made.renameSync(library.path));
       // macOS checks a library at its first load, which takes longer than
       // everything else of a start.
       if (Platform.isMacOS && forThisComputer) await _loadOnce(done);
@@ -131,8 +138,34 @@ final class ProgramCompiler {
     } on ProcessException catch (error) {
       throw CompileException('${genSnapshot.path} does not start. $error');
     } finally {
-      if (made.existsSync()) made.deleteSync();
+      for (final file in [made, input]) {
+        try {
+          if (file.existsSync()) file.deleteSync();
+        } on FileSystemException {
+          // A virus scanner of Windows still reads it. It stays in the cache.
+        }
+      }
     }
+  }
+}
+
+/// Runs [change] and again for two seconds while Windows refuses it. A virus
+/// scanner holds a new file open for a moment.
+Future<T> _whenFree<T>(T Function() change) async {
+  // Access denied, a sharing violation and a lock violation.
+  const busy = {5, 32, 33};
+  final clock = Stopwatch()..start();
+  while (true) {
+    try {
+      return change();
+    } on FileSystemException catch (error) {
+      if (!Platform.isWindows ||
+          !busy.contains(error.osError?.errorCode) ||
+          clock.elapsed > const Duration(seconds: 2)) {
+        rethrow;
+      }
+    }
+    await Future<void>.delayed(const Duration(milliseconds: 50));
   }
 }
 
@@ -213,8 +246,17 @@ String _linkPackages(File packages, File source, Directory view) {
         '${base.resolve(package['rootUri'] as String).normalizePath()}';
     final folder = root.endsWith('/') ? root : '$root/';
     if (!Directory.fromUri(Uri.parse(folder)).existsSync()) continue;
-    Link('${view.path}/$name')
-        .createSync(Directory.fromUri(Uri.parse(folder)).path);
+    try {
+      Link('${view.path}/$name')
+          .createSync(Directory.fromUri(Uri.parse(folder)).path);
+    } on FileSystemException catch (error) {
+      // ERROR_PRIVILEGE_NOT_HELD.
+      if (error.osError?.errorCode != 1314) rethrow;
+      throw CompileException(
+        'Windows lets a program make links only in Developer Mode. Turn it '
+        'on in the settings of Windows and build again.',
+      );
+    }
     if (path.startsWith(folder)) {
       main = '$_scheme:///$name/${path.substring(folder.length)}';
     }

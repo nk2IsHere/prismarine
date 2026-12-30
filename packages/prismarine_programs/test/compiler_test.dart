@@ -44,6 +44,23 @@ void main() {
     expect(files('once'), hasLength(1), reason: 'no part file stays');
   });
 
+  test('folders with spaces and with any letters are no problem', () async {
+    final other = Directory('${folder.path}/Zoë Żółć 名前')..createSync();
+    final file = kernel.copySync('${other.path}/my program.dill');
+    final compiler = ProgramCompiler(
+      genSnapshot: DartSdk.genSnapshot,
+      cache: Directory('${other.path}/the cache'),
+    );
+    final library = await compiler.compile(file);
+    expect(library.lengthSync(), greaterThan(100000));
+    expect(library.parent.listSync(), hasLength(1), reason: 'no part stays');
+    final plain = await ProgramCompiler(
+      genSnapshot: DartSdk.genSnapshot,
+      cache: Directory('${folder.path}/plain'),
+    ).compile(kernel);
+    expect(library.uri.pathSegments.last, plain.uri.pathSegments.last);
+  });
+
   test('a kernel file holds no source text', () {
     final text = String.fromCharCodes(kernel.readAsBytesSync());
     expect(text, isNot(contains('The program of the tests. Its parts')));
