@@ -3,7 +3,7 @@ description: "Flutter GPU smoke test for a (patched) engine: renders through the
 publish_to: none
 version: 0.1.0
 environment:
-  sdk: ^3.10.0
+  sdk: ^3.13.0
 dependencies:
   flutter:
     sdk: flutter
@@ -11,6 +11,8 @@ dependencies:
     sdk: flutter
   prismarine_cook:
     path: ../../packages/prismarine_cook
+  prismarine_programs:
+    path: ../../packages/prismarine_programs
   prismarine_scene:
     path: ../../packages/prismarine_scene
   vector_math: ^2.1.4

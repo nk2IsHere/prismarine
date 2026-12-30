@@ -40,6 +40,16 @@ from the app's own AOT snapshot. The same allocating job runs in that group, in 
 and not at all, while the UI isolate measures the gaps of a 1 ms timer. The check passes when the worst gap with the
 worker group stays within 8 ms of the idle run's. It needs no patch of the engine.
 
+`lib/programs.dart` logs the feature bits of the engine and checks patch 0057. The app compiles a program with the
+engine's `gen_snapshot`, starts it, runs 1,000 steps of it with 100 requests each, takes an exception of it and ends an
+endless loop. Set `GPU_SMOKE_PROGRAM` to the program's kernel file and `GPU_SMOKE_GEN_SNAPSHOT` to the compiler in the out
+folder of the engine. Without them the app logs the bits alone. This command, run in `tools/gpu_smoke`, makes the kernel
+file.
+
+```sh
+dart run tool/build_program.dart <out folder of the engine> <kernel file>
+```
+
 ## Building and running
 
 Run the checks on the patched engine of your computer and with `--stock` on the engine of Flutter, from the root of

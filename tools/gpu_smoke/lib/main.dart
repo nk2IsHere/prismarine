@@ -22,6 +22,7 @@ import 'kept_passes.dart';
 import 'old_space_rounds.dart';
 import 'optional_features.dart';
 import 'pipelines_ahead.dart';
+import 'programs.dart';
 import 'release_10.dart';
 import 'release_11.dart';
 import 'release_7.dart';
@@ -205,6 +206,7 @@ Future<int> _smoke() async {
   final rounds = await oldSpaceRoundChecks(_log);
   final optional = optionalFeatureChecks(_log);
   final group = await workerGroupChecks(_log);
+  final programs = await programChecks(_log);
   if (firstEmpty) {
     // ANGLE on Windows gives an empty first readback on the stock engine too,
     // while later readbacks work. The same target is read again without
@@ -261,7 +263,8 @@ Future<int> _smoke() async {
           ahead &&
           rounds &&
           optional &&
-          group
+          group &&
+          programs
       ? 0
       : 2;
 }
