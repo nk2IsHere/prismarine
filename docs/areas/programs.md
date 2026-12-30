@@ -30,6 +30,15 @@ of 56 bodies. All ways ran in every frame and gave the same bits.
 | Program on the thread of the caller, as here | 40 | 68 | 191 |
 | Program on a thread of its own, woken by a semaphore | 64 | 975 | 3,676 |
 
+The app can call the part again while it serves a request, such as for a script that the part started and that asks
+the part something. Up to eight calls run inside one another. The next one throws a `StateError` in the app. One
+request takes about 0.4 µs and one with a call inside about 0.7 µs, on an Apple M2 Pro.
+
+The VM unwinds a part that ends in an inner call in two pieces. It stops at the native frames between the calls and
+goes on when the request returns to the outer call. The second piece needs a zone, which the thread of a part does not
+have, and Dart 3.13.5 reads through a null pointer there. `prismarine_programs_ask` opens a scope of the native
+interface for this case, which brings a zone. `prismarine_programs_call` closes it.
+
 An empty call takes about 2 µs. Garbage costs more in a program than in the app. With 256 KB of it in each step the
 p99 of that step was 695 µs in the program and 272 µs in the app, in the same game on Linux. Keep the storage of a
 step between the calls. `dart run benchmark/bench.dart` in the package times an empty step, the crowd, 100 requests
@@ -38,8 +47,9 @@ and garbage beside the same work built into the app.
 ## Memory
 
 A part has a header of 64-bit slots, a buffer for the text of an exception and three areas, `input`, `output` and
-`requests`. `lib/src/area.dart` has the layout and its number `borderLayout`, which goes up with each change of it. A
-program built with another number does not start.
+`requests`. A call inside a request has three areas of its own, `HostPart.inner`, which the first such call allocates.
+The outer call finds its own as they were. `lib/src/area.dart` has the layout and its number `borderLayout`, which
+goes up with each change of it. A program built with another number does not start.
 
 The app allocates and frees all of it. An area moves when it grows. Both sides then take new lists over it. A step
 keeps the size of its areas, since growing allocates. A call other than a step can grow the output, such as the save
@@ -47,14 +57,15 @@ of a state.
 
 ## Time limits
 
-The app sets the limit of a call and an odd count of turns in the header before the call and an even one after it. An
-isolate of the app, the watcher, looks at the headers every 25 ms. It ends a part whose turn has lasted longer than
-its limit with `Isolate.kill`. A loop of Dart code obeys within some milliseconds and the caller runs its own isolate
-again. One look counts at most 25 ms, which keeps a part alive through a sleep of the computer or a pause of the
-process.
+The app sets the limit of a call and its number as the running clock in the header. The clock is 0 between the calls
+and while the app serves a request, thus the work of the app does not count. An inner call has a clock and a limit of
+its own. An isolate of the app, the watcher, looks at the headers every 25 ms. It ends a part with `Isolate.kill` when
+the clock of a call has run longer than its limit. A call that takes 40 times its limit with all its requests is ended
+too, which stops a part that asks for slow work without end. A loop of Dart code obeys within some milliseconds and
+the caller runs its own isolate again. One look counts at most 25 ms, which keeps a part alive through a sleep of the
+computer or a pause of the process.
 
-Native code does not obey. The call then returns when the native code does and the part is ended afterwards. The same
-holds for a request that the app takes long to serve.
+Native code does not obey. The call then returns when the native code does and the part is ended afterwards.
 
 The JIT has no limits. The VM of Dart 3.13.5 crashes when it unwinds a killed loop through an `isolateLocal` callback
 in the JIT, for each of four kinds of loop. Compiled code ends all of them. The first call in the JIT also compiles

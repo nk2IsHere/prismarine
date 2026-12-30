@@ -27,6 +27,9 @@ void main(List<String> args, Object? start) {
 /// Request numbers of [WorkPart].
 const double = 1, throwInHost = 2, note = 3, slowInHost = 4;
 
+/// Asks the host for the call whose number is this one less [callInside].
+const callInside = 100;
+
 final class WorkPart extends ProgramPart {
   static int made = 0;
   int steps = 0;
@@ -72,6 +75,17 @@ final class WorkPart extends ProgramPart {
     15 => _churn(),
     16 => _later(),
     17 => ask(-5),
+    20 => _keeps(),
+    21 => _ask(double, input.ints[0]) + _churn() - _churn(),
+    22 => _deeper(),
+    23 => _asksForWorkForever(),
+    24 => _many(),
+    25 => sum++,
+    26 => _inside(4),
+    27 => _inside(9),
+    28 => _savesInside(),
+    29 => _inside(18),
+    30 => _inside(26),
     18 => throw StateError('call 18 throws'),
     _ => super.call(number),
   };
@@ -79,6 +93,56 @@ final class WorkPart extends ProgramPart {
   int _ask(int number, int value) {
     requests.ints[0] = value;
     return ask(number);
+  }
+
+  int _inside(int number) => ask(callInside + number);
+
+  /// Asks for call 21 and looks whether its own objects and areas stay whole.
+  int _keeps() {
+    final kept = [for (var i = 0; i < 1000; i++) 'kept $i'];
+    final own = input.ints[0];
+    output.ints[0] = own + 1;
+    output.used = 8;
+    requests.ints[0] = own + 2;
+    requests.used = 8;
+    final answer = _inside(21);
+    if (answer != 14) return -1;
+    if (input.ints[0] != own || input.used != 8) return -2;
+    if (output.ints[0] != own + 1 || output.used != 8) return -3;
+    if (requests.ints[0] != own + 2 || requests.used != 8) return -4;
+    for (var i = 0; i < kept.length; i++) {
+      if (kept[i] != 'kept $i') return -5;
+    }
+    return own;
+  }
+
+  /// Calls itself through the host as deep as the input says.
+  int _deeper() {
+    final left = input.ints[0];
+    if (left == 0) return 1;
+    requests.ints[0] = left - 1;
+    final deeper = _inside(22);
+    if (input.ints[0] != left || requests.ints[0] != left - 1) return -1000;
+    return deeper + 1;
+  }
+
+  int _asksForWorkForever() {
+    while (true) {
+      ask(slowInHost);
+    }
+  }
+
+  int _many() {
+    for (var i = 0; i < 1000; i++) {
+      _inside(25);
+    }
+    return sum;
+  }
+
+  int _savesInside() {
+    output.ints[0] = 77;
+    final length = _inside(10);
+    return output.ints[0] == 77 ? length : -1;
   }
 
   int _caught(int number) {

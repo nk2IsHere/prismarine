@@ -52,14 +52,42 @@ void main(List<String> arguments) {
     });
   }
 
-  for (final (number, what) in [
-    (13, 'a slow request of the app'),
-    (14, 'a slow call of the system'),
+  test('a slow call of the system ends the part when it is back', () {
+    final part = join(TestHost(), limit: 100);
+    expect(part.call(14), ProgramCall.ended);
+    expect(part.endReason, contains('longer than 100 ms'));
+    part.leave();
+  });
+
+  test('the time of the app in a request does not count', () {
+    final part = join(TestHost(), limit: 100);
+    expect(part.call(13), ProgramCall.done);
+    expect(part.result, 9);
+    part.leave();
+  });
+
+  test('a part that asks for slow work without end is ended', () {
+    final part = join(TestHost(), limit: 50);
+    final clock = Stopwatch()..start();
+    expect(part.call(23), ProgramCall.ended);
+    expect(clock.elapsedMilliseconds, inInclusiveRange(1900, 8000));
+    expect(part.endReason, contains('in 2000 ms with its requests'));
+    part.leave();
+  });
+
+  for (final (number, deep, reason) in [
+    (26, 1, 'work took longer than 100 ms.'),
+    (27, 1, 'work ended itself.'),
+    (30, 2, 'work took longer than 100 ms.'),
   ]) {
-    test('$what ends the part when it is back', () {
+    test('call $number ends with the inner one that ends the program', () {
       final host = TestHost(), part = join(host, limit: 100);
+      final clock = Stopwatch()..start();
       expect(part.call(number), ProgramCall.ended);
-      expect(part.endReason, contains('longer than 100 ms'));
+      expect(clock.elapsedMilliseconds, lessThan(2000));
+      expect(host.ends, List.filled(deep, ProgramCall.ended));
+      expect(part.endReason, reason);
+      expect(part.step(), ProgramCall.ended);
       part.leave();
     });
   }

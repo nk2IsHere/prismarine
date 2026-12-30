@@ -4,7 +4,8 @@ import 'dart:convert';
 import 'package:prismarine_programs/host.dart';
 import 'package:test/test.dart';
 
-import 'programs/sample.dart' show double, note, slowInHost, throwInHost;
+import 'programs/sample.dart'
+    show callInside, double, note, slowInHost, throwInHost;
 
 /// The app of the tests, which serves the requests of the sample.
 final class TestHost {
@@ -17,8 +18,23 @@ final class TestHost {
     throwInHost => throw StateError('the host throws'),
     note => _note(),
     slowInHost => _slow(),
+    > callInside => _inside(number - callInside),
     _ => throw ArgumentError.value(number),
   };
+
+  /// The ends of the calls inside a request.
+  final ends = <ProgramCall>[];
+
+  int _inside(int number) {
+    final inner = part.inner;
+    // Call 21 gets 7, and call 22 the number that the part sent.
+    inner.input.ints[0] = number == 21 ? 7 : part.requests.ints[0];
+    inner.input.used = 8;
+    final end = part.call(number);
+    ends.add(end);
+    if (end == ProgramCall.threw) throw StateError('the inner call threw');
+    return part.result;
+  }
 
   int _note() {
     // The part starts before join returns.
@@ -151,32 +167,46 @@ void partCases(Join join) {
     expect(part.isEnded, isTrue);
   });
 
-  test('a call inside a request is refused', () {
-    final inner = TestHost();
-    Object? thrown;
-    final nested = _Nested(inner, () {
-      try {
-        inner.part.step();
-      } catch (error) {
-        thrown = error;
-      }
-    });
-    inner.part = join(nested);
-    inner.part.call(1);
-    expect(thrown, isStateError);
-    inner.part.leave();
+  test('the app calls the part inside a request', () {
+    part.input.ints[0] = 5;
+    part.input.used = 8;
+    for (var i = 0; i < 50; i++) {
+      expect(part.call(20), ProgramCall.done);
+      expect(part.result, 5);
+      expect(part.output.ints[0], 6);
+    }
+    expect(host.ends.toSet(), {ProgramCall.done});
   });
-}
 
-final class _Nested extends TestHost {
-  _Nested(this.outer, this.act);
-  final TestHost outer;
-  final void Function() act;
+  test('eight calls run inside one another and a ninth is refused', () {
+    part.input.ints[0] = 7;
+    expect(part.call(22), ProgramCall.done);
+    expect(part.result, 8);
+    part.input.ints[0] = 8;
+    expect(part.call(22), ProgramCall.threw);
+    expect(host.log.first, contains('has 8 calls inside one another already'));
+    part.input.ints[0] = 7;
+    expect(part.call(22), ProgramCall.done);
+    expect(part.result, 8);
+  });
 
-  @override
-  int serve(int number) {
-    if (number != double) return 0;
-    act();
-    return 0;
-  }
+  test('a throw of an inner call reaches the app and the outer call', () {
+    part.requests.ints[0] = 0;
+    expect(part.call(29), ProgramCall.threw);
+    expect(host.ends, [ProgramCall.threw]);
+    expect(host.log.first, contains('call 18 throws'));
+    expect(host.log.last, contains('the inner call threw'));
+    expect(part.step(), ProgramCall.done);
+  });
+
+  test('an output grows in an inner call and not in the outer one', () {
+    final size = part.output.capacity;
+    expect(part.call(28), ProgramCall.done);
+    expect(part.result, greaterThan(5000));
+    expect(part.output.capacity, size);
+  });
+
+  test('there are inner areas during a request alone', () {
+    expect(() => part.inner, throwsStateError);
+  });
 }

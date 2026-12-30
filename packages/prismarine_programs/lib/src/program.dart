@@ -193,10 +193,10 @@ final class ProgramHandle {
   ///
   /// [input], [output] and [requests] are the first sizes of the areas in
   /// bytes. [limit] is the time of a call and [startLimit] the time of the
-  /// start in milliseconds, 0 for none. A call that takes longer ends the
-  /// program. So do [throwsToEnd] calls in a row that throw. [onAsk] serves
-  /// the requests of the part in the middle of a call and must not call the
-  /// part. [onLog] gets the text and the stack of each exception.
+  /// start in milliseconds, 0 for none. The time in which the app serves
+  /// requests does not count. A call that takes longer ends the program. So do [throwsToEnd] calls in a row that throw. [onAsk] serves
+  /// the requests of the part in the middle of a call. It may call the part,
+  /// see [HostPart.inner]. [onLog] gets the text and the stack of each exception.
   HostPart join(
     String name, {
     int input = 0,

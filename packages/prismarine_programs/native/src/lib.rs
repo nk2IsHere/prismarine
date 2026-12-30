@@ -35,6 +35,8 @@ struct Vm {
     current: extern "C" fn() -> Isolate,
     leave: extern "C" fn(),
     enter: extern "C" fn(Isolate),
+    open_scope: extern "C" fn(),
+    close_scope: extern "C" fn(),
 }
 
 static VM: OnceLock<Vm> = OnceLock::new();
@@ -75,20 +77,24 @@ pub unsafe extern "C" fn prismarine_programs_init(api: *const Api) -> i32 {
             at = unsafe { at.add(1) };
         }
     };
-    let (Some(current), Some(leave), Some(enter)) = (
+    let (Some(current), Some(leave), Some(enter), Some(open_scope), Some(close_scope)) = (
         find(c"Dart_CurrentIsolate"),
         find(c"Dart_ExitIsolate"),
         find(c"Dart_EnterIsolate"),
+        find(c"Dart_EnterScope"),
+        find(c"Dart_ExitScope"),
     ) else {
         return 0;
     };
-    // SAFETY: `dart_api_dl.h` of version 2 declares the three functions with
+    // SAFETY: `dart_api_dl.h` of version 2 declares the five functions with
     // these signatures.
     let vm = unsafe {
         Vm {
             current: std::mem::transmute::<*const c_void, extern "C" fn() -> Isolate>(current),
             leave: std::mem::transmute::<*const c_void, extern "C" fn()>(leave),
             enter: std::mem::transmute::<*const c_void, extern "C" fn(Isolate)>(enter),
+            open_scope: std::mem::transmute::<*const c_void, extern "C" fn()>(open_scope),
+            close_scope: std::mem::transmute::<*const c_void, extern "C" fn()>(close_scope),
         }
     };
     let _ = VM.set(vm);
@@ -102,30 +108,73 @@ pub extern "C" fn prismarine_programs_current() -> Isolate {
     VM.get().map_or(std::ptr::null_mut(), |vm| (vm.current)())
 }
 
-/// Calls `function` with `argument` in `isolate` and returns its result. The
-/// calling thread runs its own isolate again afterwards.
+fn vm() -> &'static Vm {
+    match VM.get() {
+        Some(vm) => vm,
+        None => std::process::abort(),
+    }
+}
+
+/// Calls `function` of a part from the app with `argument` and returns its
+/// result. The calling thread runs the app's isolate again afterwards.
+///
+/// `broken` is 1 once a call inside a request of this one was cut off. This
+/// closes the scope that [`prismarine_programs_ask`] then opened.
 ///
 /// # Safety
 ///
-/// [`prismarine_programs_init`] returned 1. The calling thread runs an isolate
-/// and calls from Dart through a call that is not a leaf. `isolate` is alive
-/// and no thread runs it. It has no event loop or is suspended on this
-/// thread. `function` is a `NativeCallable.isolateLocal` of it.
+/// [`prismarine_programs_init`] returned 1. The thread runs an isolate and
+/// calls from Dart, not as a leaf. `isolate` is alive and no other thread
+/// runs it. `function` is an `isolateLocal` callable of it. `broken` is alive.
 #[no_mangle]
 pub unsafe extern "C" fn prismarine_programs_call(
     isolate: Isolate,
     function: Function,
     argument: i64,
+    broken: *const i64,
 ) -> i64 {
-    let Some(vm) = VM.get() else {
-        std::process::abort();
-    };
+    let vm = vm();
     let caller = (vm.current)();
     (vm.leave)();
     (vm.enter)(isolate);
     let result = function(argument);
+    // SAFETY: the caller keeps `broken` alive.
+    if unsafe { *broken } != 0 {
+        (vm.close_scope)();
+    }
     (vm.leave)();
     (vm.enter)(caller);
+    result
+}
+
+/// Calls `function` of the app from a part with `argument` and returns its
+/// result. The calling thread runs the part's isolate again afterwards.
+///
+/// The VM goes on to unwind the frames of a part whose inner call was cut
+/// off. It does this with handles, for which a thread that runs a part has no
+/// zone. The scope that is opened then brings one.
+///
+/// # Safety
+///
+/// As for [`prismarine_programs_call`].
+#[no_mangle]
+pub unsafe extern "C" fn prismarine_programs_ask(
+    isolate: Isolate,
+    function: Function,
+    argument: i64,
+    broken: *const i64,
+) -> i64 {
+    let vm = vm();
+    let part = (vm.current)();
+    (vm.leave)();
+    (vm.enter)(isolate);
+    let result = function(argument);
+    (vm.leave)();
+    (vm.enter)(part);
+    // SAFETY: the caller keeps `broken` alive.
+    if unsafe { *broken } != 0 {
+        (vm.open_scope)();
+    }
     result
 }
 
@@ -179,6 +228,14 @@ mod tests {
         *NOW.lock().unwrap() = isolate as usize;
         STEPS.lock().unwrap().push(("enter", isolate as usize));
     }
+    extern "C" fn open_scope() {
+        let now = *NOW.lock().unwrap();
+        STEPS.lock().unwrap().push(("open", now));
+    }
+    extern "C" fn close_scope() {
+        let now = *NOW.lock().unwrap();
+        STEPS.lock().unwrap().push(("close", now));
+    }
     extern "C" fn double(value: i64) -> i64 {
         let now = *NOW.lock().unwrap();
         STEPS.lock().unwrap().push(("call", now));
@@ -226,6 +283,8 @@ mod tests {
             current_entry(),
             entry(Some(c"Dart_ExitIsolate"), leave as *const c_void),
             entry(Some(c"Dart_EnterIsolate"), enter as *const c_void),
+            entry(Some(c"Dart_EnterScope"), open_scope as *const c_void),
+            entry(Some(c"Dart_ExitScope"), close_scope as *const c_void),
             entry(None, null),
         ];
         // SAFETY: the tables have the layout and the end of the VM's.
@@ -235,19 +294,28 @@ mod tests {
             assert!(prismarine_programs_current().is_null());
             assert_eq!(prismarine_programs_init(&api(2, &all)), 1);
         }
-        // SAFETY: the functions above stand in for the VM's.
-        let result = unsafe { prismarine_programs_call(9 as Isolate, double, 21) };
-        assert_eq!(result, 42);
+        let steps = |broken: i64, asks: bool| {
+            STEPS.lock().unwrap().clear();
+            let run = if asks {
+                prismarine_programs_ask
+            } else {
+                prismarine_programs_call
+            };
+            // SAFETY: the functions above stand in for the VM's.
+            let result = unsafe { run(9 as Isolate, double, 21, &broken) };
+            assert_eq!(result, 42);
+            STEPS.lock().unwrap().clone()
+        };
+        let there = [("leave", 7), ("enter", 9), ("call", 9)];
+        let back = [("leave", 9), ("enter", 7)];
+        for asks in [false, true] {
+            assert_eq!(steps(0, asks), [&there[..], &back].concat());
+        }
         assert_eq!(
-            *STEPS.lock().unwrap(),
-            [
-                ("leave", 7),
-                ("enter", 9),
-                ("call", 9),
-                ("leave", 9),
-                ("enter", 7)
-            ]
+            steps(1, false),
+            [&there[..], &[("close", 9)], &back].concat()
         );
+        assert_eq!(steps(1, true), [&there[..], &back, &[("open", 7)]].concat());
         assert_eq!(prismarine_programs_current() as usize, 7);
     }
 }

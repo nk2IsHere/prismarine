@@ -56,8 +56,12 @@ final class Lights extends ProgramPart {
 it with `join`, as often as it needs one. Each has a state and memory of its own. `step` and `call` return `done`,
 `threw` or `ended`. The text and the stack of every exception go to `onLog`.
 
-A call has a time limit, 250 ms by default. A part that takes longer is ended and its program with it. A program also
+A call has a time limit, 250 ms by default. A part that takes longer is ended and its program with it. The time in
+which your app serves a request does not count. A program also
 ends when a part throws in three calls in a row. `endReason` has the reason.
+
+Your app may call the part while it serves a request of it. Such a call has the areas of `part.inner`. Write its input
+there, call the part and read its output there.
 
 An area grows with `reserve` between two calls. A part can make room in its output in every call but a step.
 

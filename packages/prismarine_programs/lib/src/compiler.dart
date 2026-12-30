@@ -146,9 +146,8 @@ final class ProgramCompiler {
 /// [packages] is the `package_config.json` of the program, which pub writes.
 /// [source] is in one of its packages.
 ///
-/// With [forJit] the file is for an app that runs in Dart's JIT, such as a
-/// tool under `dart run`. A compiled app does not take it and the JIT takes
-/// no other one.
+/// With [forJit] the file is for an app in Dart's JIT, such as a tool under
+/// `dart run`, which takes no other one.
 Future<void> buildProgramKernel({
   required File source,
   required File kernel,

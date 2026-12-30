@@ -9,7 +9,12 @@ import 'part.dart';
 typedef _NativeRun = Int64 Function(Int64);
 
 /// The call of the native library, whose address the host gives.
-typedef NativeCall = Int64 Function(IntPtr, IntPtr, Int64);
+typedef NativeCall = Int64 Function(
+  IntPtr,
+  IntPtr,
+  Int64,
+  Pointer<Int64> broken,
+);
 
 /// Starts the [parts] of a program for the app. Call it in `main` with the
 /// second argument of `main`. [api] is the number of the interface between
@@ -112,8 +117,8 @@ void _setUpPart(int address, ProgramPart Function() factory) {
   final slots = header.slots;
   try {
     final call = Pointer<NativeFunction<NativeCall>>.fromAddress(
-      slots[nativeCallSlot],
-    ).asFunction<int Function(int, int, int)>();
+      slots[nativeAskSlot],
+    ).asFunction<int Function(int, int, int, Pointer<Int64>)>();
     final current = Pointer<NativeFunction<IntPtr Function()>>.fromAddress(
       slots[nativeCurrentSlot],
     ).asFunction<int Function()>();
@@ -121,7 +126,7 @@ void _setUpPart(int address, ProgramPart Function() factory) {
     final runner = PartRunner(
       header,
       factory(),
-      (number) => call(host, answer, number),
+      (number) => call(host, answer, number, header.broken),
     );
     final run = NativeCallable<_NativeRun>.isolateLocal(
       runner.run,

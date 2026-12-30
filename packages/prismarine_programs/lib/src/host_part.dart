@@ -30,15 +30,21 @@ enum ProgramCall {
 /// Before a call, write [input]. After a call that is done, read [output].
 /// The calling thread runs the part. A call takes as long as the part's own
 /// work and about two microseconds.
+///
+/// While the app serves a request, [input], [output] and [requests] are those
+/// of the call that sent it. The app may make another call of the part in
+/// that time. Such a call has the areas of [inner].
 final class HostPart implements Finalizable {
   HostPart._(
     this.name,
-    this._header,
+    (int, int, int) sizes,
     this._limit,
     this._throwsToEnd,
     this._onAsk,
     this._onLog,
-  );
+  ) {
+    _open(sizes);
+  }
 
   /// Joins the part at [index] of the program at [block]. See
   /// `ProgramHandle.join`.
@@ -54,14 +60,7 @@ final class HostPart implements Finalizable {
     required int Function(int number)? onAsk,
     required void Function(String text)? onLog,
   }) {
-    final part = HostPart._(
-      name,
-      _newHeader(sizes),
-      limit,
-      throwsToEnd,
-      onAsk,
-      onLog,
-    );
+    final part = HostPart._(name, sizes, limit, throwsToEnd, onAsk, onLog);
     part._block = block;
     part._watcher = watcher;
     final answer = part._answer =
@@ -72,7 +71,7 @@ final class HostPart implements Finalizable {
     final slots = part._slots;
     slots[hostIsolateSlot] = programsCurrent();
     slots[hostAnswerSlot] = answer.nativeFunction.address;
-    slots[nativeCallSlot] = programsCallAddress;
+    slots[nativeAskSlot] = programsAskAddress;
     slots[nativeCurrentSlot] = programsCurrentAddress;
     final make = Pointer<NativeFunction<Void Function(Int64)>>.fromAddress(
       block.slots[programPartsSlot + index],
@@ -103,7 +102,7 @@ final class HostPart implements Finalizable {
   }) {
     final part = HostPart._(
       'direct',
-      _newHeader((input, output, requests)),
+      (input, output, requests),
       0,
       throwsToEnd,
       onAsk,
@@ -128,7 +127,7 @@ final class HostPart implements Finalizable {
 
   /// The name of the part in its program.
   final String name;
-  final PartHeader _header;
+  final _header = PartHeader(calloc<Uint8>(headerBytes).address);
   late final Int64List _slots = _header.slots;
   final int _limit;
   final int _throwsToEnd;
@@ -141,23 +140,67 @@ final class HostPart implements Finalizable {
   SendPort? _watcher;
   NativeCallable<Int64 Function(Int64)>? _answer;
 
-  late final ProgramArea input = ProgramArea(
-    _slots,
-    inputSlot,
-    (n) => _grow(input, inputSlot, n),
-  );
-  late final ProgramArea output = ProgramArea(
-    _slots,
-    outputSlot,
-    (n) => _grow(output, outputSlot, n),
-  );
-  late final ProgramArea requests = ProgramArea(
-    _slots,
-    requestsSlot,
-    (n) => _grow(requests, requestsSlot, n),
-  );
+  /// The areas of each depth so far, and the depth of the running call or -1.
+  final _depths = <PartAreas>[];
+  int _depth = -1;
 
-  bool _running = false;
+  /// Whether the app serves a request of the running call.
+  bool _serving = false;
+
+  PartAreas get _areas => _depths[_depth < 0 ? 0 : _depth];
+
+  /// The values for the next call.
+  ProgramArea get input => _areas.input;
+
+  /// The values of the last call.
+  ProgramArea get output => _areas.output;
+
+  /// The values of the request that the app serves.
+  ProgramArea get requests => _areas.requests;
+
+  /// The areas of a call that the app makes while it serves a request. Fill
+  /// their input before that call and read their output after it. The areas of
+  /// the call that waits for the answer stay as they are. Throws a
+  /// [StateError] outside of a request and for more than eight calls in
+  /// one another.
+  PartAreas get inner {
+    if (!_serving) throw StateError('$name waits for no request.');
+    final depth = _depth + 1;
+    if (depth == maxDepth) {
+      throw StateError('$name has $maxDepth calls inside one another already.');
+    }
+    return depth < _depths.length ? _depths[depth] : _open(const (0, 0, 0));
+  }
+
+  // alloc-cold: the first call of a depth
+  PartAreas _open((int, int, int) sizes) {
+    final (input, output, requests) = sizes;
+    final depth = _depths.length;
+    final at = firstAreaSlot + depth * areaSlots;
+    for (final (slot, bytes) in [
+      (inputSlot, input),
+      (outputSlot, output),
+      (requestsSlot, requests),
+    ]) {
+      final size = _rounded(bytes);
+      _slots[at + slot] = calloc<Uint8>(size).address;
+      _slots[at + slot + 1] = size;
+    }
+    void grow(ProgramArea area, int bytes) => _grow(depth, area, bytes);
+    final areas = PartAreas(
+      _slots,
+      depth,
+      growInput: grow,
+      growOutput: grow,
+      growRequests: grow,
+    );
+    _depths.add(areas);
+    return areas;
+  }
+
+  /// Whether the running call of each depth is a step.
+  final _steps = List.filled(maxDepth, false);
+
   bool _started = false;
   bool _left = false;
   int _throws = 0;
@@ -176,57 +219,96 @@ final class HostPart implements Finalizable {
   ProgramCall step({int? limit}) => call(0, limit: limit);
 
   /// Runs the call with [number], 0 or above, on this thread. [limit] is its
-  /// time in milliseconds, 0 for none, in place of the limit of the part.
+  /// time in milliseconds, 0 for none, in place of the limit of the part. The
+  /// time in which the app serves requests does not count, up to 40 times the
+  /// limit. A call inside a request ([inner]) has a limit of its own. When it
+  /// ends the program, the calls around it end too.
   ProgramCall call(int number, {int? limit}) {
-    if (_running) throw StateError('$name is in a call already.');
+    if (_depth >= 0 && !_serving) {
+      throw StateError('$name is in a call already.');
+    }
     if (_left) throw StateError('$name was left.');
     if (number < 0) {
       throw ArgumentError.value(number, 'number', 'A call is 0 or above');
     }
+    if (_serving) inner;
     return _call(number, limit ?? _limit);
   }
 
   ProgramCall _call(int number, int limit) {
     if (_block.slots[programEndedSlot] != 0) return ProgramCall.ended;
+    final slots = _slots, outer = slots[numberSlot], serving = _serving;
     _begin(number, limit);
     final direct = _direct;
     final answer = direct == null
-        ? programsCall(_slots[partIsolateSlot], _slots[partCallSlot], number)
+        ? programsCall(
+            slots[partIsolateSlot],
+            slots[partCallSlot],
+            number,
+            _header.broken,
+          )
         : direct.run(number);
     final end = _finish();
+    slots[numberSlot] = outer;
+    _serving = serving;
     if (end == ProgramCall.done) result = answer;
     return end;
   }
 
   void _begin(int number, int limit) {
-    final slots = _slots;
+    final slots = _slots, depth = ++_depth;
+    _serving = false;
+    _steps[depth] = number == 0;
     slots[numberSlot] = number;
-    slots[limitSlot] = appIsCompiled ? limit : 0;
+    slots[firstLimitSlot + depth] = appIsCompiled ? limit : 0;
     slots[stateSlot] = cutState;
-    _running = true;
-    slots[turnSlot]++;
+    slots[depthSlot] = depth;
+    if (depth == 0) slots[turnSlot]++;
+    slots[clockSlot] = _clocks[depth] = ++_calls * maxDepth + depth;
   }
 
+  /// The number of the last call, and the value of [clockSlot] for the running
+  /// call of each depth.
+  int _calls = 0;
+  final _clocks = List.filled(maxDepth, 0);
+
   ProgramCall _finish() {
-    final slots = _slots;
-    slots[turnSlot]++;
-    _running = false;
-    if (slots[stateSlot] == doneState && slots[orderedSlot] == 0) {
-      _throws = 0;
+    final slots = _slots, depth = _depth--;
+    slots[clockSlot] = 0;
+    if (depth == 0) {
+      slots[turnSlot]++;
+    } else {
+      slots[depthSlot] = depth - 1;
+    }
+    if (slots[stateSlot] == doneState &&
+        slots[orderedSlot] == 0 &&
+        slots[brokenSlot] == 0) {
+      if (depth == 0) _throws = 0;
       return ProgramCall.done;
     }
-    return _notDone();
+    final end = _notDone(depth);
+    if (end == ProgramCall.ended) slots[brokenSlot] = 1;
+    return end;
   }
 
   // alloc-cold: a call that threw or was cut off
-  ProgramCall _notDone() {
-    final slots = _slots;
-    if (slots[orderedSlot] != 0) {
-      return _end('$name took longer than ${slots[limitSlot]} ms.');
+  ProgramCall _notDone(int depth) {
+    final slots = _slots, ordered = slots[orderedSlot];
+    // A call inside this one ended the program and gave the reason.
+    if (slots[brokenSlot] != 0) return ProgramCall.ended;
+    if (ordered != 0) {
+      return _end(
+        ordered == orderedByTotal
+            ? '$name did not finish a call in ${slots[firstLimitSlot] * totalFactor} ms '
+                  'with its requests.'
+            : '$name took longer than $ordered ms.',
+      );
     }
     if (slots[stateSlot] == cutState) return _end('$name ended itself.');
     _onLog?.call(_header.readText());
     if (slots[numberSlot] < 0) return ProgramCall.threw;
+    // The app sees a throw of a call inside a request and can throw itself.
+    if (depth > 0) return ProgramCall.threw;
     if (++_throws >= _throwsToEnd) {
       return _end('$name threw in $_throws calls in a row.');
     }
@@ -264,6 +346,8 @@ final class HostPart implements Finalizable {
   /// Serves request [number] of the part.
   int _serve(int number) {
     final slots = _slots;
+    slots[clockSlot] = 0;
+    _serving = true;
     try {
       final int answer;
       if (number == growOutputNumber) {
@@ -282,6 +366,9 @@ final class HostPart implements Finalizable {
     } catch (error, stack) {
       _requestThrew(number, error, stack);
       return 0;
+    } finally {
+      _serving = false;
+      slots[clockSlot] = _clocks[_depth];
     }
   }
 
@@ -293,20 +380,16 @@ final class HostPart implements Finalizable {
   }
 
   // alloc-cold: an area grows between two steps
-  void _grow(ProgramArea area, int slot, int bytes) {
-    if (_running && _slots[numberSlot] == 0) {
+  void _grow(int depth, ProgramArea area, int bytes) {
+    if (_depth >= depth && _steps[depth]) {
       throw StateError('An area keeps its size during a step.');
     }
     // Grows by half at least, which keeps many small growths cheap.
     final old = area.capacity, more = old + (old >> 1);
     final size = _rounded(bytes > more ? bytes : more);
-    final from = Pointer<Uint8>.fromAddress(_slots[slot]);
     final to = calloc<Uint8>(size);
     to.asTypedList(old).setAll(0, area.bytes);
-    _slots[slot] = to.address;
-    _slots[slot + 1] = size;
-    area.refresh();
-    calloc.free(from);
+    calloc.free(Pointer<Void>.fromAddress(area.moveTo(to.address, size)));
   }
 
   /// Ends this part and frees its memory. A part that still runs gets its
@@ -314,7 +397,7 @@ final class HostPart implements Finalizable {
   /// afterwards. Does nothing the second time.
   void leave() {
     if (_left) return;
-    if (_running) throw StateError('$name is in a call.');
+    if (_depth >= 0) throw StateError('$name is in a call.');
     if (_started && !isEnded) _call(stopNumber, _limit);
     _left = true;
     _answer?.close();
@@ -331,21 +414,6 @@ final class HostPart implements Finalizable {
       calloc.free(_token);
     }
     watcher.send(ForgetPart(_header.address, _block.address));
-  }
-
-  static PartHeader _newHeader((int, int, int) sizes) {
-    final header = PartHeader(calloc<Uint8>(headerBytes).address);
-    final (input, output, requests) = sizes;
-    for (final (slot, bytes) in [
-      (inputSlot, input),
-      (outputSlot, output),
-      (requestsSlot, requests),
-    ]) {
-      final size = _rounded(bytes);
-      header.slots[slot] = calloc<Uint8>(size).address;
-      header.slots[slot + 1] = size;
-    }
-    return header;
   }
 
   static int _rounded(int bytes) => bytes < 64 ? 64 : (bytes + 63) & ~63;

@@ -12,11 +12,13 @@ Future<void> main(List<String> arguments) async {
   final program = await Program.start(File(arguments[0]), api: 1);
   print('program started in ${clock.elapsedMicroseconds} us');
   clock.reset();
-  final part = program.handle.join(
+  var inside = false;
+  late final HostPart part;
+  part = program.handle.join(
     'crowd',
     input: 64,
     output: 8192,
-    onAsk: (number) => number,
+    onAsk: (number) => inside && part.call(3) != ProgramCall.done ? 0 : number,
     onLog: print,
   );
   print('part made in ${clock.elapsedMicroseconds} us');
@@ -67,6 +69,13 @@ Future<void> main(List<String> arguments) async {
       sum += i;
     }
   }, () => part.call(2));
+  inside = true;
+  await compare('100 requests with a call inside', 100, () {
+    for (var i = 100; i > 0; i--) {
+      sum += i;
+    }
+  }, () => part.call(2));
+  inside = false;
   await compare(
     '256 KB of garbage',
     256,

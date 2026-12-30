@@ -8,14 +8,16 @@ import 'area.dart';
 abstract class ProgramPart {
   late final PartRunner _runner;
 
-  /// The values that the host writes before a call.
-  ProgramArea get input => _runner.input;
+  /// The values that the host writes before a call. A call that the host makes
+  /// while it serves a request of this part has three areas of its own. The
+  /// getters give the areas of the running call.
+  ProgramArea get input => _runner.areas.input;
 
   /// The values that the host reads after a call.
-  ProgramArea get output => _runner.output;
+  ProgramArea get output => _runner.areas.output;
 
   /// The values of a request, both ways.
-  ProgramArea get requests => _runner.requests;
+  ProgramArea get requests => _runner.areas.requests;
 
   /// Runs once before the first call.
   void start() {}
@@ -34,8 +36,9 @@ abstract class ProgramPart {
   void stop() {}
 
   /// Sends request [number], 0 or above, to the host and returns its answer.
-  /// The host serves it before this returns. Throws a [RequestFailed] when
-  /// the host throws.
+  /// The host serves it before this returns and may call this part meanwhile.
+  /// The time of the host does not count for the limit of the call. Throws a
+  /// [RequestFailed] when the host throws.
   int ask(int number) {
     if (number < 0) {
       throw ArgumentError.value(number, 'number', 'A request is 0 or above');
@@ -66,27 +69,37 @@ final class PartRunner {
   final ProgramPart _part;
   final int Function(int number) _askHost;
 
-  late final input = ProgramArea(
-    header.slots,
-    inputSlot,
-    (_) => throw StateError('The app grows the input of a part.'),
-  );
-  late final output = ProgramArea(
-    header.slots,
-    outputSlot,
-    (bytes) => _reserve(growOutputNumber, bytes),
-  );
-  late final requests = ProgramArea(
-    header.slots,
-    requestsSlot,
-    (bytes) => _reserve(growRequestsNumber, bytes),
-  );
+  /// The areas of each depth that a call had so far.
+  final _depths = <PartAreas>[];
+
+  /// The areas of the running call.
+  late PartAreas areas = _depths.isEmpty ? _open(0) : _depths[0];
+
+  // alloc-cold: the first call of a depth
+  PartAreas _open(int depth) {
+    for (var at = _depths.length; at <= depth; at++) {
+      _depths.add(
+        PartAreas(
+          header.slots,
+          at,
+          growInput: (_, _) =>
+              throw StateError('The app grows the input of a part.'),
+          growOutput: (area, bytes) => _reserve(growOutputNumber, area, bytes),
+          growRequests: (area, bytes) =>
+              _reserve(growRequestsNumber, area, bytes),
+        ),
+      );
+    }
+    return _depths[depth];
+  }
 
   /// Runs the call with [number]. Leaves its state in the header.
   int run(int number) {
-    final slots = header.slots;
+    final slots = header.slots, outer = areas;
+    final depth = slots[depthSlot];
     try {
-      _refresh();
+      areas = depth < _depths.length ? _depths[depth] : _open(depth);
+      areas.refresh();
       final result = switch (number) {
         0 => _step(),
         > 0 => _part.call(number),
@@ -99,18 +112,19 @@ final class PartRunner {
       header.writeError(error, stack);
       slots[stateSlot] = threwState;
       return 0;
+    } finally {
+      areas = outer;
     }
   }
 
   int ask(int number) {
-    final slots = header.slots;
+    final slots = header.slots, own = areas;
     slots[requestStateSlot] = threwState;
     final answer = _askHost(number);
     if (slots[requestStateSlot] != doneState) {
       throw RequestFailed(number, header.readText());
     }
-    output.refresh();
-    requests.refresh();
+    own.refresh();
     return answer;
   }
 
@@ -129,16 +143,12 @@ final class PartRunner {
     return 0;
   }
 
-  void _refresh() {
-    input.refresh();
-    output.refresh();
-    requests.refresh();
-  }
-
   // The size goes over in the slot for the bytes in use, whose value comes
   // back afterwards.
-  void _reserve(int number, int bytes) {
-    final area = number == growOutputNumber ? output : requests;
+  void _reserve(int number, ProgramArea area, int bytes) {
+    if (!identical(area, areas.output) && !identical(area, areas.requests)) {
+      throw StateError('Only an area of the running call can grow.');
+    }
     final used = area.used;
     area.used = bytes;
     try {

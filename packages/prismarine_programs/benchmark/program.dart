@@ -14,6 +14,7 @@ final class CrowdPart extends ProgramPart {
   @override
   int call(int number) {
     if (number == 1) return makeGarbage(input.ints[0]);
+    if (number == 3) return 1;
     var sum = 0;
     for (var i = input.ints[0]; i > 0; i--) {
       sum += ask(i);

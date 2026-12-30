@@ -15,6 +15,10 @@ const _look = Duration(milliseconds: 25);
 /// or had no time for this isolate does not end a part.
 const _mostMillis = 25;
 
+/// A call with the work that the app does for it may take this many times its
+/// limit. It ends a part that asks for slow work without end.
+const totalFactor = 40;
+
 /// Asks the watcher to free the memory of the part whose header is at
 /// [address] and to count it as left in the program at [block].
 final class ForgetPart {
@@ -41,7 +45,7 @@ final class CheckProgram {
 
 /// Watches the calls of one program from an isolate of its own. It orders a
 /// part to stop whose call takes longer than its limit and ends with the
-/// program. Sends its port to [reply].
+/// program. The time in which the app serves a request does not count. Sends its port to [reply].
 Future<void> watchProgram(SendPort reply) async {
   final watcher = _Watcher();
   reply.send(watcher.port.sendPort);
@@ -111,21 +115,37 @@ final class _Watched {
 
   final PartHeader _header;
   final Isolate _isolate;
-  int _turn = 0;
-  int _millis = 0;
+
+  /// The call that the last look saw at each depth, and its time so far.
+  final _calls = List.filled(maxDepth, 0), _millis = List.filled(maxDepth, 0);
+  int _turn = 0, _total = 0;
 
   void look(int millis) {
-    final slots = _header.slots;
-    final turn = slots[turnSlot], limit = slots[limitSlot];
-    if (turn.isEven || limit == 0 || slots[orderedSlot] != 0) return;
+    final slots = _header.slots, turn = slots[turnSlot];
+    if (turn.isEven || slots[orderedSlot] != 0) return;
+    final limit = slots[firstLimitSlot];
     if (turn != _turn) {
       _turn = turn;
-      _millis = 0;
+      _total = 0;
+    } else if (limit != 0 && (_total += millis) >= limit * totalFactor) {
+      return _order(orderedByTotal);
+    }
+    final call = slots[clockSlot], depth = call % maxDepth;
+    if (call == 0) return;
+    if (_calls[depth] != call) {
+      _calls[depth] = call;
+      _millis[depth] = 0;
       return;
     }
-    _millis += millis;
-    if (_millis < limit) return;
-    slots[orderedSlot] = 1;
+    _millis[depth] += millis;
+    final own = slots[firstLimitSlot + depth];
+    if (own == 0 || _millis[depth] < own) return;
+    // The limit may be that of the next call by now.
+    if (slots[clockSlot] == call) _order(own);
+  }
+
+  void _order(int reason) {
+    _header.slots[orderedSlot] = reason;
     _isolate.kill(priority: Isolate.immediate);
   }
 }
@@ -138,7 +158,7 @@ void callEnd(int address) =>
 /// Frees the header at [address] and the areas of its part.
 void freePart(int address) {
   final header = Pointer<Int64>.fromAddress(address);
-  for (final slot in const [inputSlot, outputSlot, requestsSlot]) {
+  for (var slot = firstAreaSlot; slot < firstLimitSlot; slot += 3) {
     calloc.free(Pointer<Void>.fromAddress(header[slot]));
   }
   calloc.free(header);
