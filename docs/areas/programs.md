@@ -30,8 +30,10 @@ of 56 bodies. All ways ran in every frame and gave the same bits.
 | Program on the thread of the caller, as here | 40 | 68 | 191 |
 | Program on a thread of its own, woken by a semaphore | 64 | 975 | 3,676 |
 
-An empty call takes about 2 µs. `dart run benchmark/bench.dart` in the package times an empty step, the crowd, 100
-requests and garbage beside the same work built into the app.
+An empty call takes about 2 µs. Garbage costs more in a program than in the app. With 256 KB of it in each step the
+p99 of that step was 695 µs in the program and 272 µs in the app, in the same game on Linux. Keep the storage of a
+step between the calls. `dart run benchmark/bench.dart` in the package times an empty step, the crowd, 100 requests
+and garbage beside the same work built into the app.
 
 ## Memory
 

@@ -628,8 +628,8 @@ first release with the patch.
   file on Linux and Windows and unloads with its group. A file that is no such library gives an
   `IsolateSpawnException`. An address without a file runs the snapshot of the app, as in the stock engine. Feature bit
   33554432 on every backend, not in a debug engine. [prismarine_programs](../../packages/prismarine_programs/README.md)
-  uses it and gpu_smoke's `lib/programs.dart` checks it. The checks pass on Metal on an M2 Pro. It is built for macOS
-  arm64 and Linux x64 and not tried on Windows.
+  uses it and gpu_smoke's `lib/programs.dart` checks it. The checks pass on Metal on an M2 Pro. On Linux x64 a
+  game started a program through the package. It is not tried on Windows.
 
 ## Checks of the current release
 

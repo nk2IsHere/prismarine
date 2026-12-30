@@ -110,5 +110,5 @@ limits there. A test makes a part in its own isolate with `HostPart.direct` and 
 
 ## Platforms
 
-The package is written for macOS, Linux and Windows. Its tests ran on macOS with an Apple M2 Pro. The build hook needs
-Rust.
+The package runs on macOS and Linux. Its tests pass on an Apple M2 Pro and on Linux x64. It has the code for Windows and
+has not run there. The build hook needs Rust.

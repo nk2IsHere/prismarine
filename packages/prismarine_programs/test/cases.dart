@@ -76,6 +76,20 @@ void partCases(Join join) {
     expect(part.call(1), ProgramCall.done);
   });
 
+  test('a throw leaves the areas as they are for the next step', () {
+    part.input.ints.setAll(0, [1, 2]);
+    part.input.used = 16;
+    expect(part.step(), ProgramCall.done);
+    final sizes = [part.input.capacity, part.output.capacity];
+    expect(part.call(18), ProgramCall.threw);
+    expect([part.input.capacity, part.output.capacity], sizes);
+    expect(part.input.ints.take(2), [1, 2]);
+    expect(part.input.used, 16);
+    expect(part.output.ints.take(2), [3, 1]);
+    expect(part.step(), ProgramCall.done);
+    expect(part.output.ints.take(2), [6, 2]);
+  });
+
   test('exceptions in a row end the program, single ones do not', () {
     for (var i = 0; i < 4; i++) {
       expect(part.call(18), ProgramCall.threw);
