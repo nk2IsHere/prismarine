@@ -1,0 +1,127 @@
+import 'dart:async';
+import 'dart:ffi';
+import 'dart:isolate';
+
+import 'package:ffi/ffi.dart';
+
+import 'area.dart';
+
+/// The time between two looks at the running calls.
+const _look = Duration(milliseconds: 10);
+
+/// The most that one look adds to the time of a call. A computer that slept
+/// or had no time for this isolate does not end a part.
+const _mostMillis = 25;
+
+/// Asks the watcher to free the memory of the part whose header is at
+/// [address]. The part has ended.
+final class ForgetPart {
+  ForgetPart(this.address);
+  final int address;
+}
+
+/// Asks the watcher to end the program as soon as it has no parts.
+final class StopProgram {
+  StopProgram(this.isolates);
+
+  /// The isolates of the program with an event loop.
+  final List<Isolate> isolates;
+}
+
+/// Watches the calls of one program from an isolate of its own. It orders a
+/// part to stop whose call takes longer than its limit and ends with the
+/// program. Sends its port to [reply].
+Future<void> watchProgram(SendPort reply) async {
+  final watcher = _Watcher();
+  reply.send(watcher.port.sendPort);
+}
+
+final class _Watcher {
+  late final port = RawReceivePort(_take, 'program watcher');
+  final _parts = <int, _Watched>{};
+  final _clock = Stopwatch()..start();
+  Timer? _timer;
+  StopProgram? _stop;
+
+  void _take(Object? message) {
+    switch (message) {
+      case [
+        final int address,
+        final SendPort control,
+        final Capability terminate,
+      ]:
+        _parts[address] = _Watched(
+          PartHeader(address),
+          Isolate(control, terminateCapability: terminate),
+        );
+        _timer ??= Timer.periodic(_look, (_) => _lookAtAll());
+      case ForgetPart(:final address):
+        _parts.remove(address);
+        freePart(address);
+        if (_parts.isEmpty) {
+          _timer?.cancel();
+          _timer = null;
+        }
+        _endProgram();
+      case final StopProgram stop:
+        _stop = stop;
+        _endProgram();
+    }
+  }
+
+  void _lookAtAll() {
+    final passed = _clock.elapsedMilliseconds;
+    _clock.reset();
+    final millis = passed < _mostMillis ? passed : _mostMillis;
+    for (final part in _parts.values) {
+      part.look(millis);
+    }
+  }
+
+  void _endProgram() {
+    final stop = _stop;
+    if (stop == null || _parts.isNotEmpty) return;
+    for (final isolate in stop.isolates) {
+      isolate.kill(priority: Isolate.immediate);
+    }
+    port.close();
+  }
+}
+
+final class _Watched {
+  _Watched(this._header, this._isolate);
+
+  final PartHeader _header;
+  final Isolate _isolate;
+  int _turn = 0;
+  int _millis = 0;
+
+  void look(int millis) {
+    final slots = _header.slots;
+    final turn = slots[turnSlot], limit = slots[limitSlot];
+    if (turn.isEven || limit == 0 || slots[orderedSlot] != 0) return;
+    if (turn != _turn) {
+      _turn = turn;
+      _millis = 0;
+      return;
+    }
+    _millis += millis;
+    if (_millis < limit) return;
+    slots[orderedSlot] = 1;
+    _isolate.kill(priority: Isolate.immediate);
+  }
+}
+
+/// Calls the function at [address] that shuts an isolate of a program down.
+void callEnd(int address) =>
+    Pointer<NativeFunction<Void Function()>>.fromAddress(address)
+        .asFunction<void Function()>()();
+
+/// Frees the header at [address] and the areas of its part.
+void freePart(int address) {
+  final header = Pointer<Int64>.fromAddress(address);
+  for (final slot in const [inputSlot, outputSlot, requestsSlot]) {
+    calloc.free(Pointer<Void>.fromAddress(header[slot]));
+  }
+  calloc.free(header);
+}

@@ -9,6 +9,7 @@ workspace:
   - packages/prismarine_ui
   - packages/prismarine_lua
   - packages/prismarine_lua_native
+  - packages/prismarine_programs
   - packages/prismarine_replay
   - packages/prismarine_math
   - packages/prismarine_jobs

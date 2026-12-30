@@ -1,0 +1,16 @@
+name: prismarine_programs
+description: Separately compiled Dart programs that run inside an app at the speed of its own code, called on the app's own thread over shared memory, with time limits and a compile step that keeps its results. The build hook builds a small Rust crate.
+publish_to: none
+environment:
+  sdk: ^3.13.0
+resolution: workspace
+dependencies:
+  code_assets: ^2.1.0
+  crypto: ^3.0.6
+  ffi: ^2.2.0
+  hooks: ^2.2.0
+  prismarine_cargo:
+    path: ../prismarine_cargo
+dev_dependencies:
+  lints: ^6.1.0
+  test: ^1.33.0

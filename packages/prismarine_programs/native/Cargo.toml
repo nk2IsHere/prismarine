@@ -1,0 +1,25 @@
+[package]
+name = "prismarine_programs"
+version = "0.1.0"
+edition = "2021"
+# The toolchain the project builds with (rustup on the Mac, the Linux
+# image and the Windows VM).
+rust-version = "1.88"
+resolver = "3"
+publish = false
+description = "The native library of prismarine_programs. Calls a function of another Dart isolate on the thread of the caller."
+
+[lib]
+name = "prismarine_programs"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[profile.release]
+# No strip pass (Xcode 27's strip leaves dylibs dyld refuses).
+strip = "none"
+opt-level = 3
+debug = false
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"

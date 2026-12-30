@@ -50,6 +50,7 @@ The README of each linked package gives its use, a short example and its platfor
 | [`prismarine_bc7`](packages/prismarine_bc7/README.md) | BC7 texture blocks from RGBA pixels and back |
 | [`prismarine_loop`](packages/prismarine_loop/README.md) | Frame pacing, GC pacing, a frame limiter, window focus, cursor capture and mouse look |
 | [`prismarine_debug`](packages/prismarine_debug/README.md) | Frame history, a profiler per frame, a log of GPU passes, glitch capture and a debug panel |
+| [`prismarine_programs`](packages/prismarine_programs/README.md) | Dart programs compiled apart from the app, such as mods, that run in it at the speed of its own code |
 | [`prismarine_cargo`](packages/prismarine_cargo/README.md) | A build hook that compiles the Rust crate of a package |
 | [`prismarine_cook`](packages/prismarine_cook/README.md) | The cook of an app from its `prismarine.yaml`, with stamps of the inputs and a build hook for its shaders |
 | [`prismarine_cli`](packages/prismarine_cli/README.md) | The `prismarine` command |

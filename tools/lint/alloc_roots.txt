@@ -123,3 +123,10 @@ packages/prismarine_ecs/lib/src/schedule.dart#Schedule.run  an app's frame, its 
 packages/prismarine_ecs/lib/src/chunk_system.dart#ChunkSystem.run  a system, its chunks
 packages/prismarine_ecs/lib/src/worker.dart#_Worker._onMessage  a worker's port, its jobs
 packages/prismarine_ecs/test/gen/shapes.g.dart  an app's frame, the reads and writes of the tables
+#
+# A part of a program is called in an app's step. The part's own side runs in
+# the program.
+packages/prismarine_programs/lib/src/host_part.dart#HostPart.call  an app's step
+packages/prismarine_programs/lib/src/host_part.dart#HostPart._serve  the part, asking the app in a step
+packages/prismarine_programs/lib/src/part.dart#PartRunner.run  the app, a call of a part
+packages/prismarine_programs/lib/src/part.dart#ProgramPart.ask  the part, asking the app in a step
