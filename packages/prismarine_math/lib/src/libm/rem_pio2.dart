@@ -1,4 +1,5 @@
 // Argument reduction by pi/2 for sin, cos and tan.
+// Ported from the Rust crate libm 0.2.16 (MIT, see THIRD_PARTY_NOTICES.md).
 part of '../../libm.dart';
 
 const _toInt = 1.5 / 2.2204460492503131e-16;

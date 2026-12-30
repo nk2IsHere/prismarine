@@ -1,3 +1,4 @@
+// Ported from the Rust crate libm 0.2.16 (MIT, see THIRD_PARTY_NOTICES.md).
 part of '../../libm.dart';
 
 // --------------------------------------------------------------------- exp

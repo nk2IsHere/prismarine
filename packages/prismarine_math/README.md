@@ -36,3 +36,8 @@ void main() {
 ## Platforms
 
 The package is pure Dart. It runs on macOS, Linux and Windows, on arm64 and x86-64, with the same bits on each.
+
+## Licence
+
+The port of `libm` is under the MIT licence. [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) has the texts that a copy of
+a program with this package needs. The rest is under the [BSD-3 licence](../../LICENSE) of prismarine.

@@ -1,4 +1,5 @@
 // sin, cos and tan with their kernels.
+// Ported from the Rust crate libm 0.2.16 (MIT, see THIRD_PARTY_NOTICES.md).
 part of '../../libm.dart';
 
 // --------------------------------------------------------------- sin / cos

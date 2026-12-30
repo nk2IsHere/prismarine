@@ -1,3 +1,4 @@
+// Ported from the Rust crate libm 0.2.16 (MIT, see THIRD_PARTY_NOTICES.md).
 part of '../../libm.dart';
 
 // Two views of one 8-byte buffer give the two 32-bit words of a double. Word
