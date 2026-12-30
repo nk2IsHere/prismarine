@@ -7,8 +7,9 @@ import 'package:ffi/ffi.dart';
 import 'area.dart';
 import 'native.dart';
 
-/// The time between two looks at the running calls.
-const _look = Duration(milliseconds: 10);
+/// The time between two looks at the running calls. A limit of 50 ms is the
+/// shortest that it suits.
+const _look = Duration(milliseconds: 25);
 
 /// The most that one look adds to the time of a call. A computer that slept
 /// or had no time for this isolate does not end a part.

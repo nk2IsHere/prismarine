@@ -48,7 +48,7 @@ of a state.
 ## Time limits
 
 The app sets the limit of a call and an odd count of turns in the header before the call and an even one after it. An
-isolate of the app, the watcher, looks at the headers every 10 ms. It ends a part whose turn has lasted longer than
+isolate of the app, the watcher, looks at the headers every 25 ms. It ends a part whose turn has lasted longer than
 its limit with `Isolate.kill`. A loop of Dart code obeys within some milliseconds and the caller runs its own isolate
 again. One look counts at most 25 ms, which keeps a part alive through a sleep of the computer or a pause of the
 process.

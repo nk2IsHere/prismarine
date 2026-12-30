@@ -155,8 +155,8 @@ final class Program {
   bool _stopped = false;
 
   /// Ends the program. No isolate can join it any more. Its parts run no more
-  /// calls and the isolates that
-  /// joined them leave them. The future completes when the last one has.
+  /// calls and the isolates that joined them leave them. The future completes
+  /// when the last one has.
   ///
   /// The Dart VM waits without end for a part at its own shutdown. An app
   /// that ends by `exit` or that is killed does not shut it down. Every other
