@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
 import 'dart:isolate';
@@ -118,13 +119,14 @@ final class ProgramCompiler {
 }
 
 /// Builds [kernel] from the program whose `main` is in [source]. The file is
-/// the same for every system and CPU and holds no source text. It belongs to
-/// the Dart version of [dartSdk].
+/// the same for every system and CPU. It holds no source text and no path of
+/// this computer. It belongs to the Dart version of [dartSdk].
 ///
 /// [platform] is the kernel file of the core libraries of the app's engine,
 /// `platform_strong.dill` in its `flutter_patched_sdk`, or the
-/// `vm_platform_product.dill` of the SDK for an app without Flutter. [packages] is the
-/// `package_config.json` of the program, which pub writes.
+/// `vm_platform_product.dill` of the SDK for an app without Flutter.
+/// [packages] is the `package_config.json` of the program, which pub writes.
+/// [source] is in one of its packages.
 ///
 /// With [forJit] the file is for an app that runs in Dart's JIT, such as a
 /// tool under `dart run`. A compiled app does not take it and the JIT takes
@@ -134,33 +136,81 @@ Future<void> buildProgramKernel({
   required File kernel,
   required Directory dartSdk,
   required File platform,
-  File? packages,
+  required File packages,
   bool flutter = true,
   bool forJit = false,
 }) async {
   final bin = '${dartSdk.path}/bin', exe = Platform.isWindows ? '.exe' : '';
   kernel.parent.createSync(recursive: true);
-  final result = await Process.run('$bin/dartaotruntime$exe', [
-    '$bin/snapshots/gen_kernel_aot.dart.snapshot',
-    '--target=${flutter ? 'flutter' : 'vm'}',
-    '--platform=${platform.path}',
-    if (packages != null) '--packages=${packages.path}',
-    '--no-embed-sources',
-    if (forJit)
-      '--no-link-platform'
-    else ...[
-      '--aot',
-      '-Ddart.vm.product=true',
-    ],
-    '--output=${kernel.path}',
-    source.path,
-  ]);
-  if (result.exitCode != 0) {
+  final view = Directory.systemTemp.createTempSync('program');
+  try {
+    final main = _linkPackages(packages, source, view);
+    final result = await Process.run('$bin/dartaotruntime$exe', [
+      '$bin/snapshots/gen_kernel_aot.dart.snapshot',
+      '--target=${flutter ? 'flutter' : 'vm'}',
+      '--platform=${platform.absolute.path}',
+      '--filesystem-scheme=$_scheme',
+      '--filesystem-root=${view.path}',
+      '--packages=$_scheme:///$_config',
+      '--no-embed-sources',
+      if (forJit)
+        '--no-link-platform'
+      else ...[
+        '--aot',
+        '-Ddart.vm.product=true',
+      ],
+      '--output=${kernel.absolute.path}',
+      main,
+    ]);
+    if (result.exitCode != 0) {
+      throw CompileException(
+        '${source.path} does not compile, exit ${result.exitCode}. '
+        '${_end('${result.stdout}${result.stderr}')}',
+      );
+    }
+  } finally {
+    // Deletes the links and not the folders behind them.
+    for (final entry in view.listSync(followLinks: false)) {
+      entry.deleteSync();
+    }
+    view.deleteSync();
+  }
+}
+
+/// The scheme of the paths in a kernel file, which start at the folder of a
+/// package.
+const _scheme = 'program';
+const _config = 'package_config.json';
+
+/// Fills [view] with a link to each package of [packages] and with their
+/// configuration. Returns the address of [source] in it.
+String _linkPackages(File packages, File source, Directory view) {
+  final config = jsonDecode(packages.readAsStringSync()) as Map;
+  final base = packages.absolute.uri;
+  final path = source.absolute.uri.normalizePath().toString();
+  String? main;
+  final linked = <Map<String, Object?>>[];
+  for (final package in (config['packages'] as List).cast<Map>()) {
+    final name = package['name'] as String;
+    final root =
+        '${base.resolve(package['rootUri'] as String).normalizePath()}';
+    final folder = root.endsWith('/') ? root : '$root/';
+    if (!Directory.fromUri(Uri.parse(folder)).existsSync()) continue;
+    Link('${view.path}/$name')
+        .createSync(Directory.fromUri(Uri.parse(folder)).path);
+    if (path.startsWith(folder)) {
+      main = '$_scheme:///$name/${path.substring(folder.length)}';
+    }
+    linked.add({...package, 'rootUri': '$_scheme:///$name/'});
+  }
+  if (main == null) {
     throw CompileException(
-      '${source.path} does not compile, exit ${result.exitCode}. '
-      '${_end('${result.stdout}${result.stderr}')}',
+      '${source.path} is in no package of ${packages.path}. Run dart pub get.',
     );
   }
+  File('${view.path}/$_config')
+      .writeAsStringSync(jsonEncode({'configVersion': 2, 'packages': linked}));
+  return main;
 }
 
 Future<void> _loadOnce(File library) {

@@ -50,6 +50,13 @@ void main() {
     expect(text, contains('minus seven'));
   });
 
+  test('a kernel file holds no path of this computer', () {
+    final text = String.fromCharCodes(kernel.readAsBytesSync());
+    expect(text, contains('program:///prismarine_programs/test/programs/'));
+    expect(text, isNot(contains(Directory.current.parent.path)));
+    expect(text, isNot(contains(folder.path)));
+  });
+
   test('another engine gets another library', () async {
     final other = File(
       '${folder.path}/other-${DartSdk.genSnapshot.uri.pathSegments.last}',
@@ -114,12 +121,17 @@ void main() {
   test('a program with an error gives the message of the compiler', () async {
     final source = File('${folder.path}/bad.dart')
       ..writeAsStringSync('void main() => nothing();');
+    final packages = File('${folder.path}/package_config.json')
+      ..writeAsStringSync(
+        '{"configVersion": 2, "packages": [{"name": "bad", "rootUri": "."}]}',
+      );
     await expectLater(
       buildProgramKernel(
         source: source,
         kernel: File('${folder.path}/bad.dill'),
         dartSdk: DartSdk.directory,
         platform: DartSdk.platform,
+        packages: packages,
         flutter: false,
       ),
       throwsA(
