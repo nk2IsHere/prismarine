@@ -104,6 +104,24 @@ void main() {
     );
   });
 
+  test('a Flutter app takes no program without the libraries of Flutter', () {
+    final app = ProgramCompiler(
+      genSnapshot: DartSdk.genSnapshot,
+      cache: Directory('${folder.path}/flutter'),
+      flutter: true,
+    );
+    expect(
+      app.compile(kernel),
+      throwsA(
+        isA<CompileException>().having(
+          (e) => e.reason,
+          'reason',
+          contains('without the libraries of Flutter'),
+        ),
+      ),
+    );
+  });
+
   test('a cache that takes no files gives the reason', () async {
     File('${folder.path}/file').writeAsStringSync('');
     await expectLater(

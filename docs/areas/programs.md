@@ -74,6 +74,9 @@ which holds it loaded until its last part has left. The watcher ends both.
 A kernel file for the compiler ends the VM of the JIT. One for the JIT stops the compiler. `kernelKind` gives the kind
 of a file and each side refuses the wrong one.
 
+The engine of Flutter ends the process when it starts a program that was built without the libraries of Flutter.
+`ProgramCompiler` refuses such a kernel file in a Flutter app.
+
 A program for the tools of an app that run under `dart run` is a second, small kernel file, built with `forJit`.
 
 macOS checks a library at its first load, which took 50 to 180 ms. `ProgramCompiler` loads a new library once for this

@@ -29,6 +29,7 @@ final class ProgramCompiler {
     required this.genSnapshot,
     required this.cache,
     this.forThisComputer = true,
+    this.flutter = const bool.fromEnvironment('dart.library.ui'),
   });
 
   /// The `gen_snapshot` of the app's engine.
@@ -40,6 +41,11 @@ final class ProgramCompiler {
   /// Whether the libraries are for this computer. A build of an app for
   /// another CPU sets it to false.
   final bool forThisComputer;
+
+  /// Whether the app is a Flutter app. Its engine ends the process when it
+  /// starts a program without the libraries of Flutter. Such a kernel file is
+  /// then refused. Every other app takes both.
+  final bool flutter;
 
   late final String _engine = _mark(genSnapshot);
   final _running = <String, Future<File>>{};
@@ -68,7 +74,10 @@ final class ProgramCompiler {
     if (!kernel.existsSync()) {
       throw CompileException('${kernel.path} does not exist.');
     }
-    final reason = switch (await kernelKind(kernel)) {
+    final read = await readKernel(kernel);
+    final reason = switch (read.kind) {
+      KernelKind.compiled when flutter && !read.flutter =>
+        'was built without the libraries of Flutter',
       KernelKind.compiled => null,
       KernelKind.jit => 'was built for the JIT',
       KernelKind.none => 'is no kernel file',
