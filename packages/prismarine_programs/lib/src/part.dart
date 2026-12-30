@@ -24,7 +24,7 @@ abstract class ProgramPart {
   /// where it can.
   void step();
 
-  /// Runs the call with [number], which is above 0, and returns its result.
+  /// Runs the call with [number], 1 or above, and returns its result.
   /// The app and the program agree on the numbers.
   int call(int number) =>
       throw UnsupportedError('$runtimeType has no call $number.');

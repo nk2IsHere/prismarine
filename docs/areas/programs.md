@@ -6,23 +6,23 @@ is the side of the app, `program.dart` the side of the program and `compile.dart
 ## The end of the app
 
 The Dart VM waits without end for a part that is alive when it shuts down. The isolate of a part has no event loop and
-does not get the VM's order to end. Flutter's embedders for macOS, Windows and Linux shut the VM down when their engine
-closes. An app therefore leaves its parts first or ends by `exit`, also for a closed window. `HostPart` has a native
-finalizer that writes one line to the standard error output when its isolate ends without `leave`, with the name of the
-part. An engine that shuts down ends these isolates first, thus the line comes before the wait.
+does not get the VM's order to end. Flutter's embedders for macOS, Windows and Linux shut the VM down when their
+engine closes. An app therefore leaves its parts first or ends by `exit`, also for a closed window. `HostPart` has a
+native finalizer that writes one line to the standard error output when its isolate ends without `leave`, with the
+name of the part. An engine that shuts down ends these isolates first, thus the line comes before the wait.
 
 ## A call
 
 A program is an isolate group of its own in the process of the app. It has its own heap and shares no Dart object with
 the app. Each part that an isolate joins is an isolate of the program without an event loop, made by `Isolate.create`.
 
-The app's thread runs the part. The Rust crate of the package has the one function that does it. It leaves the isolate of
-the caller with `Dart_ExitIsolate`, enters the isolate of the part with `Dart_EnterIsolate`, calls it through a
+The app's thread runs the part. The Rust crate of the package has the one function that does it. It leaves the isolate
+of the caller with `Dart_ExitIsolate`, enters the isolate of the part with `Dart_EnterIsolate`, calls it through a
 `NativeCallable.isolateLocal` and goes back the same way. A request is the same call in the other direction in the
 middle of the first. The functions of the VM come from the table of `NativeApi.initializeApiDLData`.
 
-These times are from 1,000 frames of a game on Linux with a load of 8 to 14, in microseconds. The step moves a crowd of
-56 bodies. All ways ran in every frame and gave the same bits.
+These times are from 1,000 frames of a game on Linux with a load of 8 to 14, in microseconds. The step moves a crowd
+of 56 bodies. All ways ran in every frame and gave the same bits.
 
 | Way | p50 | p99 | Most |
 |---|---|---|---|
@@ -39,35 +39,37 @@ A part has a header of 64-bit slots, a buffer for the text of an exception and t
 `requests`. `lib/src/area.dart` has the layout and its number `borderLayout`, which goes up with each change of it. A
 program built with another number does not start.
 
-The app allocates and frees all of it. An area moves when it grows. Both sides then take new lists over it. A step keeps
-the size of its areas, since growing allocates. A call other than a step can grow the output, such as the save of a state.
+The app allocates and frees all of it. An area moves when it grows. Both sides then take new lists over it. A step
+keeps the size of its areas, since growing allocates. A call other than a step can grow the output, such as the save
+of a state.
 
 ## Time limits
 
 The app sets the limit of a call and an odd count of turns in the header before the call and an even one after it. An
-isolate of the app, the watcher, looks at the headers every 10 ms. It ends a part whose turn has lasted longer than its
-limit with `Isolate.kill`. A loop of Dart code obeys within some milliseconds and the caller runs its own isolate again. One
-look counts at most 25 ms, which keeps a part alive through a sleep of the computer or a pause of the process.
+isolate of the app, the watcher, looks at the headers every 10 ms. It ends a part whose turn has lasted longer than
+its limit with `Isolate.kill`. A loop of Dart code obeys within some milliseconds and the caller runs its own isolate
+again. One look counts at most 25 ms, which keeps a part alive through a sleep of the computer or a pause of the
+process.
 
 Native code does not obey. The call then returns when the native code does and the part is ended afterwards. The same
 holds for a request that the app takes long to serve.
 
-The JIT has no limits. The VM of Dart 3.13.5 crashes when it unwinds a killed loop through an `isolateLocal` callback in
-the JIT, for each of four kinds of loop. Compiled code ends all of them. The first call in the JIT also compiles the part,
-which takes longer than a short limit. Do not turn the limits on there.
+The JIT has no limits. The VM of Dart 3.13.5 crashes when it unwinds a killed loop through an `isolateLocal` callback
+in the JIT, for each of four kinds of loop. Compiled code ends all of them. The first call in the JIT also compiles
+the part, which takes longer than a short limit. Do not turn the limits on there.
 
 ## Starting
 
 `Isolate.spawnUri` runs the library of a program with patch 0057 of the
-[engine](../../third_party/flutter_engine/README.md). Feature bit 33554432 shows the patch. Without it, and in every debug
-build, `Isolate.spawnUri` of Flutter runs the `main` of the app a second time. `Program.start` checks the bit first and
-starts nothing without it. An app without Flutter needs no patch.
+[engine](../../third_party/flutter_engine/README.md). Feature bit 33554432 shows the patch. Without it
+`Isolate.spawnUri` of Flutter runs the `main` of the app a second time. Every debug build does the same.
+`Program.start` checks the bit first and starts nothing without it. An app without Flutter needs no patch.
 
-The program keeps one plain isolate besides its `main`, which holds it loaded until its last part has left. The watcher
-ends both.
+The program keeps one plain isolate besides its `main`, which holds it loaded until its last part has left. The
+watcher ends both.
 
-A kernel file for the compiler ends the VM of the JIT, and one for the JIT stops the compiler. `kernelKind` tells the two
-apart and each side refuses the wrong one.
+A kernel file for the compiler ends the VM of the JIT. One for the JIT stops the compiler. `kernelKind` gives the kind
+of a file and each side refuses the wrong one.
 
 A program for the tools of an app that run under `dart run` is a second, small kernel file, built with `forJit`.
 
@@ -77,15 +79,15 @@ process that loads a library written over an older one.
 
 ## Experimental parts of Dart
 
-`Isolate.create`, `Isolate.runSync` and `Isolate.shutdownSync` are new in Dart 3.13. The functions of the native table are
-public. `NativeCallable.isolateGroupBound` is documented as experimental. The package uses it to make a part and to end
-it, not in a call. Two exports in the patch of the engine would take its place, over `Dart_CreateIsolateInGroup` and
-`Dart_ShutdownIsolate` of the VM.
+`Isolate.create`, `Isolate.runSync` and `Isolate.shutdownSync` are new in Dart 3.13. The functions of the native table
+are public. `NativeCallable.isolateGroupBound` is documented as experimental. The package uses it to make a part and
+to end it, not in a call. Two exports in the patch of the engine would take its place, over
+`Dart_CreateIsolateInGroup` and `Dart_ShutdownIsolate` of the VM.
 
 ## Checks
 
-- `dart test` in `packages/prismarine_programs`. `cases.dart` holds the cases that every part passes. They run on a part
-  in the isolate of the test, on a program in the JIT from its source and from its kernel file, and on a compiled program
-  in a compiled app that `compiled_test.dart` builds. The compiled app also ends parts that hang.
+- `dart test` in `packages/prismarine_programs`. `cases.dart` holds the cases that every part passes. They run on a
+  part in the isolate of the test, on a program in the JIT from its source and from its kernel file and on a compiled
+  program in a compiled app that `compiled_test.dart` builds. The compiled app also ends parts that hang.
 - `cargo test` and `cargo clippy --all-targets` in `packages/prismarine_programs/native`.
 - `tools/gpu_smoke` with `--program=<library>` starts a program on the engine of Flutter.

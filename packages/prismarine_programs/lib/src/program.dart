@@ -75,7 +75,7 @@ final class Program {
       debugName: 'program watcher',
     );
     final watcher = await watcherPort.first as SendPort;
-    // The handles of the program keep this block, so it is never freed.
+    // The handles of the program keep this block. It is never freed.
     final block = PartHeader(calloc<Uint8>(headerBytes).address);
 
     final answer = Completer<Object?>();

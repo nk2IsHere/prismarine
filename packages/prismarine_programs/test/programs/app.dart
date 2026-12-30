@@ -52,14 +52,17 @@ void main(List<String> arguments) {
     });
   }
 
-  test('a call that comes back too late has ended the part', () {
-    for (final number in [13, 14]) {
+  for (final (number, what) in [
+    (13, 'a slow request of the app'),
+    (14, 'a slow call of the system'),
+  ]) {
+    test('$what ends the part when it is back', () {
       final host = TestHost(), part = join(host, limit: 100);
-      expect(part.call(number), ProgramCall.ended, reason: 'call $number');
+      expect(part.call(number), ProgramCall.ended);
+      expect(part.endReason, contains('longer than 100 ms'));
       part.leave();
-      if (number == 13) break;
-    }
-  });
+    });
+  }
 
   test('one call can have a longer limit', () {
     final part = join(TestHost(), limit: 100);

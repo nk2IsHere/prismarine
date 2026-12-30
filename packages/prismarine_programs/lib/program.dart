@@ -1,4 +1,4 @@
-/// The side of a program: its parts and the call that starts them.
+/// The side of a program, with its parts and the call that starts them.
 library;
 
 export 'src/area.dart' show ProgramArea;

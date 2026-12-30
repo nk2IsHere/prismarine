@@ -28,8 +28,8 @@ enum ProgramCall {
 /// uses it.
 ///
 /// Before a call, write [input]. After a call that is done, read [output].
-/// The calling thread runs the part, so that a call takes as long as the
-/// part's own work and about two microseconds.
+/// The calling thread runs the part. A call takes as long as the part's own
+/// work and about two microseconds.
 final class HostPart implements Finalizable {
   HostPart._(
     this.name,
@@ -297,7 +297,7 @@ final class HostPart implements Finalizable {
     if (_running && _slots[numberSlot] == 0) {
       throw StateError('An area keeps its size during a step.');
     }
-    // Grows by half at least, so that many small growths stay cheap.
+    // Grows by half at least, which keeps many small growths cheap.
     final old = area.capacity, more = old + (old >> 1);
     final size = _rounded(bytes > more ? bytes : more);
     final from = Pointer<Uint8>.fromAddress(_slots[slot]);

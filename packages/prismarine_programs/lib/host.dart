@@ -1,4 +1,4 @@
-/// The side of the app: the start of a program, its parts and their calls.
+/// The side of the app, with the start of a program, its parts and their calls.
 library;
 
 export 'src/area.dart' show ProgramArea;

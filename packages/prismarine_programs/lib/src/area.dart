@@ -38,7 +38,8 @@ const requestStateSlot = 11;
 const orderedSlot = 12;
 const textLengthSlot = 13;
 
-// The first of the three slots of each area: address, capacity, used bytes.
+// The first of the three slots of each area, which are its address, its
+// capacity and its used bytes.
 const inputSlot = 16;
 const outputSlot = 19;
 const requestsSlot = 22;
@@ -109,7 +110,7 @@ final class PartHeader {
 }
 
 /// A piece of memory that the host and a part of a program both see. The
-/// lists below show the same bytes. They change when the area grows, so keep
+/// lists below show the same bytes. They change when the area grows. Keep
 /// them no longer than one call.
 final class ProgramArea {
   ProgramArea(this._header, this._slot, this._grow) {

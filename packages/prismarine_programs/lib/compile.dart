@@ -1,4 +1,4 @@
-/// The compile steps of a program: from its source to a kernel file and from
+/// The compile steps of a program, from its source to a kernel file and from
 /// there to a library of this computer.
 library;
 

@@ -73,7 +73,7 @@ void _keep(Object? _) => RawReceivePort((_) {}, 'program');
 
 /// The address of a function that makes a part from [part] for the header at
 /// an address. It runs outside every isolate, where alone an isolate can be
-/// made, and captures only values that all isolates may share.
+/// made. It captures only values that all isolates may share.
 int _maker(ProgramPart Function() part, SendPort watcherPort) {
   final factory = part;
   final watcher = watcherPort;
