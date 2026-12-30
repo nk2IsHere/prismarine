@@ -11,9 +11,12 @@ const _pio2_2t = 2.02226624879595063154e-21;
 const _pio2_3 = 2.02226624871116645580e-21;
 const _pio2_3t = 8.47842766036889956997e-32;
 
-// The result of rem_pio2 is n, y0 and y1.
+// The result of rem_pio2 is n, y0 and y1. A double in a static field is a box
+// for each write, thus the two are in a list.
 int _n = 0;
-double _y0 = 0, _y1 = 0;
+final _y = Float64List(2);
+double get _y0 => _y[0];
+double get _y1 => _y[1];
 
 void _medium(double x, int ix) {
   final tmp = x * _invPio2 + _toInt;
@@ -40,14 +43,14 @@ void _medium(double x, int ix) {
     }
   }
   _n = n;
-  _y0 = y0;
-  _y1 = (r - y0) - w;
+  _y[0] = y0;
+  _y[1] = (r - y0) - w;
 }
 
 void _set(int n, double y0, double y1) {
   _n = n;
-  _y0 = y0;
-  _y1 = y1;
+  _y[0] = y0;
+  _y[1] = y1;
 }
 
 void _remPio2(double x) {
