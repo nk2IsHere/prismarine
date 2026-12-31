@@ -75,6 +75,34 @@ void main() {
     }
   }, skip: imp == null ? 'needs PRISMARINE_IMPELLERC' : null);
 
+  test('a program finds its includes from a relative folder and from one with '
+      'letters outside of ASCII', () async {
+    // A folder of the package gives the test a relative path.
+    final dir = (Directory(
+      '.dart_tool',
+    )..createSync()).createTempSync('shader_include Zoë Żółć 名前 ');
+    try {
+      final root = dir.path;
+      expect(dir.isAbsolute, isFalse);
+      File('$root/programs/X/bodies/one.glsl')
+        ..createSync(recursive: true)
+        ..writeAsStringSync(_glsl('wzyx'));
+      File(
+        '$root/programs/X/one.frag',
+      ).writeAsStringSync('#include "X/bodies/one.glsl"\n');
+      final report = await buildShaderBundles(
+        root,
+        _settings,
+        impellerc: imp!,
+        cacheDir: '$root/cache',
+      );
+      expect(report.failed, isEmpty);
+      expect(report.bundled, 1);
+    } finally {
+      dir.deleteSync(recursive: true);
+    }
+  }, skip: imp == null ? 'needs PRISMARINE_IMPELLERC' : null);
+
   test('entries of one text compile once and their shard is the bundle '
       'that impellerc writes for it', () async {
     final dir = Directory.systemTemp.createTempSync('shader_entry_cache');

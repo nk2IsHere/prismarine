@@ -35,6 +35,11 @@ class EntryCompileReport {
 /// [ShaderEntryCache.stemFor] gives, in the folder of its source. A text
 /// without one compiles under the name of its entry. [scratch] holds the
 /// bundles of the runs.
+///
+/// The compiler runs in [includeRoot] and gets no `--include`. It searches
+/// its working folder for includes first. On Windows it reads the bytes of an
+/// `--include` in the system's code page and misses a folder whose name has
+/// letters outside of ASCII.
 Future<EntryCompileReport> compileEntryTexts(
   Map<String, EntryText> texts,
   ShaderBundleSettings settings, {
@@ -45,6 +50,11 @@ Future<EntryCompileReport> compileEntryTexts(
   int jobs = 4,
   int batch = shardEntries,
 }) async {
+  // A path in place of a name on PATH is relative to this process.
+  final compiler = impellerc.contains(RegExp(r'[/\\]'))
+      ? File(impellerc).absolute.path
+      : impellerc;
+  String absolute(String path) => File(path).absolute.path;
   final failed = <String, (String, String)>{};
   var compiled = 0, mismatches = 0;
   // The id and file that each key compiles under.
@@ -70,14 +80,13 @@ Future<EntryCompileReport> compileEntryTexts(
   Future<String?> run(List<String> ks, String out) async {
     final spec = {
       for (final k in ks)
-        under[k]!.$1: settings.entry(under[k]!.$2, texts[k]!.stage),
+        under[k]!.$1: settings.entry(absolute(under[k]!.$2), texts[k]!.stage),
     };
-    final r = await Process.run(impellerc, [
-      '--sl=$out',
+    final r = await Process.run(compiler, [
+      '--sl=${absolute(out)}',
       '--shader-bundle=${jsonEncode(spec)}',
-      '--include=$includeRoot',
       ...settings.impellercArgs,
-    ]);
+    ], workingDirectory: includeRoot);
     if (r.exitCode == 0) return null;
     final msg = '${r.stdout}\n${r.stderr}'
         .split('\n')
