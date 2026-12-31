@@ -1,0 +1,97 @@
+From ca7cd34cd56c83b6055ccd3378b9cc4f88ce7ef2 Mon Sep 17 00:00:00 2001
+From: prismarine <prismarine@localhost>
+Date: Thu, 31 Dec 2026 01:28:44 +0100
+Subject: [PATCH] embedder (prismarine): the folder of the pipeline cache in
+ UTF-8 on Windows
+
+std::getenv gives LOCALAPPDATA in the code page of the system. A letter
+outside of ASCII, such as in the name of a user, is no UTF-8 there, and
+fml::OpenDirectory ended the process as the first window opened.
+---
+ .../embedder_surface_vulkan_impeller.cc       | 48 ++++++++++++-------
+ 1 file changed, 31 insertions(+), 17 deletions(-)
+
+diff --git a/engine/src/flutter/shell/platform/embedder/embedder_surface_vulkan_impeller.cc b/engine/src/flutter/shell/platform/embedder/embedder_surface_vulkan_impeller.cc
+index 18207dfa510..1e3edc38d4d 100644
+--- a/engine/src/flutter/shell/platform/embedder/embedder_surface_vulkan_impeller.cc
++++ b/engine/src/flutter/shell/platform/embedder/embedder_surface_vulkan_impeller.cc
+@@ -18,20 +18,35 @@
+ #include "shell/gpu/gpu_surface_vulkan_impeller.h"
+ #include "third_party/skia/include/gpu/ganesh/GrDirectContext.h"
+ 
++#if FML_OS_WIN
++#include "flutter/fml/platform/win/wstring_conversion.h"
++#endif
++
+ namespace flutter {
+ 
++// The value of an environment variable in UTF-8, empty when it is not set. On
++// Windows std::getenv gives the bytes of the system's code page, which are no
++// UTF-8 for a letter outside of ASCII, and fml::OpenDirectory ends the process
++// on them.
++static std::string EnvironmentPath(const char* name) {
++#if FML_OS_WIN
++  const wchar_t* value = ::_wgetenv(fml::Utf8ToWideString(name).c_str());
++  return value == nullptr ? std::string() : fml::WideStringToUtf8(value);
++#else
++  const char* value = std::getenv(name);
++  return value == nullptr ? std::string() : std::string(value);
++#endif
++}
++
+ // mcsm8: %LOCALAPPDATA%\<exe>\flutter_vk_cache (Windows) or
+ // $XDG_CACHE_HOME (else ~/.cache)/<exe>/flutter_vk_cache;
+ // FLUTTER_VK_CACHE_DIR overrides it, "0" turns it off.
+ static fml::UniqueFD McsmPipelineCacheDirectory() {
+-  const char* override_dir = std::getenv("FLUTTER_VK_CACHE_DIR");
+-  if (override_dir != nullptr && std::string(override_dir) == "0") {
++  const std::string base = EnvironmentPath("FLUTTER_VK_CACHE_DIR");
++  if (base == "0") {
+     return {};
+   }
+-  std::string base;
+-  if (override_dir != nullptr && override_dir[0] != '\0') {
+-    base = override_dir;
+-  } else {
++  if (base.empty()) {
+     auto [ok, exe] = fml::paths::GetExecutablePath();
+     if (!ok) {
+       return {};
+@@ -42,24 +57,23 @@ static fml::UniqueFD McsmPipelineCacheDirectory() {
+       name = name.substr(0, dot);
+     }
+ #if FML_OS_WIN
+-    const char* root = std::getenv("LOCALAPPDATA");
++    const std::string root = EnvironmentPath("LOCALAPPDATA");
+ #else
+-    const char* root = std::getenv("XDG_CACHE_HOME");
+-    std::string home_cache;
+-    if (root == nullptr || root[0] == '\0') {
+-      const char* home = std::getenv("HOME");
+-      if (home == nullptr) {
++    std::string root = EnvironmentPath("XDG_CACHE_HOME");
++    if (root.empty()) {
++      const std::string home = EnvironmentPath("HOME");
++      if (home.empty()) {
+         return {};
+       }
+-      home_cache = std::string(home) + "/.cache";
+-      root = home_cache.c_str();
++      root = home + "/.cache";
+     }
+ #endif
+-    if (root == nullptr || name.empty()) {
++    if (root.empty() || name.empty()) {
+       return {};
+     }
+-    fml::UniqueFD root_fd = fml::OpenDirectory(
+-        root, /*create_if_necessary=*/false, fml::FilePermission::kReadWrite);
++    fml::UniqueFD root_fd =
++        fml::OpenDirectory(root.c_str(), /*create_if_necessary=*/false,
++                           fml::FilePermission::kReadWrite);
+     if (!root_fd.is_valid()) {
+       return {};
+     }
+-- 
+2.54.0 (Apple Git-157)
+

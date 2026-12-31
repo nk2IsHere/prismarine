@@ -68,4 +68,4 @@ readers on other isolates and copies forward by what changed. mcsm writes its fi
 systems run in stages of a schedule, on a pool of worker isolates over the slot that the writer builds, with read-only
 asset tables of static data, as [the ECS workers design](../specs/2026-12-16-ecs-workers-design.md) describes.
 `prismarine_programs` runs Dart programs that were compiled apart from an app inside it, as
-[programs](../areas/programs.md) describes. It needs patch 0057 of the engine, which no release has yet.
+[programs](../areas/programs.md) describes. It needs patch 0057 of the engine, which releases since prismarine20 have.
