@@ -20,7 +20,7 @@ a platform.
 
 ## Fetching a release
 
-`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine20`. Its GitHub release holds a release and a
+`RELEASE` gives the current release, now `engine-deb287481e3c-prismarine21`. Its GitHub release holds a release and a
 debug engine for each of six targets, of 15 to 44 MB each. Each archive holds only what a `flutter build …
 --local-engine` of its mode reads.
 
